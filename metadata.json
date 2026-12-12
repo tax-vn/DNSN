@@ -1,0 +1,6 @@
+{
+  "name": "Sổ Kho Việt - Quản Lý Kho Kế Toán",
+  "description": "Ứng dụng quản lý kho kế toán tiếng Việt đa loại hình doanh nghiệp: nhập bảng kê Excel mua vào/bán ra, chuẩn hóa danh mục, tính giá vốn thập phân chính xác, kiểm kê, khóa sổ và xuất báo cáo Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

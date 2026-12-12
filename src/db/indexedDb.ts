@@ -1,0 +1,587 @@
+import { openDB, DBSchema, IDBPDatabase } from 'idb';
+import {
+  BackupPayload,
+  ClassificationRule,
+  ClosedPeriod,
+  CompanyDataset,
+  CompanyProfile,
+  DismissedMergePair,
+  ImportBatch,
+  Invoice,
+  InvoiceLine,
+  OpeningBalance,
+  Product,
+  ProductAlias,
+  StockAdjustment,
+  UomConversion,
+} from '../types/inventory';
+import { createDefaultCompany } from '../utils/industryPresets';
+import { createId, normalizeMatchKey, normalizeSpaces } from '../utils/normalize';
+
+const DB_NAME = 'SoKhoVietDB';
+const DB_VERSION = 1;
+export const BACKUP_SCHEMA_VERSION = 1;
+
+interface SoKhoDBSchema extends DBSchema {
+  companies: {
+    key: string;
+    value: CompanyProfile;
+  };
+  importBatches: {
+    key: string;
+    value: ImportBatch;
+    indexes: { 'by-company': string };
+  };
+  invoices: {
+    key: string;
+    value: Invoice;
+    indexes: { 'by-company': string; 'by-batch': string; 'by-uniqueKey': string };
+  };
+  invoiceLines: {
+    key: string;
+    value: InvoiceLine;
+    indexes: { 'by-company': string; 'by-invoice': string; 'by-batch': string; 'by-product': string };
+  };
+  products: {
+    key: string;
+    value: Product;
+    indexes: { 'by-company': string };
+  };
+  productAliases: {
+    key: string;
+    value: ProductAlias;
+    indexes: { 'by-company': string; 'by-product': string };
+  };
+  uomConversions: {
+    key: string;
+    value: UomConversion;
+    indexes: { 'by-company': string; 'by-product': string };
+  };
+  classificationRules: {
+    key: string;
+    value: ClassificationRule;
+    indexes: { 'by-company': string };
+  };
+  openingBalances: {
+    key: string;
+    value: OpeningBalance;
+    indexes: { 'by-company': string; 'by-product': string };
+  };
+  stockAdjustments: {
+    key: string;
+    value: StockAdjustment;
+    indexes: { 'by-company': string; 'by-product': string };
+  };
+  closedPeriods: {
+    key: string;
+    value: ClosedPeriod;
+    indexes: { 'by-company': string };
+  };
+  dismissedMergePairs: {
+    key: string;
+    value: DismissedMergePair;
+    indexes: { 'by-company': string };
+  };
+}
+
+let dbPromise: Promise<IDBPDatabase<SoKhoDBSchema>> | null = null;
+
+export function getDb(): Promise<IDBPDatabase<SoKhoDBSchema>> {
+  if (!dbPromise) {
+    dbPromise = openDB<SoKhoDBSchema>(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains('companies')) {
+          db.createObjectStore('companies', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('importBatches')) {
+          const store = db.createObjectStore('importBatches', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
+        if (!db.objectStoreNames.contains('invoices')) {
+          const store = db.createObjectStore('invoices', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-batch', 'batchId');
+          store.createIndex('by-uniqueKey', 'uniqueKey');
+        }
+        if (!db.objectStoreNames.contains('invoiceLines')) {
+          const store = db.createObjectStore('invoiceLines', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-invoice', 'invoiceId');
+          store.createIndex('by-batch', 'batchId');
+          store.createIndex('by-product', 'productId');
+        }
+        if (!db.objectStoreNames.contains('products')) {
+          const store = db.createObjectStore('products', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
+        if (!db.objectStoreNames.contains('productAliases')) {
+          const store = db.createObjectStore('productAliases', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-product', 'productId');
+        }
+        if (!db.objectStoreNames.contains('uomConversions')) {
+          const store = db.createObjectStore('uomConversions', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-product', 'productId');
+        }
+        if (!db.objectStoreNames.contains('classificationRules')) {
+          const store = db.createObjectStore('classificationRules', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
+        if (!db.objectStoreNames.contains('openingBalances')) {
+          const store = db.createObjectStore('openingBalances', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-product', 'productId');
+        }
+        if (!db.objectStoreNames.contains('stockAdjustments')) {
+          const store = db.createObjectStore('stockAdjustments', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-product', 'productId');
+        }
+        if (!db.objectStoreNames.contains('closedPeriods')) {
+          const store = db.createObjectStore('closedPeriods', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
+        if (!db.objectStoreNames.contains('dismissedMergePairs')) {
+          const store = db.createObjectStore('dismissedMergePairs', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
+      },
+    });
+  }
+  return dbPromise;
+}
+
+export async function ensureCompaniesInitialized(): Promise<CompanyProfile[]> {
+  const db = await getDb();
+  let companies = await db.getAll('companies');
+  if (companies.length === 0) {
+    const def = createDefaultCompany();
+    await db.put('companies', def);
+    companies = [def];
+  }
+  return companies.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export async function saveCompany(company: CompanyProfile): Promise<void> {
+  const db = await getDb();
+  await db.put('companies', company);
+}
+
+export async function deleteCompanyAndData(companyId: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(
+    [
+      'companies',
+      'importBatches',
+      'invoices',
+      'invoiceLines',
+      'products',
+      'productAliases',
+      'uomConversions',
+      'classificationRules',
+      'openingBalances',
+      'stockAdjustments',
+      'closedPeriods',
+      'dismissedMergePairs',
+    ],
+    'readwrite'
+  );
+
+  await tx.objectStore('companies').delete(companyId);
+
+  const companyStores = [
+    'importBatches',
+    'invoices',
+    'invoiceLines',
+    'products',
+    'productAliases',
+    'uomConversions',
+    'classificationRules',
+    'openingBalances',
+    'stockAdjustments',
+    'closedPeriods',
+    'dismissedMergePairs',
+  ] as const;
+
+  for (const storeName of companyStores) {
+    const keys = await tx.objectStore(storeName).index('by-company').getAllKeys(companyId);
+    for (const key of keys) {
+      await tx.objectStore(storeName).delete(key);
+    }
+  }
+
+  await tx.done;
+}
+
+export async function loadCompanyDataset(companyId: string): Promise<CompanyDataset | null> {
+  const db = await getDb();
+  const company = await db.get('companies', companyId);
+  if (!company) return null;
+
+  const [
+    importBatches,
+    invoices,
+    invoiceLines,
+    products,
+    productAliases,
+    uomConversions,
+    classificationRules,
+    openingBalances,
+    stockAdjustments,
+    closedPeriods,
+    dismissedMergePairs,
+  ] = await Promise.all([
+    db.getAllFromIndex('importBatches', 'by-company', companyId),
+    db.getAllFromIndex('invoices', 'by-company', companyId),
+    db.getAllFromIndex('invoiceLines', 'by-company', companyId),
+    db.getAllFromIndex('products', 'by-company', companyId),
+    db.getAllFromIndex('productAliases', 'by-company', companyId),
+    db.getAllFromIndex('uomConversions', 'by-company', companyId),
+    db.getAllFromIndex('classificationRules', 'by-company', companyId),
+    db.getAllFromIndex('openingBalances', 'by-company', companyId),
+    db.getAllFromIndex('stockAdjustments', 'by-company', companyId),
+    db.getAllFromIndex('closedPeriods', 'by-company', companyId),
+    db.getAllFromIndex('dismissedMergePairs', 'by-company', companyId),
+  ]);
+
+  return {
+    company,
+    importBatches: importBatches.sort((a, b) => b.importedAt.localeCompare(a.importedAt)),
+    invoices,
+    invoiceLines,
+    products: products.sort((a, b) => a.code.localeCompare(b.code)),
+    productAliases,
+    uomConversions,
+    classificationRules: classificationRules.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    openingBalances,
+    stockAdjustments: stockAdjustments.sort((a, b) => b.adjustmentDate.localeCompare(a.adjustmentDate)),
+    closedPeriods: closedPeriods.sort((a, b) => a.periodKey.localeCompare(b.periodKey)),
+    dismissedMergePairs,
+  };
+}
+
+export async function commitImportBatch(params: {
+  batch: ImportBatch;
+  invoices: Invoice[];
+  lines: InvoiceLine[];
+  newProducts: Product[];
+  newRules: ClassificationRule[];
+}): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(
+    ['importBatches', 'invoices', 'invoiceLines', 'products', 'classificationRules'],
+    'readwrite'
+  );
+
+  await tx.objectStore('importBatches').put(params.batch);
+  for (const p of params.newProducts) {
+    await tx.objectStore('products').put(p);
+  }
+  for (const r of params.newRules) {
+    await tx.objectStore('classificationRules').put(r);
+  }
+  for (const inv of params.invoices) {
+    await tx.objectStore('invoices').put(inv);
+  }
+  for (const line of params.lines) {
+    await tx.objectStore('invoiceLines').put(line);
+  }
+
+  await tx.done;
+}
+
+export async function rollbackImportBatch(batchId: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['importBatches', 'invoices', 'invoiceLines'], 'readwrite');
+
+  const batch = await tx.objectStore('importBatches').get(batchId);
+  if (batch) {
+    batch.status = 'CANCELLED';
+    batch.cancelledAt = new Date().toISOString();
+    await tx.objectStore('importBatches').put(batch);
+  }
+
+  const invKeys = await tx.objectStore('invoices').index('by-batch').getAllKeys(batchId);
+  for (const key of invKeys) {
+    await tx.objectStore('invoices').delete(key);
+  }
+
+  const lineKeys = await tx.objectStore('invoiceLines').index('by-batch').getAllKeys(batchId);
+  for (const key of lineKeys) {
+    await tx.objectStore('invoiceLines').delete(key);
+  }
+
+  await tx.done;
+}
+
+export async function saveProduct(product: Product): Promise<void> {
+  const db = await getDb();
+  await db.put('products', product);
+}
+
+export async function deleteProduct(productId: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['products', 'productAliases', 'uomConversions', 'openingBalances'], 'readwrite');
+  await tx.objectStore('products').delete(productId);
+  const aliasKeys = await tx.objectStore('productAliases').index('by-product').getAllKeys(productId);
+  for (const k of aliasKeys) await tx.objectStore('productAliases').delete(k);
+  const uomKeys = await tx.objectStore('uomConversions').index('by-product').getAllKeys(productId);
+  for (const k of uomKeys) await tx.objectStore('uomConversions').delete(k);
+  const obKeys = await tx.objectStore('openingBalances').index('by-product').getAllKeys(productId);
+  for (const k of obKeys) await tx.objectStore('openingBalances').delete(k);
+  await tx.done;
+}
+
+/**
+ * Merge sourceProduct into targetProduct:
+ * - Reassign all invoiceLines, openingBalances, stockAdjustments, uomConversions, existing aliases
+ * - Add sourceProduct.name as a ProductAlias on targetProduct
+ * - Delete sourceProduct
+ */
+export async function mergeProducts(
+  companyId: string,
+  sourceProductId: string,
+  targetProductId: string
+): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(
+    ['products', 'productAliases', 'uomConversions', 'invoiceLines', 'openingBalances', 'stockAdjustments'],
+    'readwrite'
+  );
+
+  const source = await tx.objectStore('products').get(sourceProductId);
+  const target = await tx.objectStore('products').get(targetProductId);
+  if (!source || !target) {
+    await tx.done;
+    return;
+  }
+
+  // Reassign invoiceLines
+  const lines = await tx.objectStore('invoiceLines').index('by-product').getAll(sourceProductId);
+  for (const line of lines) {
+    line.productId = targetProductId;
+    await tx.objectStore('invoiceLines').put(line);
+  }
+
+  // Reassign openingBalances
+  const obs = await tx.objectStore('openingBalances').index('by-product').getAll(sourceProductId);
+  for (const ob of obs) {
+    ob.productId = targetProductId;
+    await tx.objectStore('openingBalances').put(ob);
+  }
+
+  // Reassign stockAdjustments
+  const adjs = await tx.objectStore('stockAdjustments').index('by-product').getAll(sourceProductId);
+  for (const adj of adjs) {
+    adj.productId = targetProductId;
+    await tx.objectStore('stockAdjustments').put(adj);
+  }
+
+  // Move UoM conversions (skip if duplicate unit exists on target)
+  const targetUoms = await tx.objectStore('uomConversions').index('by-product').getAll(targetProductId);
+  const targetUomUnits = new Set(targetUoms.map((u) => normalizeMatchKey(u.fromUnit)));
+  const srcUoms = await tx.objectStore('uomConversions').index('by-product').getAll(sourceProductId);
+  for (const u of srcUoms) {
+    if (!targetUomUnits.has(normalizeMatchKey(u.fromUnit))) {
+      u.productId = targetProductId;
+      await tx.objectStore('uomConversions').put(u);
+    } else {
+      await tx.objectStore('uomConversions').delete(u.id);
+    }
+  }
+
+  // Move existing aliases of source
+  const srcAliases = await tx.objectStore('productAliases').index('by-product').getAll(sourceProductId);
+  for (const a of srcAliases) {
+    a.productId = targetProductId;
+    await tx.objectStore('productAliases').put(a);
+  }
+
+  // Create alias for source's primary name
+  const aliasNorm = normalizeMatchKey(source.name);
+  const existingTargetAliases = await tx
+    .objectStore('productAliases')
+    .index('by-product')
+    .getAll(targetProductId);
+  const alreadyHasAlias = existingTargetAliases.some((a) => a.normalizedAlias === aliasNorm);
+  if (!alreadyHasAlias && aliasNorm !== target.normalizedName) {
+    const newAlias: ProductAlias = {
+      id: createId('alias'),
+      companyId,
+      productId: targetProductId,
+      aliasName: normalizeSpaces(source.name),
+      normalizedAlias: aliasNorm,
+      createdAt: new Date().toISOString(),
+    };
+    await tx.objectStore('productAliases').put(newAlias);
+  }
+
+  await tx.objectStore('products').delete(sourceProductId);
+  await tx.done;
+}
+
+export async function saveProductAlias(alias: ProductAlias): Promise<void> {
+  const db = await getDb();
+  await db.put('productAliases', alias);
+}
+
+export async function deleteProductAlias(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('productAliases', id);
+}
+
+export async function saveUomConversion(conv: UomConversion): Promise<void> {
+  const db = await getDb();
+  await db.put('uomConversions', conv);
+}
+
+export async function deleteUomConversion(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('uomConversions', id);
+}
+
+export async function saveClassificationRule(rule: ClassificationRule): Promise<void> {
+  const db = await getDb();
+  await db.put('classificationRules', rule);
+}
+
+export async function deleteClassificationRule(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('classificationRules', id);
+}
+
+export async function updateInvoiceLine(line: InvoiceLine): Promise<void> {
+  const db = await getDb();
+  await db.put('invoiceLines', line);
+}
+
+export async function saveOpeningBalance(ob: OpeningBalance): Promise<void> {
+  const db = await getDb();
+  await db.put('openingBalances', ob);
+}
+
+export async function saveOpeningBalancesBulk(obs: OpeningBalance[], newProducts: Product[]): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['openingBalances', 'products'], 'readwrite');
+  for (const p of newProducts) {
+    await tx.objectStore('products').put(p);
+  }
+  for (const ob of obs) {
+    await tx.objectStore('openingBalances').put(ob);
+  }
+  await tx.done;
+}
+
+export async function deleteOpeningBalance(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('openingBalances', id);
+}
+
+export async function saveStockAdjustment(adj: StockAdjustment): Promise<void> {
+  const db = await getDb();
+  await db.put('stockAdjustments', adj);
+}
+
+export async function deleteStockAdjustment(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('stockAdjustments', id);
+}
+
+export async function saveClosedPeriod(cp: ClosedPeriod): Promise<void> {
+  const db = await getDb();
+  await db.put('closedPeriods', cp);
+}
+
+export async function deleteClosedPeriod(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('closedPeriods', id);
+}
+
+export async function saveDismissedMergePair(pair: DismissedMergePair): Promise<void> {
+  const db = await getDb();
+  await db.put('dismissedMergePairs', pair);
+}
+
+export async function exportBackup(companyId?: string): Promise<BackupPayload> {
+  const db = await getDb();
+  const companies = companyId
+    ? [await db.get('companies', companyId)].filter((c): c is CompanyProfile => Boolean(c))
+    : await db.getAll('companies');
+
+  const datasets: CompanyDataset[] = [];
+  for (const c of companies) {
+    const ds = await loadCompanyDataset(c.id);
+    if (ds) datasets.push(ds);
+  }
+
+  return {
+    appName: 'QuanLyDoanhNghiep',
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    scope: companyId ? 'SINGLE_COMPANY' : 'ALL_COMPANIES',
+    datasets,
+  };
+}
+
+export async function restoreBackup(payload: BackupPayload, replaceAll: boolean): Promise<string[]> {
+  if (
+    !payload ||
+    (payload.appName !== 'QuanLyDoanhNghiep' && payload.appName !== 'SoKhoViet') ||
+    !Array.isArray(payload.datasets)
+  ) {
+    throw new Error('File sao lưu không đúng định dạng Quản Lý Doanh Nghiệp (.json).');
+  }
+
+  const db = await getDb();
+  const allStores = [
+    'companies',
+    'importBatches',
+    'invoices',
+    'invoiceLines',
+    'products',
+    'productAliases',
+    'uomConversions',
+    'classificationRules',
+    'openingBalances',
+    'stockAdjustments',
+    'closedPeriods',
+    'dismissedMergePairs',
+  ] as const;
+
+  if (replaceAll) {
+    const txClear = db.transaction(allStores, 'readwrite');
+    for (const s of allStores) {
+      await txClear.objectStore(s).clear();
+    }
+    await txClear.done;
+  } else {
+    for (const ds of payload.datasets) {
+      if (ds.company?.id) {
+        await deleteCompanyAndData(ds.company.id);
+      }
+    }
+  }
+
+  const restoredIds: string[] = [];
+  const tx = db.transaction(allStores, 'readwrite');
+  for (const ds of payload.datasets) {
+    if (!ds.company?.id) continue;
+    restoredIds.push(ds.company.id);
+    await tx.objectStore('companies').put(ds.company);
+    for (const item of ds.importBatches ?? []) await tx.objectStore('importBatches').put(item);
+    for (const item of ds.invoices ?? []) await tx.objectStore('invoices').put(item);
+    for (const item of ds.invoiceLines ?? []) await tx.objectStore('invoiceLines').put(item);
+    for (const item of ds.products ?? []) await tx.objectStore('products').put(item);
+    for (const item of ds.productAliases ?? []) await tx.objectStore('productAliases').put(item);
+    for (const item of ds.uomConversions ?? []) await tx.objectStore('uomConversions').put(item);
+    for (const item of ds.classificationRules ?? []) await tx.objectStore('classificationRules').put(item);
+    for (const item of ds.openingBalances ?? []) await tx.objectStore('openingBalances').put(item);
+    for (const item of ds.stockAdjustments ?? []) await tx.objectStore('stockAdjustments').put(item);
+    for (const item of ds.closedPeriods ?? []) await tx.objectStore('closedPeriods').put(item);
+    for (const item of ds.dismissedMergePairs ?? []) await tx.objectStore('dismissedMergePairs').put(item);
+  }
+  await tx.done;
+
+  return restoredIds;
+}
