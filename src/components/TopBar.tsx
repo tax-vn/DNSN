@@ -4,6 +4,7 @@ import { AppView, useApp } from '../context/AppContext';
 
 const VIEW_TITLES: Record<AppView, string> = {
   dashboard: 'Tổng quan kho',
+  'tax-invoices': 'Hóa đơn thuế (GDT)',
   import: 'Nhập bảng kê Excel',
   vouchers: 'Chứng từ & Theo dõi',
   catalog: 'Danh mục & Chuẩn hóa',

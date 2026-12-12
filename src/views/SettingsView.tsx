@@ -580,7 +580,8 @@ export const SettingsView: React.FC = () => {
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Sao lưu & Phục hồi thủ công (.json)</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Xuất nhanh 1 file sao lưu JSON để gửi kế toán, lưu USB hoặc phục hồi thủ công bất kỳ lúc nào.
+              Xuất nhanh 1 file sao lưu JSON để gửi kế toán, lưu USB hoặc phục hồi thủ công bất kỳ lúc nào. File sao
+              lưu đã bao gồm tài khoản Thuế (mã hóa AES-256 bằng mã PIN) và cấu hình kết nối GDT.
             </p>
           </div>
 

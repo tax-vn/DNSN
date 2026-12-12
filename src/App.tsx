@@ -10,6 +10,7 @@ import { CatalogView } from './views/CatalogView';
 import { WarehouseOpsView } from './views/WarehouseOpsView';
 import { ReportsView } from './views/ReportsView';
 import { SettingsView } from './views/SettingsView';
+import { TaxInvoicesView } from './views/TaxInvoicesView';
 import { ExitBackupModal, FirstRunModal } from './components/BackupModals';
 
 const WorkspaceShell: React.FC = () => {
@@ -30,6 +31,7 @@ const WorkspaceShell: React.FC = () => {
           ) : (
             <>
               {activeView === 'dashboard' && <DashboardView />}
+              {activeView === 'tax-invoices' && <TaxInvoicesView />}
               {activeView === 'import' && <ImportView />}
               {activeView === 'vouchers' && <VouchersView />}
               {activeView === 'catalog' && <CatalogView />}

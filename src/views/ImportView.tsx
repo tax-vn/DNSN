@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -41,7 +41,15 @@ const LINE_TYPE_LABELS: Record<LineType, string> = {
 };
 
 export const ImportView: React.FC = () => {
-  const { dataset, commitImport, cancelImportBatch, notify, generateNextProductCode } = useApp();
+  const {
+    dataset,
+    commitImport,
+    cancelImportBatch,
+    notify,
+    generateNextProductCode,
+    pendingImportPreview,
+    consumePendingImportPreview,
+  } = useApp();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [importType, setImportType] = useState<InvoiceType>('PURCHASE');
@@ -51,6 +59,15 @@ export const ImportView: React.FC = () => {
   const [rowFilter, setRowFilter] = useState<'ALL' | 'INVENTORY' | 'NON_INVENTORY' | 'ISSUES'>('ALL');
   const [rememberEdited, setRememberEdited] = useState(true);
   const [confirmCancelBatch, setConfirmCancelBatch] = useState<ImportBatch | null>(null);
+
+  useEffect(() => {
+    if (pendingImportPreview) {
+      setImportType(pendingImportPreview.type);
+      setPreview(pendingImportPreview);
+      setRowFilter('ALL');
+      consumePendingImportPreview();
+    }
+  }, [pendingImportPreview, consumePendingImportPreview]);
 
   const productOptions = useMemo(() => dataset?.products ?? [], [dataset?.products]);
 

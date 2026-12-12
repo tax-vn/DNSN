@@ -1,0 +1,818 @@
+import JSZip from 'jszip';
+import {
+  GdtProxyConfig,
+  InvoiceType,
+  TaxInvoiceGdtStatus,
+  TaxInvoiceLineItem,
+  TaxInvoiceRecord,
+} from '../types/inventory';
+import { add, D, parseLocaleDecimal, roundVND, toStr } from './decimal';
+import { createId, makeInvoiceUniqueKey, normalizeSpaces } from './normalize';
+
+export interface GdtCaptchaResponse {
+  key: string;
+  imageDataUrl: string;
+}
+
+export interface GdtDateChunk {
+  fromIso: string; // YYYY-MM-DD
+  toIso: string; // YYYY-MM-DD
+  fromDmy: string; // DD/MM/YYYY
+  toDmy: string; // DD/MM/YYYY
+}
+
+export interface GdtFetchProgress {
+  phase: 'LIST' | 'DETAILS' | 'DONE';
+  chunkIndex: number;
+  totalChunks: number;
+  currentRangeLabel: string;
+  fetchedInvoices: number;
+  detailCurrent: number;
+  detailTotal: number;
+}
+
+export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn)
+// Hướng dẫn: Tạo Worker miễn phí tại dash.cloudflare.com -> Dán mã này -> Deploy -> Dán URL vào app.
+const GDT_BASE = 'https://hoadondientu.gdt.gov.vn:30000';
+
+function corsHeaders(origin) {
+  return {
+    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  };
+}
+
+function gdtHeaders(auth, extra = {}) {
+  const h = {
+    Accept: 'application/json, text/plain, */*',
+    Origin: 'https://hoadondientu.gdt.gov.vn',
+    Referer: 'https://hoadondientu.gdt.gov.vn/',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
+    ...extra,
+  };
+  if (auth && auth.startsWith('Bearer ')) h.Authorization = auth;
+  return h;
+}
+
+export default {
+  async fetch(request) {
+    const origin = request.headers.get('Origin') || '*';
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    }
+
+    const url = new URL(request.url);
+    const p = url.pathname.replace(/\\/+$/, '') || '/';
+    const auth = request.headers.get('Authorization') || '';
+
+    try {
+      if (p === '/health' || p === '/') {
+        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY' }), {
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+        });
+      }
+
+      if (p === '/captcha' && request.method === 'GET') {
+        const r = await fetch(GDT_BASE + '/captcha', { headers: gdtHeaders() });
+        return new Response(await r.text(), {
+          status: r.status,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+        });
+      }
+
+      if (p === '/authenticate' && request.method === 'POST') {
+        const body = await request.text();
+        const r = await fetch(GDT_BASE + '/security-taxpayer/authenticate', {
+          method: 'POST',
+          headers: gdtHeaders('', { 'Content-Type': 'application/json' }),
+          body,
+        });
+        return new Response(await r.text(), {
+          status: r.status,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+        });
+      }
+
+      if (p === '/invoices' && request.method === 'GET') {
+        const type = url.searchParams.get('type') === 'sold' ? 'sold' : 'purchase';
+        const fromDate = url.searchParams.get('fromDate') || '';
+        const toDate = url.searchParams.get('toDate') || '';
+        const state = url.searchParams.get('state') || '';
+        const size = url.searchParams.get('size') || '50';
+        const sco = url.searchParams.get('sco') === '1';
+        const prefix = sco ? '/sco-query/invoices/' : '/query/invoices/';
+        const qs = new URLSearchParams({
+          sort: 'tdlap:desc,khmshdon:asc,shdon:desc',
+          size,
+          search: \`tdlap=ge=\${fromDate}T00:00:00;tdlap=le=\${toDate}T23:59:59\`,
+        });
+        if (state) qs.set('state', state);
+        const r = await fetch(GDT_BASE + prefix + type + '?' + qs.toString(), {
+          headers: gdtHeaders(auth),
+        });
+        return new Response(await r.text(), {
+          status: r.status,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+        });
+      }
+
+      if (p === '/invoice-detail' && request.method === 'GET') {
+        const sco = url.searchParams.get('sco') === '1';
+        const prefix = sco ? '/sco-query/invoices/detail?' : '/query/invoices/detail?';
+        const qs = new URLSearchParams({
+          nbmst: url.searchParams.get('nbmst') || '',
+          khhdon: url.searchParams.get('khhdon') || '',
+          shdon: url.searchParams.get('shdon') || '',
+          khmshdon: url.searchParams.get('khmshdon') || '',
+        });
+        const r = await fetch(GDT_BASE + prefix + qs.toString(), { headers: gdtHeaders(auth) });
+        return new Response(await r.text(), {
+          status: r.status,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+        });
+      }
+
+      if (p === '/export-xml' && request.method === 'GET') {
+        const sco = url.searchParams.get('sco') === '1';
+        const prefix = sco ? '/sco-query/invoices/export-xml?' : '/query/invoices/export-xml?';
+        const qs = new URLSearchParams({
+          nbmst: url.searchParams.get('nbmst') || '',
+          khhdon: url.searchParams.get('khhdon') || '',
+          shdon: url.searchParams.get('shdon') || '',
+          khmshdon: url.searchParams.get('khmshdon') || '',
+        });
+        const r = await fetch(GDT_BASE + prefix + qs.toString(), {
+          headers: gdtHeaders(auth, { Accept: 'application/zip, application/xml, */*' }),
+        });
+        return new Response(await r.arrayBuffer(), {
+          status: r.status,
+          headers: {
+            'Content-Type': r.headers.get('content-type') || 'application/octet-stream',
+            ...corsHeaders(origin),
+          },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+      });
+    } catch (err) {
+      return new Response(JSON.stringify({ error: String(err) }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+      });
+    }
+  },
+};`;
+
+export function validateCustomProxyUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new Error('Vui lòng nhập URL Cloudflare Worker hoặc Proxy riêng.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('URL Proxy không đúng định dạng (ví dụ: https://gdt-proxy.tenban.workers.dev).');
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (!isHttps && !isLocalHttp) {
+    throw new Error('Proxy phải dùng giao thức https:// (hoặc http://localhost khi chạy trên máy tính).');
+  }
+  return trimmed;
+}
+
+function getProxyBaseUrl(config: GdtProxyConfig): string {
+  if (config.mode === 'CUSTOM_PROXY') {
+    return validateCustomProxyUrl(config.customProxyUrl);
+  }
+  return '/api/gdt';
+}
+
+export function isoToDmy(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  if (!y || !m || !d) return iso;
+  return `${d}/${m}/${y}`;
+}
+
+/**
+ * Automatically split any date range > 31 days into sequential chunks <= maxDays (default 31 days)
+ * to comply with hoadondientu.gdt.gov.vn query limits.
+ */
+export function splitDateRangeIntoChunks(fromIso: string, toIso: string, maxDays = 31): GdtDateChunk[] {
+  const start = new Date(`${fromIso}T00:00:00`);
+  const end = new Date(`${toIso}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+    return [];
+  }
+
+  const fmtIso = (dt: Date) => {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const chunks: GdtDateChunk[] = [];
+  let cursor = new Date(start.getTime());
+
+  while (cursor <= end) {
+    const chunkEnd = new Date(cursor.getTime());
+    chunkEnd.setDate(chunkEnd.getDate() + (maxDays - 1));
+    const effectiveEnd = chunkEnd > end ? new Date(end.getTime()) : chunkEnd;
+
+    const fIso = fmtIso(cursor);
+    const tIso = fmtIso(effectiveEnd);
+    chunks.push({
+      fromIso: fIso,
+      toIso: tIso,
+      fromDmy: isoToDmy(fIso),
+      toDmy: isoToDmy(tIso),
+    });
+
+    cursor = new Date(effectiveEnd.getTime());
+    cursor.setDate(cursor.getDate() + 1);
+  }
+
+  return chunks;
+}
+
+export function mapGdtStatusCode(tthai?: number): TaxInvoiceGdtStatus {
+  switch (Number(tthai)) {
+    case 1:
+      return 'NEW';
+    case 2:
+      return 'REPLACEMENT';
+    case 3:
+      return 'ADJUSTMENT';
+    case 4:
+      return 'REPLACED';
+    case 5:
+      return 'ADJUSTED';
+    case 6:
+      return 'CANCELLED';
+    default:
+      return 'UNKNOWN';
+  }
+}
+
+export function getGdtStatusLabel(status: TaxInvoiceGdtStatus): string {
+  switch (status) {
+    case 'NEW':
+      return 'Hóa đơn mới';
+    case 'REPLACEMENT':
+      return 'Hóa đơn thay thế';
+    case 'ADJUSTMENT':
+      return 'Hóa đơn điều chỉnh';
+    case 'REPLACED':
+      return 'Đã bị thay thế';
+    case 'ADJUSTED':
+      return 'Đã bị điều chỉnh';
+    case 'CANCELLED':
+      return 'Đã bị hủy';
+    default:
+      return 'Chưa xác định';
+  }
+}
+
+function mapTchatCodeToText(tchat?: number): string {
+  switch (Number(tchat)) {
+    case 1:
+      return 'Hàng hóa, dịch vụ';
+    case 2:
+      return 'Khuyến mãi';
+    case 3:
+      return 'Chiết khấu thương mại';
+    case 4:
+      return 'Ghi chú, diễn giải';
+    default:
+      return 'Hàng hóa, dịch vụ';
+  }
+}
+
+function normalizeGdtTaxRate(ltsuat?: string | number | null, tsuat?: string | number | null): string {
+  const raw = String(ltsuat ?? tsuat ?? '').trim();
+  if (!raw) return 'KCT';
+  if (/kct|kkknt|không chịu|khong chiu/i.test(raw)) return 'KCT';
+  const cleaned = raw.replace('%', '').trim();
+  const num = Number(cleaned);
+  if (Number.isFinite(num)) {
+    if (num < 0) return 'KCT';
+    return String(num);
+  }
+  return raw;
+}
+
+function toSafeDecimalStr(val: unknown): string {
+  if (val === null || val === undefined || val === '') return '0';
+  const parsed = parseLocaleDecimal(val);
+  return parsed.valid ? parsed.value : '0';
+}
+
+function parseGdtIsoDate(raw?: string): string {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const dmy = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  const dt = new Date(raw);
+  if (!Number.isNaN(dt.getTime())) {
+    return dt.toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+function encodeBase64Utf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export async function checkGdtProxyHealth(config: GdtProxyConfig): Promise<{ ok: boolean; message: string }> {
+  try {
+    const base = getProxyBaseUrl(config);
+    const res = await fetch(`${base}/health`, { method: 'GET' });
+    if (!res.ok) {
+      return {
+        ok: false,
+        message:
+          config.mode === 'BUILTIN_PROXY'
+            ? 'Trang hiện đang chạy ở chế độ tĩnh (như GitHub Pages) nên không có Proxy tích hợp. Hãy chuyển sang "Cloudflare Worker / Proxy riêng" hoặc dùng tab "Nạp file XML / ZIP".'
+            : `Proxy phản hồi mã lỗi HTTP ${res.status}.`,
+      };
+    }
+    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+    if (data?.ok) {
+      return { ok: true, message: 'Kết nối cổng trung chuyển sẵn sàng.' };
+    }
+    return { ok: false, message: 'Cổng trung chuyển trả về phản hồi không hợp lệ.' };
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        config.mode === 'BUILTIN_PROXY'
+          ? 'Không tìm thấy Proxy tích hợp (trên GitHub Pages hãy dùng link Cloudflare Worker riêng hoặc nạp file XML/ZIP).'
+          : `Không thể kết nối Proxy riêng: ${(err as Error).message}`,
+    };
+  }
+}
+
+export async function fetchGdtCaptcha(config: GdtProxyConfig): Promise<GdtCaptchaResponse> {
+  const base = getProxyBaseUrl(config);
+  const res = await fetch(`${base}/captcha`, { method: 'GET' });
+  const data = (await res.json().catch(() => ({}))) as {
+    key?: string;
+    content?: string;
+    error?: string;
+    message?: string;
+  };
+  if (!res.ok || !data.key || !data.content) {
+    throw new Error(
+      data.error ||
+        data.message ||
+        'Không lấy được ảnh Captcha từ Tổng cục Thuế. Kiểm tra cấu hình Proxy hoặc thử lại sau.'
+    );
+  }
+
+  // Safely wrap SVG or base64 content into a data URL rendered inside <img> (XSS-safe)
+  const content = data.content.trim();
+  let imageDataUrl: string;
+  if (content.startsWith('<svg') || content.startsWith('<?xml')) {
+    imageDataUrl = `data:image/svg+xml;base64,${encodeBase64Utf8(content)}`;
+  } else if (content.startsWith('data:image/')) {
+    imageDataUrl = content;
+  } else {
+    imageDataUrl = `data:image/png;base64,${content}`;
+  }
+
+  return { key: data.key, imageDataUrl };
+}
+
+export async function authenticateGdt(
+  config: GdtProxyConfig,
+  params: { username: string; password: string; ckey: string; cvalue: string }
+): Promise<{ token: string }> {
+  const base = getProxyBaseUrl(config);
+  const res = await fetch(`${base}/authenticate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.token) {
+    throw new Error(
+      data.message || data.error || 'Đăng nhập thất bại. Vui lòng kiểm tra lại MST, mật khẩu hoặc mã Captcha.'
+    );
+  }
+  return { token: data.token };
+}
+
+interface RawGdtLine {
+  stt?: number;
+  tchat?: number;
+  mhhdvu?: string;
+  ten?: string;
+  dvtinh?: string;
+  sluong?: number | string;
+  dgia?: number | string;
+  thtien?: number | string;
+  ltsuat?: string;
+  tsuat?: number | string;
+  tthue?: number | string;
+  stckhau?: number | string;
+}
+
+interface RawGdtInvoice {
+  nbmst?: string;
+  nbten?: string;
+  nbdchi?: string;
+  nmmst?: string;
+  nmten?: string;
+  nmdchi?: string;
+  khmshdon?: number | string;
+  khhdon?: string;
+  shdon?: number | string;
+  tdlap?: string;
+  tgtcthue?: number | string;
+  tgtthue?: number | string;
+  tgtttbso?: number | string;
+  tthai?: number;
+  ttxly?: number;
+  mhdon?: string;
+  gchu?: string;
+  hdhhdvu?: RawGdtLine[];
+}
+
+export function mapGdtLines(rawLines?: RawGdtLine[]): TaxInvoiceLineItem[] {
+  if (!Array.isArray(rawLines) || rawLines.length === 0) return [];
+  return rawLines.map((item, idx) => {
+    const tchatCode = item.tchat !== undefined ? Number(item.tchat) : 1;
+    const taxRate = normalizeGdtTaxRate(item.ltsuat, item.tsuat);
+    const amount = toSafeDecimalStr(item.thtien);
+    let taxAmount = toSafeDecimalStr(item.tthue);
+
+    // If GDT detail omits per-line tthue but has numeric taxRate and positive amount, compute exact decimal tax
+    if (D(taxAmount).isZero() && !D(amount).isZero() && /^\d+(\.\d+)?$/.test(taxRate) && Number(taxRate) > 0) {
+      taxAmount = toStr(roundVND(D(amount).times(D(taxRate)).dividedBy(100)));
+    }
+
+    return {
+      lineNo: Number(item.stt) || idx + 1,
+      itemCode: normalizeSpaces(String(item.mhhdvu ?? '')),
+      itemName: normalizeSpaces(String(item.ten ?? '')),
+      unit: normalizeSpaces(String(item.dvtinh ?? '')),
+      quantity: toSafeDecimalStr(item.sluong),
+      unitPrice: toSafeDecimalStr(item.dgia),
+      amount,
+      taxRate,
+      taxAmount,
+      nature: mapTchatCodeToText(tchatCode),
+      tchatCode,
+    };
+  });
+}
+
+export function mapRawGdtInvoiceToRecord(
+  raw: RawGdtInvoice,
+  companyId: string,
+  type: InvoiceType
+): TaxInvoiceRecord {
+  const sellerMst = String(raw.nbmst ?? '').trim();
+  const sellerName = normalizeSpaces(String(raw.nbten ?? ''));
+  const buyerMst = String(raw.nmmst ?? '').trim();
+  const buyerName = normalizeSpaces(String(raw.nmten ?? ''));
+  const partnerMst = type === 'PURCHASE' ? sellerMst : buyerMst;
+  const partnerName = type === 'PURCHASE' ? sellerName : buyerName;
+  const templateCode = String(raw.khmshdon ?? '').trim();
+  const serialNo = String(raw.khhdon ?? '').trim().toUpperCase();
+  const invoiceNo = String(raw.shdon ?? '').trim();
+  const invoiceDate = parseGdtIsoDate(raw.tdlap);
+
+  const lines = mapGdtLines(raw.hdhhdvu);
+  let totalAmount = toSafeDecimalStr(raw.tgtcthue);
+  let totalTax = toSafeDecimalStr(raw.tgtthue);
+  let totalPayment = toSafeDecimalStr(raw.tgtttbso);
+
+  if (D(totalAmount).isZero() && lines.length > 0) {
+    let sumAmt = D(0);
+    let sumTax = D(0);
+    for (const l of lines) {
+      sumAmt = add(sumAmt, l.amount);
+      sumTax = add(sumTax, l.taxAmount);
+    }
+    totalAmount = toStr(roundVND(sumAmt));
+    if (D(totalTax).isZero()) totalTax = toStr(roundVND(sumTax));
+  }
+  if (D(totalPayment).isZero()) {
+    totalPayment = toStr(roundVND(add(totalAmount, totalTax)));
+  }
+
+  return {
+    id: createId('taxinv'),
+    companyId,
+    uniqueKey: makeInvoiceUniqueKey(companyId, type, partnerMst, serialNo, invoiceNo),
+    type,
+    source: 'GDT_API',
+    templateCode,
+    serialNo,
+    invoiceNo,
+    invoiceDate,
+    sellerMst,
+    sellerName,
+    sellerAddress: normalizeSpaces(String(raw.nbdchi ?? '')) || undefined,
+    buyerMst,
+    buyerName,
+    buyerAddress: normalizeSpaces(String(raw.nmdchi ?? '')) || undefined,
+    partnerMst,
+    partnerName,
+    totalAmount,
+    totalTax,
+    totalPayment,
+    gdtStatus: mapGdtStatusCode(raw.tthai),
+    gdtStatusCode: raw.tthai !== undefined ? Number(raw.tthai) : undefined,
+    gdtProcessingCode: raw.ttxly !== undefined ? Number(raw.ttxly) : undefined,
+    gdtInvoiceCode: raw.mhdon ? String(raw.mhdon) : undefined,
+    gdtNote: raw.gchu ? normalizeSpaces(String(raw.gchu)) : undefined,
+    hasDetailLines: lines.length > 0,
+    lines,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+export async function fetchGdtInvoiceDetail(
+  config: GdtProxyConfig,
+  token: string,
+  inv: Pick<TaxInvoiceRecord, 'sellerMst' | 'serialNo' | 'invoiceNo' | 'templateCode'>,
+  sco = false,
+  signal?: AbortSignal
+): Promise<{ lines: TaxInvoiceLineItem[]; sellerAddress?: string; buyerAddress?: string; gdtNote?: string }> {
+  const base = getProxyBaseUrl(config);
+  const qs = new URLSearchParams({
+    nbmst: inv.sellerMst,
+    khhdon: inv.serialNo,
+    shdon: inv.invoiceNo,
+    khmshdon: inv.templateCode || '1',
+    ...(sco ? { sco: '1' } : {}),
+  });
+  const res = await fetch(`${base}/invoice-detail?${qs.toString()}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  if (!res.ok) {
+    if (res.status === 401) {
+      throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+    throw new Error(`Không tải được chi tiết hóa đơn ${inv.serialNo}-${inv.invoiceNo} (HTTP ${res.status}).`);
+  }
+  const data = (await res.json()) as RawGdtInvoice;
+  return {
+    lines: mapGdtLines(data.hdhhdvu),
+    sellerAddress: data.nbdchi ? normalizeSpaces(String(data.nbdchi)) : undefined,
+    buyerAddress: data.nmdchi ? normalizeSpaces(String(data.nmdchi)) : undefined,
+    gdtNote: data.gchu ? normalizeSpaces(String(data.gchu)) : undefined,
+  };
+}
+
+export async function fetchGdtInvoiceXml(
+  config: GdtProxyConfig,
+  token: string,
+  inv: Pick<TaxInvoiceRecord, 'sellerMst' | 'serialNo' | 'invoiceNo' | 'templateCode'>,
+  sco = false,
+  signal?: AbortSignal
+): Promise<string> {
+  const base = getProxyBaseUrl(config);
+  const qs = new URLSearchParams({
+    nbmst: inv.sellerMst,
+    khhdon: inv.serialNo,
+    shdon: inv.invoiceNo,
+    khmshdon: inv.templateCode || '1',
+    ...(sco ? { sco: '1' } : {}),
+  });
+
+  const res = await fetch(`${base}/export-xml?${qs.toString()}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  if (!res.ok) {
+    if (res.status === 401) {
+      throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+    throw new Error(`Không tải được file XML gốc hóa đơn ${inv.serialNo}-${inv.invoiceNo} (HTTP ${res.status}).`);
+  }
+
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+
+  // GDT export-xml typically returns a ZIP archive containing invoice.xml (magic bytes PK 0x50 0x4B)
+  if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
+    const zip = await JSZip.loadAsync(buf);
+    const xmlEntry = Object.values(zip.files).find(
+      (f) => !f.dir && f.name.toLowerCase().endsWith('.xml')
+    );
+    if (!xmlEntry) {
+      throw new Error('Gói ZIP tải từ Tổng cục Thuế không chứa file XML.');
+    }
+    return xmlEntry.async('string');
+  }
+
+  const text = new TextDecoder('utf-8').decode(bytes);
+  if (!text.includes('<')) {
+    throw new Error('Dữ liệu XML trả về từ Tổng cục Thuế không hợp lệ.');
+  }
+  return text;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function fetchGdtInvoicesRange(params: {
+  config: GdtProxyConfig;
+  token: string;
+  companyId: string;
+  type: InvoiceType;
+  fromDate: string;
+  toDate: string;
+  includeDetails: boolean;
+  includeSco?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (p: GdtFetchProgress) => void;
+}): Promise<{ records: TaxInvoiceRecord[]; chunkCount: number; aborted: boolean }> {
+  const {
+    config,
+    token,
+    companyId,
+    type,
+    fromDate,
+    toDate,
+    includeDetails,
+    includeSco = true,
+    signal,
+    onProgress,
+  } = params;
+
+  const base = getProxyBaseUrl(config);
+  const chunks = splitDateRangeIntoChunks(fromDate, toDate, 31);
+  if (chunks.length === 0) {
+    throw new Error('Khoảng ngày tải hóa đơn không hợp lệ.');
+  }
+
+  const byKey = new Map<string, { record: TaxInvoiceRecord; isSco: boolean }>();
+  const apiType = type === 'PURCHASE' ? 'purchase' : 'sold';
+  const scoModes = includeSco ? [false, true] : [false];
+
+  let aborted = false;
+
+  for (let i = 0; i < chunks.length; i++) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    const chunk = chunks[i];
+    const rangeLabel = `${chunk.fromDmy} – ${chunk.toDmy}`;
+
+    for (const isSco of scoModes) {
+      if (signal?.aborted) {
+        aborted = true;
+        break;
+      }
+
+      let stateCursor: string | null = null;
+      let pageGuard = 0;
+
+      while (pageGuard < 40) {
+        if (signal?.aborted) {
+          aborted = true;
+          break;
+        }
+        pageGuard++;
+
+        onProgress?.({
+          phase: 'LIST',
+          chunkIndex: i + 1,
+          totalChunks: chunks.length,
+          currentRangeLabel: rangeLabel,
+          fetchedInvoices: byKey.size,
+          detailCurrent: 0,
+          detailTotal: 0,
+        });
+
+        const qs = new URLSearchParams({
+          type: apiType,
+          fromDate: chunk.fromDmy,
+          toDate: chunk.toDmy,
+          size: '50',
+          ...(isSco ? { sco: '1' } : {}),
+          ...(stateCursor ? { state: stateCursor } : {}),
+        });
+
+        const res = await fetch(`${base}/invoices?${qs.toString()}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          signal,
+        });
+
+        if (res.status === 401) {
+          throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+        }
+
+        if (!res.ok) {
+          // If sco-query is unavailable on an endpoint, skip silently instead of failing standard query
+          if (isSco && (res.status === 404 || res.status === 400)) {
+            break;
+          }
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+          throw new Error(
+            errBody.message || errBody.error || `Lỗi tải danh sách hóa đơn kỳ ${rangeLabel} (HTTP ${res.status}).`
+          );
+        }
+
+        const data = (await res.json().catch(() => ({}))) as {
+          datas?: RawGdtInvoice[];
+          state?: string | null;
+        };
+        const items = Array.isArray(data.datas) ? data.datas : [];
+        for (const raw of items) {
+          const rec = mapRawGdtInvoiceToRecord(raw, companyId, type);
+          byKey.set(rec.uniqueKey, { record: rec, isSco });
+        }
+
+        if (data.state && items.length > 0) {
+          stateCursor = data.state;
+          await sleep(180);
+        } else {
+          break;
+        }
+      }
+    }
+  }
+
+  const collected = Array.from(byKey.values());
+
+  // Optionally fetch itemized line details for each non-cancelled invoice
+  if (includeDetails && !aborted && collected.length > 0) {
+    const needDetails = collected.filter((c) => !c.record.hasDetailLines);
+    for (let idx = 0; idx < needDetails.length; idx++) {
+      if (signal?.aborted) {
+        aborted = true;
+        break;
+      }
+      const target = needDetails[idx];
+      onProgress?.({
+        phase: 'DETAILS',
+        chunkIndex: chunks.length,
+        totalChunks: chunks.length,
+        currentRangeLabel: `${target.record.serialNo}-${target.record.invoiceNo}`,
+        fetchedInvoices: collected.length,
+        detailCurrent: idx + 1,
+        detailTotal: needDetails.length,
+      });
+
+      try {
+        const detail = await fetchGdtInvoiceDetail(config, token, target.record, target.isSco, signal);
+        target.record.lines = detail.lines;
+        target.record.hasDetailLines = detail.lines.length > 0;
+        if (detail.sellerAddress) target.record.sellerAddress = detail.sellerAddress;
+        if (detail.buyerAddress) target.record.buyerAddress = detail.buyerAddress;
+        if (detail.gdtNote) target.record.gdtNote = detail.gdtNote;
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          aborted = true;
+          break;
+        }
+        // Keep invoice header even if a single detail call fails transiently
+      }
+      await sleep(140);
+    }
+  }
+
+  onProgress?.({
+    phase: 'DONE',
+    chunkIndex: chunks.length,
+    totalChunks: chunks.length,
+    currentRangeLabel: '',
+    fetchedInvoices: collected.length,
+    detailCurrent: collected.length,
+    detailTotal: collected.length,
+  });
+
+  return {
+    records: collected.map((c) => c.record),
+    chunkCount: chunks.length,
+    aborted,
+  };
+}

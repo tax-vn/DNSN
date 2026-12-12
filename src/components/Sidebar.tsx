@@ -4,6 +4,7 @@ import {
   Building2,
   ClipboardList,
   FileSpreadsheet,
+  Landmark,
   LayoutDashboard,
   Package,
   ReceiptText,
@@ -14,6 +15,7 @@ import { INDUSTRY_PRESETS } from '../utils/industryPresets';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Tổng quan kho', icon: LayoutDashboard },
+  { id: 'tax-invoices', label: 'Hóa đơn thuế (GDT)', icon: Landmark },
   { id: 'import', label: 'Nhập bảng kê Excel', icon: FileSpreadsheet },
   { id: 'vouchers', label: 'Chứng từ & Theo dõi', icon: ReceiptText },
   { id: 'catalog', label: 'Danh mục & Chuẩn hóa', icon: Package },

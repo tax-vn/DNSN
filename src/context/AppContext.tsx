@@ -6,7 +6,9 @@ import {
   CompanyDataset,
   CompanyProfile,
   CostingMethod,
+  GdtProxyConfig,
   ImportBatch,
+  ImportPreviewResult,
   Invoice,
   InvoiceLine,
   LedgerCalculationResult,
@@ -14,10 +16,18 @@ import {
   Product,
   ProductAlias,
   StockAdjustment,
+  TaxInvoiceRecord,
   UomConversion,
 } from '../types/inventory';
 import * as db from '../db/indexedDb';
 import { calculateLedger, computePeriodSnapshots } from '../engines/inventoryEngine';
+import {
+  clearLocalDevicePassword,
+  decryptSecretWithPin,
+  encryptSecretWithPin,
+  loadLocalDevicePassword,
+  saveLocalDevicePassword,
+} from '../utils/credentialVault';
 import { createId, normalizeMatchKey, normalizeSpaces, normalizeUnit } from '../utils/normalize';
 import {
   BACKUP_RETENTION_DAYS,
@@ -34,6 +44,7 @@ import {
 export type AppView =
   | 'dashboard'
   | 'import'
+  | 'tax-invoices'
   | 'vouchers'
   | 'catalog'
   | 'operations'
@@ -125,6 +136,27 @@ interface AppContextValue {
     options?: { allowDownloadFallback?: boolean; silent?: boolean }
   ) => Promise<{ ok: boolean; entry?: BackupHistoryEntry; mode?: 'FOLDER' | 'DOWNLOAD'; error?: string }>;
   clearBackupHistoryLog: () => Promise<void>;
+  // GDT Tax Invoices & direct handoff to ImportView
+  gdtProxyConfig: GdtProxyConfig;
+  updateGdtProxyConfig: (cfg: GdtProxyConfig) => Promise<void>;
+  saveCompanyGdtAccount: (params: {
+    username: string;
+    password: string;
+    pin: string;
+    rememberOnDevice: boolean;
+  }) => Promise<void>;
+  unlockCompanyGdtAccount: (
+    pin: string,
+    rememberOnDevice: boolean
+  ) => Promise<{ username: string; password: string }>;
+  loadSavedCompanyGdtPassword: () => Promise<{ username: string; password: string } | null>;
+  removeCompanyGdtAccount: () => Promise<void>;
+  upsertTaxInvoices: (records: TaxInvoiceRecord[], silent?: boolean) => Promise<void>;
+  removeTaxInvoices: (ids: string[]) => Promise<void>;
+  clearTaxInvoices: () => Promise<void>;
+  pendingImportPreview: ImportPreviewResult | null;
+  pushPreviewToImport: (preview: ImportPreviewResult) => void;
+  consumePendingImportPreview: () => void;
 }
 
 const EMPTY_LEDGER: LedgerCalculationResult = {
@@ -159,6 +191,12 @@ const META_FIRST_RUN = 'firstRunCompleted';
 const META_BACKUP_DIR_HANDLE = 'backupDirectoryHandle';
 const META_BACKUP_FOLDER_NAME = 'backupFolderName';
 const META_AUTO_BACKUP_ENABLED = 'autoBackupEnabled';
+const META_GDT_PROXY_CONFIG = 'gdtProxyConfig';
+
+const DEFAULT_GDT_PROXY_CONFIG: GdtProxyConfig = {
+  mode: 'BUILTIN_PROXY',
+  customProxyUrl: '',
+};
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [loading, setLoading] = useState(true);
@@ -167,6 +205,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [dataset, setDataset] = useState<CompanyDataset | null>(null);
   const [navContext, setNavContext] = useState<NavigationTarget>({ view: 'dashboard' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [gdtProxyConfig, setGdtProxyConfig] = useState<GdtProxyConfig>(DEFAULT_GDT_PROXY_CONFIG);
+  const [pendingImportPreview, setPendingImportPreview] = useState<ImportPreviewResult | null>(null);
 
   // Local folder auto-backup & first-run/exit modal states
   const directoryPickerSupported = useMemo(() => isDirectoryPickerSupported(), []);
@@ -239,18 +279,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, targetId);
       await loadForCompany(targetId);
 
-      // Load local backup configuration, saved directory handle, and history
-      const [firstRunDone, hasBizData, savedHandle, savedFolderName, savedAutoEnabled, hist] = await Promise.all([
-        db.getAppMeta<boolean>(META_FIRST_RUN),
-        db.hasExistingBusinessData(),
-        db.getAppMeta<LocalDirectoryHandle>(META_BACKUP_DIR_HANDLE),
-        db.getAppMeta<string>(META_BACKUP_FOLDER_NAME),
-        db.getAppMeta<boolean>(META_AUTO_BACKUP_ENABLED),
-        db.getBackupHistory(),
-      ]);
+      // Load local backup configuration, saved directory handle, proxy config, and history
+      const [firstRunDone, hasBizData, savedHandle, savedFolderName, savedAutoEnabled, hist, savedProxy] =
+        await Promise.all([
+          db.getAppMeta<boolean>(META_FIRST_RUN),
+          db.hasExistingBusinessData(),
+          db.getAppMeta<LocalDirectoryHandle>(META_BACKUP_DIR_HANDLE),
+          db.getAppMeta<string>(META_BACKUP_FOLDER_NAME),
+          db.getAppMeta<boolean>(META_AUTO_BACKUP_ENABLED),
+          db.getBackupHistory(),
+          db.getAppMeta<GdtProxyConfig>(META_GDT_PROXY_CONFIG),
+        ]);
 
       setBackupHistory(hist);
       setAutoBackupEnabledState(savedAutoEnabled !== false);
+      if (savedProxy && (savedProxy.mode === 'BUILTIN_PROXY' || savedProxy.mode === 'CUSTOM_PROXY')) {
+        setGdtProxyConfig({
+          mode: savedProxy.mode,
+          customProxyUrl: savedProxy.customProxyUrl || '',
+        });
+      }
 
       if (savedHandle && typeof savedHandle === 'object' && savedHandle.kind === 'directory') {
         backupDirHandleRef.current = savedHandle;
@@ -560,6 +608,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify('Đã xóa nhật ký lịch sử sao lưu trên giao diện.', 'info');
   }, [notify]);
 
+  const updateGdtProxyConfig = useCallback(
+    async (cfg: GdtProxyConfig) => {
+      const normalized: GdtProxyConfig = {
+        mode: cfg.mode,
+        customProxyUrl: cfg.customProxyUrl.trim().replace(/\/+$/, ''),
+      };
+      setGdtProxyConfig(normalized);
+      await db.setAppMeta(META_GDT_PROXY_CONFIG, normalized);
+      notify('Đã lưu cấu hình cổng trung chuyển Tổng cục Thuế.');
+    },
+    [notify]
+  );
+
+  const pushPreviewToImport = useCallback((preview: ImportPreviewResult) => {
+    setPendingImportPreview(preview);
+    setNavContext({ view: 'import' });
+  }, []);
+
+  const consumePendingImportPreview = useCallback(() => {
+    setPendingImportPreview(null);
+  }, []);
+
   const refreshDataset = useCallback(async () => {
     const list = await db.ensureCompaniesInitialized();
     setCompanies(list);
@@ -572,6 +642,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await refreshDataset();
     markSessionDirty();
   }, [refreshDataset, markSessionDirty]);
+
+  const saveCompanyGdtAccount = useCallback(
+    async (params: { username: string; password: string; pin: string; rememberOnDevice: boolean }) => {
+      if (!dataset?.company) return;
+      const cleanUser = params.username.trim();
+      if (!cleanUser || !params.password) {
+        throw new Error('Vui lòng nhập đầy đủ Mã số thuế và Mật khẩu cổng Thuế.');
+      }
+      const encryptedPassword = await encryptSecretWithPin(params.password, params.pin);
+      const nowIso = new Date().toISOString();
+      const updatedCompany: CompanyProfile = {
+        ...dataset.company,
+        gdtSavedAccount: {
+          username: cleanUser,
+          encryptedPassword,
+          savedAt: dataset.company.gdtSavedAccount?.savedAt ?? nowIso,
+          updatedAt: nowIso,
+        },
+      };
+      await db.saveCompany(updatedCompany);
+      if (params.rememberOnDevice) {
+        await saveLocalDevicePassword(updatedCompany.id, cleanUser, params.password);
+      } else {
+        await clearLocalDevicePassword(updatedCompany.id);
+      }
+      await refreshAndMarkDirty();
+    },
+    [dataset, refreshAndMarkDirty]
+  );
+
+  const unlockCompanyGdtAccount = useCallback(
+    async (pin: string, rememberOnDevice: boolean): Promise<{ username: string; password: string }> => {
+      const saved = dataset?.company.gdtSavedAccount;
+      if (!dataset?.company || !saved) {
+        throw new Error('Doanh nghiệp hiện tại chưa có tài khoản Thuế được lưu.');
+      }
+      const password = await decryptSecretWithPin(saved.encryptedPassword, pin);
+      if (rememberOnDevice) {
+        await saveLocalDevicePassword(dataset.company.id, saved.username, password);
+      }
+      return { username: saved.username, password };
+    },
+    [dataset]
+  );
+
+  const loadSavedCompanyGdtPassword = useCallback(async () => {
+    if (!dataset?.company.id) return null;
+    return loadLocalDevicePassword(dataset.company.id);
+  }, [dataset?.company.id]);
+
+  const removeCompanyGdtAccount = useCallback(async () => {
+    if (!dataset?.company) return;
+    const { gdtSavedAccount: _removed, ...restCompany } = dataset.company;
+    await db.saveCompany(restCompany);
+    await clearLocalDevicePassword(dataset.company.id);
+    await refreshAndMarkDirty();
+    notify('Đã xóa tài khoản Thuế đã lưu khỏi hồ sơ doanh nghiệp.', 'info');
+  }, [dataset, refreshAndMarkDirty, notify]);
+
+  const upsertTaxInvoices = useCallback(
+    async (records: TaxInvoiceRecord[], silent = false) => {
+      if (records.length === 0) return;
+      await db.upsertTaxInvoicesBulk(records);
+      await refreshAndMarkDirty();
+      if (!silent) {
+        notify(`Đã lưu ${records.length} hóa đơn thuế vào kho cục bộ.`);
+      }
+    },
+    [refreshAndMarkDirty, notify]
+  );
+
+  const removeTaxInvoices = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      await db.deleteTaxInvoicesByIds(ids);
+      await refreshAndMarkDirty();
+      notify(`Đã xóa ${ids.length} hóa đơn khỏi danh sách hóa đơn thuế.`, 'info');
+    },
+    [refreshAndMarkDirty, notify]
+  );
+
+  const clearTaxInvoices = useCallback(async () => {
+    if (!activeCompanyId) return;
+    await db.clearCompanyTaxInvoices(activeCompanyId);
+    await refreshAndMarkDirty();
+    notify('Đã xóa toàn bộ danh sách hóa đơn thuế của doanh nghiệp hiện tại.', 'info');
+  }, [activeCompanyId, refreshAndMarkDirty, notify]);
 
   const switchCompany = useCallback(
     async (companyId: string) => {
@@ -986,6 +1143,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await db.setAppMeta(META_FIRST_RUN, true);
       setShowFirstRunModal(false);
 
+      const restoredProxy = await db.getAppMeta<GdtProxyConfig>(META_GDT_PROXY_CONFIG);
+      if (restoredProxy && (restoredProxy.mode === 'BUILTIN_PROXY' || restoredProxy.mode === 'CUSTOM_PROXY')) {
+        setGdtProxyConfig({
+          mode: restoredProxy.mode,
+          customProxyUrl: restoredProxy.customProxyUrl || '',
+        });
+      }
+
       const list = await db.ensureCompaniesInitialized();
       setCompanies(list);
       const nextId = restoredIds[0] && list.some((c) => c.id === restoredIds[0]) ? restoredIds[0] : list[0].id;
@@ -1079,6 +1244,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAutoBackupEnabled,
         runSessionBackup,
         clearBackupHistoryLog,
+        gdtProxyConfig,
+        updateGdtProxyConfig,
+        saveCompanyGdtAccount,
+        unlockCompanyGdtAccount,
+        loadSavedCompanyGdtPassword,
+        removeCompanyGdtAccount,
+        upsertTaxInvoices,
+        removeTaxInvoices,
+        clearTaxInvoices,
+        pendingImportPreview,
+        pushPreviewToImport,
+        consumePendingImportPreview,
       }}
     >
       {children}

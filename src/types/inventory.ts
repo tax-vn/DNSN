@@ -31,6 +31,7 @@ export interface CompanyProfile {
   vatFilingCycle?: VatFilingCycle;
   vatOpeningDeductible?: string; // Decimal string: Thuế GTGT còn được khấu trừ kỳ trước chuyển sang
   costingMethod: CostingMethod;
+  gdtSavedAccount?: GdtSavedAccount;
   createdAt: string;
 }
 
@@ -174,6 +175,102 @@ export interface DismissedMergePair {
   createdAt: string;
 }
 
+export type TaxInvoiceGdtStatus =
+  | 'NEW' // 1: Hóa đơn mới
+  | 'REPLACEMENT' // 2: Hóa đơn thay thế
+  | 'ADJUSTMENT' // 3: Hóa đơn điều chỉnh
+  | 'REPLACED' // 4: Hóa đơn đã bị thay thế
+  | 'ADJUSTED' // 5: Hóa đơn đã bị điều chỉnh
+  | 'CANCELLED' // 6: Hóa đơn đã bị hủy
+  | 'UNKNOWN';
+
+export type TaxReconcileStatus =
+  | 'MATCHED'
+  | 'NOT_IN_WAREHOUSE'
+  | 'MISMATCH_AMOUNT'
+  | 'CANCELLED_ON_TAX_IN_WAREHOUSE'
+  | 'CANCELLED_EXCLUDED';
+
+export interface TaxInvoiceLineItem {
+  lineNo: number;
+  itemCode: string;
+  itemName: string;
+  unit: string;
+  quantity: string; // Decimal string
+  unitPrice: string; // Decimal string
+  amount: string; // Decimal string (Tiền chưa thuế)
+  taxRate: string; // VD: "8", "10", "0", "KCT"
+  taxAmount: string; // Decimal string
+  nature: string; // Tính chất (VD: "Hàng hóa, dịch vụ", "Khuyến mãi", "Chiết khấu thương mại")
+  tchatCode?: number; // 1: HH/DV, 2: Khuyến mãi, 3: Chiết khấu, 4: Ghi chú
+}
+
+export interface TaxInvoiceRecord {
+  id: string;
+  companyId: string;
+  uniqueKey: string; // companyId|type|partnerMst|serialNo|invoiceNo
+  type: InvoiceType;
+  source: 'GDT_API' | 'XML_UPLOAD';
+  templateCode: string; // khmshdon (VD: "1", "2")
+  serialNo: string; // khhdon (VD: "C26TAA", "K26TXX")
+  invoiceNo: string; // shdon (giữ số 0 đầu)
+  invoiceDate: string; // YYYY-MM-DD
+  sellerMst: string;
+  sellerName: string;
+  sellerAddress?: string;
+  buyerMst: string;
+  buyerName: string;
+  buyerAddress?: string;
+  partnerMst: string; // Seller MST if PURCHASE, Buyer MST if SALE
+  partnerName: string;
+  totalAmount: string; // Decimal string (Tiền hàng chưa thuế)
+  totalTax: string; // Decimal string (Tổng tiền thuế GTGT)
+  totalPayment: string; // Decimal string (Tổng thanh toán)
+  gdtStatus: TaxInvoiceGdtStatus;
+  gdtStatusCode?: number; // tthai (1..6)
+  gdtProcessingCode?: number; // ttxly
+  gdtInvoiceCode?: string; // mhdon / mã CQT
+  gdtNote?: string;
+  hasDetailLines: boolean;
+  lines: TaxInvoiceLineItem[];
+  rawXml?: string;
+  fetchedAt: string;
+}
+
+export interface TaxReconcileItem {
+  taxInvoice: TaxInvoiceRecord;
+  status: TaxReconcileStatus;
+  warehouseInvoiceId?: string;
+  warehouseAmount?: string;
+  warehouseTax?: string;
+  amountDiff?: string; // taxAmount - warehouseAmount
+  taxDiff?: string; // taxVat - warehouseVat
+}
+
+export type GdtProxyMode = 'BUILTIN_PROXY' | 'CUSTOM_PROXY';
+
+export interface GdtProxyConfig {
+  mode: GdtProxyMode;
+  customProxyUrl: string;
+}
+
+export interface EncryptedSecretBlob {
+  version: 1;
+  alg: 'AES-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltB64: string;
+  ivB64: string;
+  ciphertextB64: string;
+}
+
+export interface GdtSavedAccount {
+  username: string;
+  encryptedPassword: EncryptedSecretBlob;
+  savedAt: string;
+  updatedAt: string;
+}
+
 export interface CompanyDataset {
   company: CompanyProfile;
   importBatches: ImportBatch[];
@@ -187,6 +284,7 @@ export interface CompanyDataset {
   stockAdjustments: StockAdjustment[];
   closedPeriods: ClosedPeriod[];
   dismissedMergePairs: DismissedMergePair[];
+  taxInvoices?: TaxInvoiceRecord[];
 }
 
 export interface BackupPayload {
@@ -195,6 +293,7 @@ export interface BackupPayload {
   exportedAt: string;
   scope: 'SINGLE_COMPANY' | 'ALL_COMPANIES';
   datasets: CompanyDataset[];
+  gdtProxyConfig?: GdtProxyConfig;
 }
 
 export type BackupTriggerType =

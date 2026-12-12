@@ -7,6 +7,7 @@ import {
   CompanyDataset,
   CompanyProfile,
   DismissedMergePair,
+  GdtProxyConfig,
   ImportBatch,
   Invoice,
   InvoiceLine,
@@ -14,13 +15,14 @@ import {
   Product,
   ProductAlias,
   StockAdjustment,
+  TaxInvoiceRecord,
   UomConversion,
 } from '../types/inventory';
 import { createDefaultCompany } from '../utils/industryPresets';
 import { createId, normalizeMatchKey, normalizeSpaces } from '../utils/normalize';
 
 const DB_NAME = 'SoKhoVietDB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 export const BACKUP_SCHEMA_VERSION = 1;
 
 interface SoKhoDBSchema extends DBSchema {
@@ -91,6 +93,11 @@ interface SoKhoDBSchema extends DBSchema {
     key: string;
     value: BackupHistoryEntry;
     indexes: { 'by-timestamp': string };
+  };
+  taxInvoices: {
+    key: string;
+    value: TaxInvoiceRecord;
+    indexes: { 'by-company': string; 'by-uniqueKey': string };
   };
 }
 
@@ -163,6 +170,11 @@ export function getDb(): Promise<IDBPDatabase<SoKhoDBSchema>> {
           const store = db.createObjectStore('backupHistory', { keyPath: 'id' });
           store.createIndex('by-timestamp', 'timestamp');
         }
+        if (!db.objectStoreNames.contains('taxInvoices')) {
+          const store = db.createObjectStore('taxInvoices', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-uniqueKey', 'uniqueKey');
+        }
       },
     });
   }
@@ -201,6 +213,7 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
       'stockAdjustments',
       'closedPeriods',
       'dismissedMergePairs',
+      'taxInvoices',
     ],
     'readwrite'
   );
@@ -219,6 +232,7 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
     'stockAdjustments',
     'closedPeriods',
     'dismissedMergePairs',
+    'taxInvoices',
   ] as const;
 
   for (const storeName of companyStores) {
@@ -229,6 +243,7 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
   }
 
   await tx.done;
+  await db.delete('appMeta', `gdtLocalCred:${companyId}`);
 }
 
 export async function loadCompanyDataset(companyId: string): Promise<CompanyDataset | null> {
@@ -248,6 +263,7 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     stockAdjustments,
     closedPeriods,
     dismissedMergePairs,
+    taxInvoices,
   ] = await Promise.all([
     db.getAllFromIndex('importBatches', 'by-company', companyId),
     db.getAllFromIndex('invoices', 'by-company', companyId),
@@ -260,6 +276,7 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     db.getAllFromIndex('stockAdjustments', 'by-company', companyId),
     db.getAllFromIndex('closedPeriods', 'by-company', companyId),
     db.getAllFromIndex('dismissedMergePairs', 'by-company', companyId),
+    db.getAllFromIndex('taxInvoices', 'by-company', companyId),
   ]);
 
   return {
@@ -275,6 +292,9 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     stockAdjustments: stockAdjustments.sort((a, b) => b.adjustmentDate.localeCompare(a.adjustmentDate)),
     closedPeriods: closedPeriods.sort((a, b) => a.periodKey.localeCompare(b.periodKey)),
     dismissedMergePairs,
+    taxInvoices: taxInvoices.sort(
+      (a, b) => b.invoiceDate.localeCompare(a.invoiceDate) || b.invoiceNo.localeCompare(a.invoiceNo)
+    ),
   };
 }
 
@@ -532,12 +552,23 @@ export async function exportBackup(companyId?: string): Promise<BackupPayload> {
     if (ds) datasets.push(ds);
   }
 
+  const proxyMeta = await db.get('appMeta', 'gdtProxyConfig');
+  const savedProxy = proxyMeta?.value as GdtProxyConfig | undefined;
+
   return {
     appName: 'QuanLyDoanhNghiep',
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     scope: companyId ? 'SINGLE_COMPANY' : 'ALL_COMPANIES',
     datasets,
+    ...(savedProxy && (savedProxy.mode === 'BUILTIN_PROXY' || savedProxy.mode === 'CUSTOM_PROXY')
+      ? {
+          gdtProxyConfig: {
+            mode: savedProxy.mode,
+            customProxyUrl: typeof savedProxy.customProxyUrl === 'string' ? savedProxy.customProxyUrl : '',
+          },
+        }
+      : {}),
   };
 }
 
@@ -564,6 +595,7 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
     'stockAdjustments',
     'closedPeriods',
     'dismissedMergePairs',
+    'taxInvoices',
   ] as const;
 
   if (replaceAll) {
@@ -597,10 +629,90 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
     for (const item of ds.stockAdjustments ?? []) await tx.objectStore('stockAdjustments').put(item);
     for (const item of ds.closedPeriods ?? []) await tx.objectStore('closedPeriods').put(item);
     for (const item of ds.dismissedMergePairs ?? []) await tx.objectStore('dismissedMergePairs').put(item);
+    for (const item of ds.taxInvoices ?? []) await tx.objectStore('taxInvoices').put(item);
   }
   await tx.done;
 
+  if (
+    payload.gdtProxyConfig &&
+    (payload.gdtProxyConfig.mode === 'BUILTIN_PROXY' || payload.gdtProxyConfig.mode === 'CUSTOM_PROXY')
+  ) {
+    let safeCustomUrl = '';
+    if (typeof payload.gdtProxyConfig.customProxyUrl === 'string') {
+      const candidate = payload.gdtProxyConfig.customProxyUrl.trim().replace(/\/+$/, '');
+      if (candidate) {
+        try {
+          const parsedUrl = new URL(candidate);
+          const isHttps = parsedUrl.protocol === 'https:';
+          const isLocal =
+            parsedUrl.protocol === 'http:' &&
+            (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1');
+          if (isHttps || isLocal) {
+            safeCustomUrl = candidate;
+          }
+        } catch {
+          // Ignore malformed proxy URL in backup file
+        }
+      }
+    }
+    await db.put('appMeta', {
+      key: 'gdtProxyConfig',
+      value: {
+        mode: safeCustomUrl ? payload.gdtProxyConfig.mode : 'BUILTIN_PROXY',
+        customProxyUrl: safeCustomUrl,
+      },
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
   return restoredIds;
+}
+
+export async function upsertTaxInvoicesBulk(records: TaxInvoiceRecord[]): Promise<void> {
+  if (records.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('taxInvoices', 'readwrite');
+  const store = tx.objectStore('taxInvoices');
+  const byKeyIdx = store.index('by-uniqueKey');
+
+  for (const rec of records) {
+    const existing = await byKeyIdx.get(rec.uniqueKey);
+    if (existing) {
+      // Preserve previously fetched detail lines or rawXml if incoming summary lacks them
+      const merged: TaxInvoiceRecord = {
+        ...existing,
+        ...rec,
+        id: existing.id,
+        hasDetailLines: rec.hasDetailLines || existing.hasDetailLines,
+        lines: rec.lines.length > 0 ? rec.lines : existing.lines,
+        rawXml: rec.rawXml || existing.rawXml,
+      };
+      await store.put(merged);
+    } else {
+      await store.put(rec);
+    }
+  }
+  await tx.done;
+}
+
+export async function deleteTaxInvoicesByIds(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('taxInvoices', 'readwrite');
+  for (const id of ids) {
+    await tx.objectStore('taxInvoices').delete(id);
+  }
+  await tx.done;
+}
+
+export async function clearCompanyTaxInvoices(companyId: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction('taxInvoices', 'readwrite');
+  const keys = await tx.objectStore('taxInvoices').index('by-company').getAllKeys(companyId);
+  for (const key of keys) {
+    await tx.objectStore('taxInvoices').delete(key);
+  }
+  await tx.done;
 }
 
 export async function getAppMeta<T = unknown>(key: string): Promise<T | undefined> {
