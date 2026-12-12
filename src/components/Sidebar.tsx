@@ -31,8 +31,13 @@ export const Sidebar: React.FC = () => {
   return (
     <aside className="w-64 shrink-0 bg-white border-r border-slate-200 flex flex-col h-screen sticky top-0 select-none">
       {/* Brand mark */}
-      <div className="h-14 px-5 flex items-center border-b border-slate-200">
-        <span className="text-base font-bold tracking-tight text-slate-900 font-[var(--font-display)] whitespace-nowrap">
+      <div className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-200">
+        <img
+          src="./favicon.svg"
+          alt="Logo Quản Lý Doanh Nghiệp"
+          className="w-7 h-7 rounded-md shrink-0 shadow-xs"
+        />
+        <span className="text-[15px] font-bold tracking-tight text-slate-900 font-[var(--font-display)] whitespace-nowrap truncate">
           Quản Lý Doanh Nghiệp
         </span>
       </div>
