@@ -70,10 +70,52 @@ const WorkspaceShell: React.FC = () => {
   );
 };
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Lỗi không xác định' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-6 space-y-3 shadow-sm">
+            <h1 className="text-base font-semibold text-slate-900">
+              Không thể hiển thị giao diện ứng dụng
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Đã phát sinh lỗi trong quá trình khởi chạy trên trình duyệt:{' '}
+              <span className="font-mono text-red-700">{this.state.message}</span>
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800"
+            >
+              Tải lại trang
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <AppProvider>
-      <WorkspaceShell />
-    </AppProvider>
+    <AppErrorBoundary>
+      <AppProvider>
+        <WorkspaceShell />
+      </AppProvider>
+    </AppErrorBoundary>
   );
 }

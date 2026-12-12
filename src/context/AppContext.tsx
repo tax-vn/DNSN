@@ -101,6 +101,22 @@ const EMPTY_LEDGER: LedgerCalculationResult = {
 
 const ACTIVE_COMPANY_STORAGE_KEY = 'sokhoviet_active_company_id';
 
+function safeGetStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or privacy-mode restrictions
+  }
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -137,10 +153,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const list = await db.ensureCompaniesInitialized();
       setCompanies(list);
-      const savedId = window.localStorage.getItem(ACTIVE_COMPANY_STORAGE_KEY);
+      const savedId = safeGetStorage(ACTIVE_COMPANY_STORAGE_KEY);
       const targetId = list.some((c) => c.id === savedId) ? savedId! : list[0].id;
       setActiveCompanyId(targetId);
-      window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, targetId);
+      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, targetId);
       await loadForCompany(targetId);
     } catch (err) {
       notify(`Lỗi khởi tạo cơ sở dữ liệu cục bộ: ${(err as Error).message}`, 'error');
@@ -164,7 +180,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const switchCompany = useCallback(
     async (companyId: string) => {
       setActiveCompanyId(companyId);
-      window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, companyId);
+      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, companyId);
       await loadForCompany(companyId);
       notify('Đã chuyển hồ sơ doanh nghiệp.', 'info');
     },
@@ -203,7 +219,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const list = await db.ensureCompaniesInitialized();
       setCompanies(list);
       setActiveCompanyId(company.id);
-      window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, company.id);
+      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, company.id);
       await loadForCompany(company.id);
       notify(`Đã tạo hồ sơ doanh nghiệp "${company.name}".`);
     },
@@ -230,7 +246,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCompanies(list);
       const nextId = list[0].id;
       setActiveCompanyId(nextId);
-      window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, nextId);
+      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, nextId);
       await loadForCompany(nextId);
       notify('Đã xóa hồ sơ doanh nghiệp và toàn bộ dữ liệu liên quan.', 'info');
     },
@@ -559,7 +575,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCompanies(list);
       const nextId = restoredIds[0] && list.some((c) => c.id === restoredIds[0]) ? restoredIds[0] : list[0].id;
       setActiveCompanyId(nextId);
-      window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, nextId);
+      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, nextId);
       await loadForCompany(nextId);
       notify(`Đã phục hồi dữ liệu thành công (${restoredIds.length} hồ sơ doanh nghiệp).`);
     },
