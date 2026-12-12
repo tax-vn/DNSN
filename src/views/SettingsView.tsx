@@ -1,10 +1,52 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Building2, Download, Plus, Trash2, Upload } from 'lucide-react';
+import {
+  Building2,
+  Clock,
+  Download,
+  FolderCheck,
+  FolderOpen,
+  HardDrive,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Unlink,
+  Upload,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { downloadOpeningBalanceTemplate, downloadSampleBangkeExcel } from '../engines/excelParser';
-import { CompanyProfile, CostingMethod, IndustryType, VatFilingCycle, VatMethod } from '../types/inventory';
+import {
+  BackupTriggerType,
+  CompanyProfile,
+  CostingMethod,
+  IndustryType,
+  VatFilingCycle,
+  VatMethod,
+} from '../types/inventory';
 import { createDefaultCompany, INDUSTRY_LIST, INDUSTRY_PRESETS } from '../utils/industryPresets';
+import { formatFileSize } from '../utils/localBackupManager';
 import { createId } from '../utils/normalize';
+
+const TRIGGER_LABELS: Record<BackupTriggerType, string> = {
+  EXIT_SESSION: 'Thoát phiên',
+  AUTO_SESSION: 'Tự động phiên',
+  MANUAL_FOLDER: 'Lưu thư mục',
+  MANUAL_DOWNLOAD: 'Tải file JSON',
+  RESTORE: 'Phục hồi máy cũ',
+};
+
+function formatHistoryTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
 
 export const SettingsView: React.FC = () => {
   const {
@@ -17,6 +59,19 @@ export const SettingsView: React.FC = () => {
     exportJsonBackup,
     restoreJsonBackup,
     notify,
+    directoryPickerSupported,
+    backupFolderName,
+    backupPermissionState,
+    autoBackupEnabled,
+    backupHistory,
+    backupInProgress,
+    selectBackupFolder,
+    reconnectBackupFolderPermission,
+    clearBackupFolder,
+    setAutoBackupEnabled,
+    runSessionBackup,
+    clearBackupHistoryLog,
+    openFirstRunModal,
   } = useApp();
 
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
@@ -317,14 +372,215 @@ export const SettingsView: React.FC = () => {
         </div>
       </form>
 
-      {/* Backup, Restore & Sample Excel Tools */}
+      {/* Auto-Backup Local Folder & 1-Year Retention Section */}
+      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-slate-500" />
+              Thư mục tự động sao lưu cục bộ tại máy (lưu giữ 1 năm)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Dữ liệu được lưu hoàn toàn tại máy tính. Hệ thống tự động sao lưu mỗi phiên làm việc vào thư mục đã chọn
+              và tự động xóa các file sao lưu cũ hơn 365 ngày khỏi thư mục.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={autoBackupEnabled}
+              onChange={(e) => void setAutoBackupEnabled(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            Bật tự động sao lưu phiên
+          </label>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs text-slate-500">Đường dẫn thư mục sao lưu đang gắn</div>
+              {backupFolderName ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                    <FolderOpen className="w-4 h-4 text-blue-700 shrink-0" />
+                    {backupFolderName}
+                  </span>
+                  <span
+                    className={`text-xs font-medium ${
+                      backupPermissionState === 'granted' ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    · {backupPermissionState === 'granted' ? 'Đã cấp quyền ghi tự động' : 'Cần xác nhận lại quyền ghi cho phiên này'}
+                  </span>
+                </div>
+              ) : (
+                <div className="text-sm font-medium text-slate-700">
+                  Chưa chọn thư mục sao lưu (sẽ được hỏi khi bạn nhấn &quot;Thoát &amp; Sao lưu&quot;)
+                </div>
+              )}
+              {!directoryPickerSupported && (
+                <p className="text-[11px] text-amber-800 pt-1">
+                  Trình duyệt hiện tại không hỗ trợ chọn thư mục trực tiếp — hãy mở bằng Chrome hoặc Microsoft Edge để
+                  tự động ghi &amp; dọn file quá 1 năm trong thư mục trên ổ đĩa.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {directoryPickerSupported && (
+                <>
+                  {backupFolderName && backupPermissionState === 'prompt' && (
+                    <button
+                      type="button"
+                      disabled={backupInProgress}
+                      onClick={() => void reconnectBackupFolderPermission(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-900 bg-amber-100 border border-amber-300 rounded-md hover:bg-amber-200/70"
+                    >
+                      <FolderCheck className="w-3.5 h-3.5" />
+                      Cấp lại quyền ghi
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={backupInProgress}
+                    onClick={() => void selectBackupFolder(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    {backupFolderName ? 'Đổi thư mục sao lưu' : 'Chọn thư mục sao lưu'}
+                  </button>
+                  {backupFolderName && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={backupInProgress}
+                        onClick={() => void runSessionBackup('MANUAL_FOLDER', { allowDownloadFallback: false })}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${backupInProgress ? 'animate-spin' : ''}`} />
+                        Sao lưu ngay &amp; Dọn &gt; 1 năm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void clearBackupFolder()}
+                        className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-500 hover:text-red-600"
+                        title="Gỡ liên kết thư mục sao lưu"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        Gỡ
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={openFirstRunModal}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Phục hồi chuyển máy cũ
+              </button>
+            </div>
+          </div>
+
+          {/* Backup History Table */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                <Clock className="w-3.5 h-3.5 text-slate-500" />
+                <span>Lịch sử sao lưu &amp; phục hồi ({backupHistory.length})</span>
+              </div>
+              {backupHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void clearBackupHistoryLog()}
+                  className="text-[11px] font-medium text-slate-500 hover:text-red-600"
+                >
+                  Xóa nhật ký hiển thị
+                </button>
+              )}
+            </div>
+
+            {backupHistory.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg">
+                Chưa có bản ghi sao lưu nào. Khi bạn sao lưu hoặc thoát phiên, hệ thống sẽ tự động ghi nhận tại đây.
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="text-left font-medium px-3.5 py-2.5 whitespace-nowrap">Thời điểm</th>
+                      <th className="text-left font-medium px-3.5 py-2.5 whitespace-nowrap">Hình thức</th>
+                      <th className="text-left font-medium px-3.5 py-2.5">File &amp; Thư mục lưu</th>
+                      <th className="text-right font-medium px-3.5 py-2.5 whitespace-nowrap">Dữ liệu</th>
+                      <th className="text-right font-medium px-3.5 py-2.5 whitespace-nowrap">Tự xóa &gt; 1 năm</th>
+                      <th className="text-right font-medium px-3.5 py-2.5 whitespace-nowrap">Trạng thái</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {backupHistory.slice(0, 30).map((entry) => (
+                      <tr key={entry.id} className="hover:bg-slate-50/70">
+                        <td className="px-3.5 py-2.5 num text-slate-700 whitespace-nowrap">
+                          {formatHistoryTime(entry.timestamp)}
+                        </td>
+                        <td className="px-3.5 py-2.5 font-medium text-slate-800 whitespace-nowrap">
+                          {TRIGGER_LABELS[entry.trigger]}
+                        </td>
+                        <td className="px-3.5 py-2.5 min-w-[220px]">
+                          <div className="num font-medium text-slate-900 truncate max-w-[340px]" title={entry.fileName}>
+                            {entry.fileName}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[340px]">
+                            {entry.folderName ? `Thư mục: ${entry.folderName}` : entry.note || 'File cục bộ'}
+                          </div>
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right num text-slate-600 whitespace-nowrap">
+                          <div>
+                            {entry.companyCount} DN · {entry.invoiceCount} HĐ
+                          </div>
+                          <div className="text-[11px] text-slate-400">{formatFileSize(entry.fileSizeBytes)}</div>
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right num whitespace-nowrap">
+                          {entry.prunedOldFilesCount > 0 ? (
+                            <span
+                              className="font-medium text-amber-700"
+                              title={entry.prunedFileNames?.join('\n')}
+                            >
+                              Đã xóa {entry.prunedOldFilesCount} file
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                          {entry.status === 'SUCCESS' ? (
+                            <span className="font-medium text-emerald-700">Thành công</span>
+                          ) : (
+                            <span className="font-medium text-red-600" title={entry.note}>
+                              Thất bại
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Manual Backup, Restore & Sample Excel Tools */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Sao lưu & Phục hồi dữ liệu cục bộ</h2>
+            <h2 className="text-sm font-semibold text-slate-900">Sao lưu & Phục hồi thủ công (.json)</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Dữ liệu lưu hoàn toàn trên trình duyệt máy tính (IndexedDB). Nên tải file sao lưu JSON định kỳ sau mỗi
-              lần khóa sổ tháng hoặc khi chuyển máy.
+              Xuất nhanh 1 file sao lưu JSON để gửi kế toán, lưu USB hoặc phục hồi thủ công bất kỳ lúc nào.
             </p>
           </div>
 

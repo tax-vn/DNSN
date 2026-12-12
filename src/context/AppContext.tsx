@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BackupHistoryEntry,
   ClassificationRule,
   ClosedPeriod,
   CompanyDataset,
@@ -18,6 +19,17 @@ import {
 import * as db from '../db/indexedDb';
 import { calculateLedger, computePeriodSnapshots } from '../engines/inventoryEngine';
 import { createId, normalizeMatchKey, normalizeSpaces, normalizeUnit } from '../utils/normalize';
+import {
+  BACKUP_RETENTION_DAYS,
+  checkDirectoryPermission,
+  createSessionBackupFileName,
+  downloadBackupJsonFile,
+  FolderPermissionState,
+  isDirectoryPickerSupported,
+  LocalDirectoryHandle,
+  pickLocalBackupDirectory,
+  writeBackupToDirectory,
+} from '../utils/localBackupManager';
 
 export type AppView =
   | 'dashboard'
@@ -89,6 +101,30 @@ interface AppContextValue {
   exportJsonBackup: (scope: 'SINGLE' | 'ALL') => Promise<void>;
   restoreJsonBackup: (file: File, replaceAll: boolean) => Promise<void>;
   generateNextProductCode: (extraExistingCodes?: Set<string>) => string;
+  // Local auto-backup & session lifecycle
+  directoryPickerSupported: boolean;
+  showFirstRunModal: boolean;
+  openFirstRunModal: () => void;
+  completeFirstRun: () => Promise<void>;
+  showExitModal: boolean;
+  openExitModal: () => void;
+  closeExitModal: () => void;
+  backupFolderName: string | null;
+  backupPermissionState: FolderPermissionState;
+  autoBackupEnabled: boolean;
+  backupHistory: BackupHistoryEntry[];
+  hasUnsavedSessionChanges: boolean;
+  lastSessionBackupAt: string | null;
+  backupInProgress: boolean;
+  selectBackupFolder: (runImmediateBackup?: boolean) => Promise<boolean>;
+  reconnectBackupFolderPermission: (runImmediateBackup?: boolean) => Promise<boolean>;
+  clearBackupFolder: () => Promise<void>;
+  setAutoBackupEnabled: (enabled: boolean) => Promise<void>;
+  runSessionBackup: (
+    trigger: 'EXIT_SESSION' | 'AUTO_SESSION' | 'MANUAL_FOLDER',
+    options?: { allowDownloadFallback?: boolean; silent?: boolean }
+  ) => Promise<{ ok: boolean; entry?: BackupHistoryEntry; mode?: 'FOLDER' | 'DOWNLOAD'; error?: string }>;
+  clearBackupHistoryLog: () => Promise<void>;
 }
 
 const EMPTY_LEDGER: LedgerCalculationResult = {
@@ -119,6 +155,11 @@ function safeSetStorage(key: string, value: string): void {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+const META_FIRST_RUN = 'firstRunCompleted';
+const META_BACKUP_DIR_HANDLE = 'backupDirectoryHandle';
+const META_BACKUP_FOLDER_NAME = 'backupFolderName';
+const META_AUTO_BACKUP_ENABLED = 'autoBackupEnabled';
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [companies, setCompanies] = useState<CompanyProfile[]>([]);
@@ -126,6 +167,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [dataset, setDataset] = useState<CompanyDataset | null>(null);
   const [navContext, setNavContext] = useState<NavigationTarget>({ view: 'dashboard' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // Local folder auto-backup & first-run/exit modal states
+  const directoryPickerSupported = useMemo(() => isDirectoryPickerSupported(), []);
+  const [showFirstRunModal, setShowFirstRunModal] = useState(false);
+  const [showExitModal, setShowExitModal] = useState(false);
+  const [backupFolderName, setBackupFolderName] = useState<string | null>(null);
+  const [backupPermissionState, setBackupPermissionState] = useState<FolderPermissionState>(
+    directoryPickerSupported ? 'unset' : 'unsupported'
+  );
+  const [autoBackupEnabled, setAutoBackupEnabledState] = useState<boolean>(true);
+  const [backupHistory, setBackupHistory] = useState<BackupHistoryEntry[]>([]);
+  const [hasUnsavedSessionChanges, setHasUnsavedSessionChanges] = useState<boolean>(false);
+  const [lastSessionBackupAt, setLastSessionBackupAt] = useState<string | null>(null);
+  const [backupInProgress, setBackupInProgress] = useState<boolean>(false);
+
+  const backupDirHandleRef = useRef<LocalDirectoryHandle | null>(null);
+  const sessionBackupFileNameRef = useRef<string>(createSessionBackupFileName());
+  const autoBackupTimerRef = useRef<number | null>(null);
+  const hasUnsavedRef = useRef<boolean>(false);
+  const autoBackupEnabledRef = useRef<boolean>(true);
+  const permissionStateRef = useRef<FolderPermissionState>(directoryPickerSupported ? 'unset' : 'unsupported');
+  const backupInProgressRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    hasUnsavedRef.current = hasUnsavedSessionChanges;
+  }, [hasUnsavedSessionChanges]);
+
+  useEffect(() => {
+    autoBackupEnabledRef.current = autoBackupEnabled;
+  }, [autoBackupEnabled]);
+
+  useEffect(() => {
+    permissionStateRef.current = backupPermissionState;
+  }, [backupPermissionState]);
 
   const notify = useCallback((text: string, type: ToastMessage['type'] = 'success') => {
     const id = createId('toast');
@@ -143,6 +218,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNavContext(target);
   }, []);
 
+  const refreshBackupHistory = useCallback(async () => {
+    const hist = await db.getBackupHistory();
+    setBackupHistory(hist);
+  }, []);
+
   const loadForCompany = useCallback(async (companyId: string) => {
     const ds = await db.loadCompanyDataset(companyId);
     setDataset(ds);
@@ -158,16 +238,327 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveCompanyId(targetId);
       safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, targetId);
       await loadForCompany(targetId);
+
+      // Load local backup configuration, saved directory handle, and history
+      const [firstRunDone, hasBizData, savedHandle, savedFolderName, savedAutoEnabled, hist] = await Promise.all([
+        db.getAppMeta<boolean>(META_FIRST_RUN),
+        db.hasExistingBusinessData(),
+        db.getAppMeta<LocalDirectoryHandle>(META_BACKUP_DIR_HANDLE),
+        db.getAppMeta<string>(META_BACKUP_FOLDER_NAME),
+        db.getAppMeta<boolean>(META_AUTO_BACKUP_ENABLED),
+        db.getBackupHistory(),
+      ]);
+
+      setBackupHistory(hist);
+      setAutoBackupEnabledState(savedAutoEnabled !== false);
+
+      if (savedHandle && typeof savedHandle === 'object' && savedHandle.kind === 'directory') {
+        backupDirHandleRef.current = savedHandle;
+        setBackupFolderName(savedHandle.name || savedFolderName || 'Thư mục sao lưu');
+        const perm = await checkDirectoryPermission(savedHandle, false);
+        setBackupPermissionState(perm);
+      } else {
+        backupDirHandleRef.current = null;
+        setBackupFolderName(null);
+        setBackupPermissionState(directoryPickerSupported ? 'unset' : 'unsupported');
+      }
+
+      if (!firstRunDone && !hasBizData) {
+        setShowFirstRunModal(true);
+      } else if (!firstRunDone && hasBizData) {
+        await db.setAppMeta(META_FIRST_RUN, true);
+      }
     } catch (err) {
       notify(`Lỗi khởi tạo cơ sở dữ liệu cục bộ: ${(err as Error).message}`, 'error');
     } finally {
       setLoading(false);
     }
-  }, [loadForCompany, notify]);
+  }, [directoryPickerSupported, loadForCompany, notify]);
 
   useEffect(() => {
     void initApp();
   }, [initApp]);
+
+  const runSessionBackup = useCallback(
+    async (
+      trigger: 'EXIT_SESSION' | 'AUTO_SESSION' | 'MANUAL_FOLDER',
+      options?: { allowDownloadFallback?: boolean; silent?: boolean; overrideHandle?: LocalDirectoryHandle }
+    ): Promise<{ ok: boolean; entry?: BackupHistoryEntry; mode?: 'FOLDER' | 'DOWNLOAD'; error?: string }> => {
+      if (backupInProgressRef.current) {
+        return { ok: false, error: 'Đang có tiến trình sao lưu khác đang chạy.' };
+      }
+      backupInProgressRef.current = true;
+      setBackupInProgress(true);
+      const silent = options?.silent ?? trigger === 'AUTO_SESSION';
+
+      try {
+        const payload = await db.exportBackup();
+        const companyCount = payload.datasets.length;
+        const invoiceCount = payload.datasets.reduce((sum, d) => sum + (d.invoices?.length ?? 0), 0);
+        const fileName = sessionBackupFileNameRef.current;
+
+        const handle = options?.overrideHandle ?? backupDirHandleRef.current;
+        if (handle) {
+          const requestIfNeeded = trigger !== 'AUTO_SESSION';
+          const perm = await checkDirectoryPermission(handle, requestIfNeeded);
+          setBackupPermissionState(perm);
+
+          if (perm === 'granted') {
+            const result = await writeBackupToDirectory({
+              handle,
+              payload,
+              fileName,
+              retentionDays: BACKUP_RETENTION_DAYS,
+            });
+
+            const nowIso = new Date().toISOString();
+            const entry: BackupHistoryEntry = {
+              id: createId('bkh'),
+              timestamp: nowIso,
+              trigger,
+              fileName: result.fileName,
+              folderName: handle.name,
+              fileSizeBytes: result.fileSizeBytes,
+              companyCount,
+              invoiceCount,
+              status: 'SUCCESS',
+              prunedOldFilesCount: result.prunedFiles.length,
+              prunedFileNames: result.prunedFiles.length > 0 ? result.prunedFiles : undefined,
+              note:
+                result.prunedFiles.length > 0
+                  ? `Tự động xóa ${result.prunedFiles.length} file sao lưu quá 1 năm`
+                  : undefined,
+            };
+
+            await db.addBackupHistoryEntry(entry);
+            await refreshBackupHistory();
+            setLastSessionBackupAt(nowIso);
+            setHasUnsavedSessionChanges(false);
+
+            if (!silent) {
+              const pruneSuffix =
+                result.prunedFiles.length > 0
+                  ? ` (đã tự xóa ${result.prunedFiles.length} file cũ > 1 năm)`
+                  : '';
+              notify(`Đã sao lưu vào thư mục "${handle.name}"${pruneSuffix}.`);
+            }
+            return { ok: true, entry, mode: 'FOLDER' };
+          }
+
+          if (!options?.allowDownloadFallback) {
+            return {
+              ok: false,
+              error: 'Cần cấp lại quyền ghi vào thư mục sao lưu đã chọn trên máy tính.',
+            };
+          }
+        }
+
+        if (options?.allowDownloadFallback) {
+          const dl = downloadBackupJsonFile(payload, fileName);
+          const nowIso = new Date().toISOString();
+          const entry: BackupHistoryEntry = {
+            id: createId('bkh'),
+            timestamp: nowIso,
+            trigger: trigger === 'EXIT_SESSION' ? 'EXIT_SESSION' : 'MANUAL_DOWNLOAD',
+            fileName: dl.fileName,
+            folderName: 'Thư mục tải xuống trình duyệt',
+            fileSizeBytes: dl.fileSizeBytes,
+            companyCount,
+            invoiceCount,
+            status: 'SUCCESS',
+            prunedOldFilesCount: 0,
+            note: 'Tải file sao lưu về máy (chưa gắn thư mục tự động)',
+          };
+          await db.addBackupHistoryEntry(entry);
+          await refreshBackupHistory();
+          setLastSessionBackupAt(nowIso);
+          setHasUnsavedSessionChanges(false);
+
+          if (!silent) {
+            notify(`Đã tải file sao lưu phiên làm việc "${dl.fileName}".`);
+          }
+          return { ok: true, entry, mode: 'DOWNLOAD' };
+        }
+
+        return { ok: false, error: 'Chưa thiết lập thư mục sao lưu cục bộ.' };
+      } catch (err) {
+        const message = (err as Error)?.message || 'Lỗi không xác định khi sao lưu';
+        const failEntry: BackupHistoryEntry = {
+          id: createId('bkh'),
+          timestamp: new Date().toISOString(),
+          trigger,
+          fileName: sessionBackupFileNameRef.current,
+          folderName: backupDirHandleRef.current?.name,
+          fileSizeBytes: 0,
+          companyCount: companies.length,
+          invoiceCount: 0,
+          status: 'FAILED',
+          prunedOldFilesCount: 0,
+          note: message,
+        };
+        try {
+          await db.addBackupHistoryEntry(failEntry);
+          await refreshBackupHistory();
+        } catch {
+          // ignore secondary error
+        }
+        if (!silent) {
+          notify(`Sao lưu thất bại: ${message}`, 'error');
+        }
+        return { ok: false, entry: failEntry, error: message };
+      } finally {
+        backupInProgressRef.current = false;
+        setBackupInProgress(false);
+      }
+    },
+    [companies.length, notify, refreshBackupHistory]
+  );
+
+  const markSessionDirty = useCallback(() => {
+    setHasUnsavedSessionChanges(true);
+    hasUnsavedRef.current = true;
+
+    if (
+      autoBackupEnabledRef.current &&
+      backupDirHandleRef.current &&
+      permissionStateRef.current === 'granted'
+    ) {
+      if (autoBackupTimerRef.current !== null) {
+        window.clearTimeout(autoBackupTimerRef.current);
+      }
+      autoBackupTimerRef.current = window.setTimeout(() => {
+        autoBackupTimerRef.current = null;
+        void runSessionBackup('AUTO_SESSION', { silent: true });
+      }, 1500);
+    }
+  }, [runSessionBackup]);
+
+  // Auto-backup on tab hide & warn before closing tab if unsaved changes remain
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'hidden' &&
+        hasUnsavedRef.current &&
+        autoBackupEnabledRef.current &&
+        backupDirHandleRef.current &&
+        permissionStateRef.current === 'granted'
+      ) {
+        void runSessionBackup('AUTO_SESSION', { silent: true });
+      }
+    };
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (autoBackupTimerRef.current !== null) {
+        window.clearTimeout(autoBackupTimerRef.current);
+      }
+    };
+  }, [runSessionBackup]);
+
+  const openFirstRunModal = useCallback(() => {
+    setShowFirstRunModal(true);
+  }, []);
+
+  const completeFirstRun = useCallback(async () => {
+    await db.setAppMeta(META_FIRST_RUN, true);
+    setShowFirstRunModal(false);
+  }, []);
+
+  const openExitModal = useCallback(() => {
+    setShowExitModal(true);
+  }, []);
+
+  const closeExitModal = useCallback(() => {
+    setShowExitModal(false);
+  }, []);
+
+  const selectBackupFolder = useCallback(
+    async (runImmediateBackup = true): Promise<boolean> => {
+      try {
+        const handle = await pickLocalBackupDirectory('readwrite');
+        backupDirHandleRef.current = handle;
+        setBackupFolderName(handle.name);
+        setBackupPermissionState('granted');
+        setAutoBackupEnabledState(true);
+        await Promise.all([
+          db.setAppMeta(META_BACKUP_DIR_HANDLE, handle),
+          db.setAppMeta(META_BACKUP_FOLDER_NAME, handle.name),
+          db.setAppMeta(META_AUTO_BACKUP_ENABLED, true),
+        ]);
+
+        if (runImmediateBackup) {
+          const res = await runSessionBackup('MANUAL_FOLDER', { overrideHandle: handle, silent: false });
+          return res.ok;
+        }
+        notify(`Đã chọn thư mục tự động sao lưu "${handle.name}".`);
+        return true;
+      } catch (err) {
+        const name = (err as Error)?.name;
+        if (name === 'AbortError') return false;
+        notify(`Không thể chọn thư mục sao lưu: ${(err as Error).message}`, 'error');
+        return false;
+      }
+    },
+    [notify, runSessionBackup]
+  );
+
+  const reconnectBackupFolderPermission = useCallback(
+    async (runImmediateBackup = true): Promise<boolean> => {
+      const handle = backupDirHandleRef.current;
+      if (!handle) {
+        return selectBackupFolder(runImmediateBackup);
+      }
+      const perm = await checkDirectoryPermission(handle, true);
+      setBackupPermissionState(perm);
+      if (perm === 'granted') {
+        if (runImmediateBackup) {
+          const res = await runSessionBackup('AUTO_SESSION', { overrideHandle: handle, silent: false });
+          return res.ok;
+        }
+        notify(`Đã kết nối lại thư mục sao lưu "${handle.name}".`);
+        return true;
+      }
+      notify('Trình duyệt chưa được cấp quyền ghi vào thư mục sao lưu.', 'error');
+      return false;
+    },
+    [notify, runSessionBackup, selectBackupFolder]
+  );
+
+  const clearBackupFolder = useCallback(async () => {
+    backupDirHandleRef.current = null;
+    setBackupFolderName(null);
+    setBackupPermissionState(directoryPickerSupported ? 'unset' : 'unsupported');
+    await Promise.all([
+      db.deleteAppMeta(META_BACKUP_DIR_HANDLE),
+      db.deleteAppMeta(META_BACKUP_FOLDER_NAME),
+    ]);
+    notify('Đã gỡ liên kết thư mục sao lưu cục bộ.', 'info');
+  }, [directoryPickerSupported, notify]);
+
+  const setAutoBackupEnabled = useCallback(
+    async (enabled: boolean) => {
+      setAutoBackupEnabledState(enabled);
+      await db.setAppMeta(META_AUTO_BACKUP_ENABLED, enabled);
+      notify(enabled ? 'Đã bật tự động sao lưu mỗi phiên làm việc.' : 'Đã tạm tắt tự động sao lưu.', 'info');
+    },
+    [notify]
+  );
+
+  const clearBackupHistoryLog = useCallback(async () => {
+    await db.clearBackupHistory();
+    setBackupHistory([]);
+    notify('Đã xóa nhật ký lịch sử sao lưu trên giao diện.', 'info');
+  }, [notify]);
 
   const refreshDataset = useCallback(async () => {
     const list = await db.ensureCompaniesInitialized();
@@ -176,6 +567,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await loadForCompany(activeCompanyId);
     }
   }, [activeCompanyId, loadForCompany]);
+
+  const refreshAndMarkDirty = useCallback(async () => {
+    await refreshDataset();
+    markSessionDirty();
+  }, [refreshDataset, markSessionDirty]);
 
   const switchCompany = useCallback(
     async (companyId: string) => {
@@ -221,18 +617,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveCompanyId(company.id);
       safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, company.id);
       await loadForCompany(company.id);
+      markSessionDirty();
       notify(`Đã tạo hồ sơ doanh nghiệp "${company.name}".`);
     },
-    [loadForCompany, notify]
+    [loadForCompany, markSessionDirty, notify]
   );
 
   const updateCompany = useCallback(
     async (company: CompanyProfile) => {
       await db.saveCompany(company);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã cập nhật cấu hình doanh nghiệp.');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const removeCompany = useCallback(
@@ -248,9 +645,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveCompanyId(nextId);
       safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, nextId);
       await loadForCompany(nextId);
+      markSessionDirty();
       notify('Đã xóa hồ sơ doanh nghiệp và toàn bộ dữ liệu liên quan.', 'info');
     },
-    [companies.length, loadForCompany, notify]
+    [companies.length, loadForCompany, markSessionDirty, notify]
   );
 
   const commitImport = useCallback(
@@ -262,12 +660,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       newRules: ClassificationRule[];
     }) => {
       await db.commitImportBatch(params);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify(
         `Đã ghi sổ ${params.invoices.length} hóa đơn (${params.lines.length} dòng) từ "${params.batch.fileName}".`
       );
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const cancelImportBatch = useCallback(
@@ -287,10 +685,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       await db.rollbackImportBatch(batchId);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã hủy đợt nhập và tính lại tồn kho.', 'info');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const upsertProduct = useCallback(
@@ -301,10 +699,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         normalizedName: normalizeMatchKey(product.name),
         baseUnit: normalizeUnit(product.baseUnit) || 'Cái',
       });
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify(`Đã lưu mặt hàng ${product.code}.`);
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const removeProduct = useCallback(
@@ -316,20 +714,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       await db.deleteProduct(productId);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã xóa mặt hàng khỏi danh mục.', 'info');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const mergeProductInto = useCallback(
     async (sourceId: string, targetId: string) => {
       if (!dataset) return;
       await db.mergeProducts(dataset.company.id, sourceId, targetId);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã ghép mã hàng thành công và lưu tên cũ vào danh sách Alias.');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const dismissMergeSuggestion = useCallback(
@@ -343,10 +741,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         productBId: b,
         createdAt: new Date().toISOString(),
       });
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã đánh dấu giữ riêng 2 mặt hàng này.', 'info');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const addAlias = useCallback(
@@ -363,19 +761,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: new Date().toISOString(),
       };
       await db.saveProductAlias(alias);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã thêm tên gọi khác (Alias).');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const removeAlias = useCallback(
     async (aliasId: string) => {
       await db.deleteProductAlias(aliasId);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã xóa Alias.', 'info');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const upsertUomConversion = useCallback(
@@ -384,19 +782,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...conv,
         fromUnit: normalizeUnit(conv.fromUnit),
       });
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã lưu quy đổi đơn vị tính và cập nhật lại sổ kho.');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const removeUomConversion = useCallback(
     async (id: string) => {
       await db.deleteUomConversion(id);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã xóa quy đổi ĐVT.', 'info');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const upsertClassificationRule = useCallback(
@@ -406,19 +804,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         normalizedKeyword: normalizeMatchKey(rule.sampleName),
         updatedAt: new Date().toISOString(),
       });
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã lưu quy tắc phân loại.');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const removeClassificationRule = useCallback(
     async (id: string) => {
       await db.deleteClassificationRule(id);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã xóa quy tắc phân loại.', 'info');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const editInvoiceLine = useCallback(
@@ -440,37 +838,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAt: new Date().toISOString(),
         });
       }
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã cập nhật dòng chứng từ.');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const upsertOpeningBalance = useCallback(
     async (ob: OpeningBalance) => {
       await db.saveOpeningBalance(ob);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã lưu tồn đầu kỳ.');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const importOpeningBalances = useCallback(
     async (obs: OpeningBalance[], newProducts: Product[]) => {
       await db.saveOpeningBalancesBulk(obs, newProducts);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify(`Đã nhập ${obs.length} dòng tồn đầu kỳ (tạo mới ${newProducts.length} mã hàng).`);
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const removeOpeningBalance = useCallback(
     async (id: string) => {
       await db.deleteOpeningBalance(id);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã xóa dòng tồn đầu kỳ.', 'info');
     },
-    [refreshDataset, notify]
+    [refreshAndMarkDirty, notify]
   );
 
   const addStockAdjustment = useCallback(
@@ -481,10 +879,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       await db.saveStockAdjustment(adj);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify(`Đã lập phiếu điều chỉnh kiểm kê ${adj.voucherNo}.`);
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const removeStockAdjustment = useCallback(
@@ -496,20 +894,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       await db.deleteStockAdjustment(id);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã xóa phiếu điều chỉnh kiểm kê.', 'info');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const changeCostingMethod = useCallback(
     async (method: CostingMethod) => {
       if (!dataset) return;
       await db.saveCompany({ ...dataset.company, costingMethod: method });
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify('Đã chuyển phương pháp tính giá vốn và cập nhật toàn bộ sổ kho.');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const lockPeriod = useCallback(
@@ -525,10 +923,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         snapshots,
       };
       await db.saveClosedPeriod(closed);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify(`Đã khóa sổ kỳ ${periodKey} và chốt số dư tồn cuối kỳ.`);
     },
-    [dataset, ledger, refreshDataset, notify]
+    [dataset, ledger, refreshAndMarkDirty, notify]
   );
 
   const unlockPeriod = useCallback(
@@ -541,29 +939,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       await db.deleteClosedPeriod(latest.id);
-      await refreshDataset();
+      await refreshAndMarkDirty();
       notify(`Đã mở khóa kỳ ${periodKey}.`, 'info');
     },
-    [dataset, refreshDataset, notify]
+    [dataset, refreshAndMarkDirty, notify]
   );
 
   const exportJsonBackup = useCallback(
     async (scope: 'SINGLE' | 'ALL') => {
       const payload = await db.exportBackup(scope === 'SINGLE' ? activeCompanyId : undefined);
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
       const stamp = new Date().toISOString().slice(0, 10);
       const suffix = scope === 'SINGLE' ? (dataset?.company.mst || 'CongTy') : 'ToanBo';
-      a.href = url;
-      a.download = `QuanLyDoanhNghiep_SaoLuu_${suffix}_${stamp}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const fileName = `QuanLyDoanhNghiep_SaoLuu_${suffix}_${stamp}.json`;
+      const dl = downloadBackupJsonFile(payload, fileName);
+
+      const invoiceCount = payload.datasets.reduce((sum, d) => sum + (d.invoices?.length ?? 0), 0);
+      const nowIso = new Date().toISOString();
+      await db.addBackupHistoryEntry({
+        id: createId('bkh'),
+        timestamp: nowIso,
+        trigger: 'MANUAL_DOWNLOAD',
+        fileName: dl.fileName,
+        folderName: 'Tải về trình duyệt',
+        fileSizeBytes: dl.fileSizeBytes,
+        companyCount: payload.datasets.length,
+        invoiceCount,
+        status: 'SUCCESS',
+        prunedOldFilesCount: 0,
+        note: scope === 'SINGLE' ? `Sao lưu riêng ${dataset?.company.name ?? 'công ty hiện tại'}` : 'Sao lưu toàn bộ doanh nghiệp',
+      });
+      await refreshBackupHistory();
+      if (scope === 'ALL') {
+        setLastSessionBackupAt(nowIso);
+        setHasUnsavedSessionChanges(false);
+      }
       notify('Đã xuất file sao lưu dữ liệu (.json).');
     },
-    [activeCompanyId, dataset, notify]
+    [activeCompanyId, dataset, notify, refreshBackupHistory]
   );
 
   const restoreJsonBackup = useCallback(
@@ -571,15 +983,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const text = await file.text();
       const parsed = JSON.parse(text);
       const restoredIds = await db.restoreBackup(parsed, replaceAll);
+      await db.setAppMeta(META_FIRST_RUN, true);
+      setShowFirstRunModal(false);
+
       const list = await db.ensureCompaniesInitialized();
       setCompanies(list);
       const nextId = restoredIds[0] && list.some((c) => c.id === restoredIds[0]) ? restoredIds[0] : list[0].id;
       setActiveCompanyId(nextId);
       safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, nextId);
       await loadForCompany(nextId);
+
+      const invoiceCount = Array.isArray(parsed?.datasets)
+        ? parsed.datasets.reduce((sum: number, d: CompanyDataset) => sum + (d.invoices?.length ?? 0), 0)
+        : 0;
+      await db.addBackupHistoryEntry({
+        id: createId('bkh'),
+        timestamp: new Date().toISOString(),
+        trigger: 'RESTORE',
+        fileName: file.name,
+        fileSizeBytes: file.size,
+        companyCount: restoredIds.length,
+        invoiceCount,
+        status: 'SUCCESS',
+        prunedOldFilesCount: 0,
+        note: replaceAll ? 'Phục hồi thay thế toàn bộ máy' : 'Phục hồi & cập nhật hồ sơ',
+      });
+      await refreshBackupHistory();
+      setHasUnsavedSessionChanges(false);
+
       notify(`Đã phục hồi dữ liệu thành công (${restoredIds.length} hồ sơ doanh nghiệp).`);
     },
-    [loadForCompany, notify]
+    [loadForCompany, notify, refreshBackupHistory]
   );
 
   return (
@@ -625,6 +1059,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         exportJsonBackup,
         restoreJsonBackup,
         generateNextProductCode,
+        directoryPickerSupported,
+        showFirstRunModal,
+        openFirstRunModal,
+        completeFirstRun,
+        showExitModal,
+        openExitModal,
+        closeExitModal,
+        backupFolderName,
+        backupPermissionState,
+        autoBackupEnabled,
+        backupHistory,
+        hasUnsavedSessionChanges,
+        lastSessionBackupAt,
+        backupInProgress,
+        selectBackupFolder,
+        reconnectBackupFolderPermission,
+        clearBackupFolder,
+        setAutoBackupEnabled,
+        runSessionBackup,
+        clearBackupHistoryLog,
       }}
     >
       {children}

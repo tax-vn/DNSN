@@ -10,6 +10,7 @@ import { CatalogView } from './views/CatalogView';
 import { WarehouseOpsView } from './views/WarehouseOpsView';
 import { ReportsView } from './views/ReportsView';
 import { SettingsView } from './views/SettingsView';
+import { ExitBackupModal, FirstRunModal } from './components/BackupModals';
 
 const WorkspaceShell: React.FC = () => {
   const { loading, activeView, toasts, dismissToast } = useApp();
@@ -39,6 +40,10 @@ const WorkspaceShell: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* First-run restore & Exit session backup modals */}
+      <FirstRunModal />
+      <ExitBackupModal />
 
       {/* Toast stack */}
       {toasts.length > 0 && (

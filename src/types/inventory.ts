@@ -197,6 +197,38 @@ export interface BackupPayload {
   datasets: CompanyDataset[];
 }
 
+export type BackupTriggerType =
+  | 'EXIT_SESSION'
+  | 'AUTO_SESSION'
+  | 'MANUAL_FOLDER'
+  | 'MANUAL_DOWNLOAD'
+  | 'RESTORE';
+
+export interface BackupHistoryEntry {
+  id: string;
+  timestamp: string; // ISO string
+  trigger: BackupTriggerType;
+  fileName: string;
+  folderName?: string;
+  fileSizeBytes: number;
+  companyCount: number;
+  invoiceCount: number;
+  status: 'SUCCESS' | 'FAILED';
+  prunedOldFilesCount: number;
+  prunedFileNames?: string[];
+  note?: string;
+}
+
+export interface BackupPreviewInfo {
+  fileName: string;
+  exportedAt: string;
+  scope: 'SINGLE_COMPANY' | 'ALL_COMPANIES';
+  companyCount: number;
+  companyNames: string[];
+  invoiceCount: number;
+  fileSizeBytes: number;
+}
+
 // Import preview structures
 export interface ParsedLinePreview {
   rowNumber: number; // Excel 1-indexed row number

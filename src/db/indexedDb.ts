@@ -1,5 +1,6 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
 import {
+  BackupHistoryEntry,
   BackupPayload,
   ClassificationRule,
   ClosedPeriod,
@@ -19,7 +20,7 @@ import { createDefaultCompany } from '../utils/industryPresets';
 import { createId, normalizeMatchKey, normalizeSpaces } from '../utils/normalize';
 
 const DB_NAME = 'SoKhoVietDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 export const BACKUP_SCHEMA_VERSION = 1;
 
 interface SoKhoDBSchema extends DBSchema {
@@ -81,6 +82,15 @@ interface SoKhoDBSchema extends DBSchema {
     key: string;
     value: DismissedMergePair;
     indexes: { 'by-company': string };
+  };
+  appMeta: {
+    key: string;
+    value: { key: string; value: unknown; updatedAt: string };
+  };
+  backupHistory: {
+    key: string;
+    value: BackupHistoryEntry;
+    indexes: { 'by-timestamp': string };
   };
 }
 
@@ -145,6 +155,13 @@ export function getDb(): Promise<IDBPDatabase<SoKhoDBSchema>> {
         if (!db.objectStoreNames.contains('dismissedMergePairs')) {
           const store = db.createObjectStore('dismissedMergePairs', { keyPath: 'id' });
           store.createIndex('by-company', 'companyId');
+        }
+        if (!db.objectStoreNames.contains('appMeta')) {
+          db.createObjectStore('appMeta', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('backupHistory')) {
+          const store = db.createObjectStore('backupHistory', { keyPath: 'id' });
+          store.createIndex('by-timestamp', 'timestamp');
         }
       },
     });
@@ -585,3 +602,63 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
 
   return restoredIds;
 }
+
+export async function getAppMeta<T = unknown>(key: string): Promise<T | undefined> {
+  const db = await getDb();
+  const row = await db.get('appMeta', key);
+  return row ? (row.value as T) : undefined;
+}
+
+export async function setAppMeta(key: string, value: unknown): Promise<void> {
+  const db = await getDb();
+  await db.put('appMeta', {
+    key,
+    value,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function deleteAppMeta(key: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('appMeta', key);
+}
+
+export async function hasExistingBusinessData(): Promise<boolean> {
+  const db = await getDb();
+  const [invCount, prodCount, obCount, batchCount] = await Promise.all([
+    db.count('invoices'),
+    db.count('products'),
+    db.count('openingBalances'),
+    db.count('importBatches'),
+  ]);
+  return invCount > 0 || prodCount > 0 || obCount > 0 || batchCount > 0;
+}
+
+export async function addBackupHistoryEntry(entry: BackupHistoryEntry): Promise<void> {
+  const db = await getDb();
+  await db.put('backupHistory', entry);
+
+  // Retain history log entries within 1 year (365 days)
+  const cutoffIso = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
+  const all = await db.getAll('backupHistory');
+  const expired = all.filter((e) => e.timestamp < cutoffIso);
+  if (expired.length > 0) {
+    const tx = db.transaction('backupHistory', 'readwrite');
+    for (const item of expired) {
+      await tx.objectStore('backupHistory').delete(item.id);
+    }
+    await tx.done;
+  }
+}
+
+export async function getBackupHistory(): Promise<BackupHistoryEntry[]> {
+  const db = await getDb();
+  const list = await db.getAll('backupHistory');
+  return list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+export async function clearBackupHistory(): Promise<void> {
+  const db = await getDb();
+  await db.clear('backupHistory');
+}
+
