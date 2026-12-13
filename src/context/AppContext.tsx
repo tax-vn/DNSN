@@ -32,6 +32,7 @@ import { createId, normalizeMatchKey, normalizeSpaces, normalizeUnit } from '../
 import {
   BACKUP_RETENTION_DAYS,
   checkDirectoryPermission,
+  CompanyBackupFileInput,
   createSessionBackupFileName,
   downloadBackupJsonFile,
   FolderPermissionState,
@@ -39,6 +40,7 @@ import {
   LocalDirectoryHandle,
   pickLocalBackupDirectory,
   writeBackupToDirectory,
+  writeCompanyFilesToBackupDirectory,
 } from '../utils/localBackupManager';
 
 export type AppView =
@@ -136,6 +138,20 @@ interface AppContextValue {
     options?: { allowDownloadFallback?: boolean; silent?: boolean }
   ) => Promise<{ ok: boolean; entry?: BackupHistoryEntry; mode?: 'FOLDER' | 'DOWNLOAD'; error?: string }>;
   clearBackupHistoryLog: () => Promise<void>;
+  saveCompanyBackupFiles: (params: {
+    companyMst: string;
+    companyName?: string;
+    files: CompanyBackupFileInput[];
+    requestPermissionIfNeeded?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedCount: number;
+    failedCount: number;
+    rootFolderName?: string;
+    companyFolderName?: string;
+    reason?: 'NO_FOLDER' | 'PERMISSION_DENIED' | 'UNSUPPORTED' | 'ERROR';
+    error?: string;
+  }>;
   // GDT Tax Invoices & direct handoff to ImportView
   gdtProxyConfig: GdtProxyConfig;
   updateGdtProxyConfig: (cfg: GdtProxyConfig) => Promise<void>;
@@ -460,6 +476,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [companies.length, notify, refreshBackupHistory]
+  );
+
+  const saveCompanyBackupFiles = useCallback(
+    async (params: {
+      companyMst: string;
+      companyName?: string;
+      files: CompanyBackupFileInput[];
+      requestPermissionIfNeeded?: boolean;
+    }) => {
+      if (!isDirectoryPickerSupported()) {
+        return { ok: false, savedCount: 0, failedCount: 0, reason: 'UNSUPPORTED' as const };
+      }
+      const handle = backupDirHandleRef.current;
+      if (!handle) {
+        return { ok: false, savedCount: 0, failedCount: 0, reason: 'NO_FOLDER' as const };
+      }
+      try {
+        const perm = await checkDirectoryPermission(handle, params.requestPermissionIfNeeded ?? true);
+        setBackupPermissionState(perm);
+        if (perm !== 'granted') {
+          return {
+            ok: false,
+            savedCount: 0,
+            failedCount: 0,
+            rootFolderName: handle.name,
+            reason: 'PERMISSION_DENIED' as const,
+          };
+        }
+        const res = await writeCompanyFilesToBackupDirectory({
+          rootHandle: handle,
+          companyMst: params.companyMst,
+          companyName: params.companyName,
+          files: params.files,
+        });
+        return {
+          ok: res.savedCount > 0,
+          savedCount: res.savedCount,
+          failedCount: res.failedCount,
+          rootFolderName: handle.name,
+          companyFolderName: res.companyFolderName,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          savedCount: 0,
+          failedCount: params.files.length,
+          rootFolderName: handle.name,
+          reason: 'ERROR' as const,
+          error: (err as Error)?.message || 'Không thể ghi file vào thư mục sao lưu.',
+        };
+      }
+    },
+    []
   );
 
   const markSessionDirty = useCallback(() => {
@@ -1244,6 +1313,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAutoBackupEnabled,
         runSessionBackup,
         clearBackupHistoryLog,
+        saveCompanyBackupFiles,
         gdtProxyConfig,
         updateGdtProxyConfig,
         saveCompanyGdtAccount,

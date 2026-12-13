@@ -467,6 +467,7 @@ export interface ExportBangkeOptions {
   companyName?: string;
   companyMst?: string;
   periodLabel?: string;
+  skipBrowserDownload?: boolean;
 }
 
 export interface ExportBangkeResult {
@@ -474,6 +475,7 @@ export interface ExportBangkeResult {
   lineCount: number;
   missingDetailCount: number;
   fileName: string;
+  blob: Blob;
 }
 
 /**
@@ -808,50 +810,93 @@ export function exportTaxInvoicesToBangkeExcel(
   const stamp = new Date().toISOString().slice(0, 10);
   const typeTag = isPurchase ? 'MuaVao' : 'BanRa';
   const fileName = `${filePrefix || 'BangKe_ChiTiet_GDT'}_${typeTag}_${stamp}.xlsx`;
-  XLSX.writeFile(wb, fileName);
+
+  const wbBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  const blob = new Blob([wbBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+
+  if (!options?.skipBrowserDownload) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
 
   return {
     invoiceCount: sorted.length,
     lineCount: lineSeq,
     missingDetailCount,
     fileName,
+    blob,
   };
 }
 
-export function downloadSingleInvoiceXml(record: TaxInvoiceRecord): void {
-  if (!record.rawXml) return;
+/**
+ * Standard XML invoice filename format:
+ * - PURCHASE (Hóa đơn mua vào): "YYYY-MM-DD_<Ký hiệu>_<Số HĐ>_<MST người bán>.xml"
+ * - SALE     (Hóa đơn bán ra):  "YYYY-MM-DD_<Ký hiệu>_<Số HĐ>_<MST người mua>.xml"
+ */
+export function buildTaxInvoiceXmlFileName(record: TaxInvoiceRecord): string {
+  const safeDate = (record.invoiceDate || '').slice(0, 10).replace(/[^0-9-]/g, '') || '0000-00-00';
+  const safeSer = (record.serialNo || '').trim().replace(/[^A-Za-z0-9-]/g, '') || 'KH';
+  const safeNo = (record.invoiceNo || '').trim().replace(/[^A-Za-z0-9]/g, '') || '0';
+  const rawCounterpartyMst =
+    record.type === 'PURCHASE'
+      ? record.sellerMst || record.partnerMst || ''
+      : record.buyerMst || record.partnerMst || '';
+  const safeMst =
+    rawCounterpartyMst.trim().replace(/[^A-Za-z0-9-]/g, '') ||
+    (record.type === 'SALE' ? 'KhachLe' : 'MST');
+  return `${safeDate}_${safeSer}_${safeNo}_${safeMst}.xml`;
+}
+
+export function getTaxInvoiceXmlSubFolder(type: InvoiceType): 'XML_MuaVao' | 'XML_BanRa' {
+  return type === 'PURCHASE' ? 'XML_MuaVao' : 'XML_BanRa';
+}
+
+export function downloadSingleInvoiceXml(record: TaxInvoiceRecord): string | null {
+  if (!record.rawXml) return null;
+  const fileName = buildTaxInvoiceXmlFileName(record);
   const blob = new Blob([record.rawXml], { type: 'application/xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const safeMst = record.sellerMst.replace(/[^A-Za-z0-9]/g, '') || 'MST';
-  const safeSer = record.serialNo.replace(/[^A-Za-z0-9]/g, '') || 'SER';
-  const safeNo = record.invoiceNo.replace(/[^A-Za-z0-9]/g, '') || '0';
   a.href = url;
-  a.download = `${safeMst}_${safeSer}_${safeNo}.xml`;
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+  return fileName;
 }
 
-export async function downloadTaxInvoicesXmlZip(records: TaxInvoiceRecord[]): Promise<number> {
+export async function downloadTaxInvoicesXmlZip(
+  records: TaxInvoiceRecord[],
+  companyMst?: string
+): Promise<number> {
   const withXml = records.filter((r) => Boolean(r.rawXml));
   if (withXml.length === 0) return 0;
 
   const zip = new JSZip();
-  const usedNames = new Set<string>();
+  const usedPaths = new Set<string>();
+  const safeRootMst = (companyMst || '').trim().replace(/[^A-Za-z0-9-]/g, '');
 
   for (const r of withXml) {
-    const safeMst = r.sellerMst.replace(/[^A-Za-z0-9]/g, '') || 'MST';
-    const safeSer = r.serialNo.replace(/[^A-Za-z0-9]/g, '') || 'SER';
-    const safeNo = r.invoiceNo.replace(/[^A-Za-z0-9]/g, '') || '0';
-    let fileName = `${safeMst}_${safeSer}_${safeNo}.xml`;
+    const baseFileName = buildTaxInvoiceXmlFileName(r);
+    const subFolder = getTaxInvoiceXmlSubFolder(r.type);
+    const dirPrefix = safeRootMst ? `${safeRootMst}/${subFolder}` : subFolder;
+
+    let entryPath = `${dirPrefix}/${baseFileName}`;
     let dup = 2;
-    while (usedNames.has(fileName)) {
-      fileName = `${safeMst}_${safeSer}_${safeNo}_${dup++}.xml`;
+    while (usedPaths.has(entryPath)) {
+      entryPath = `${dirPrefix}/${baseFileName.replace(/\.xml$/i, '')}_${dup++}.xml`;
     }
-    usedNames.add(fileName);
-    zip.file(fileName, r.rawXml!);
+    usedPaths.add(entryPath);
+    zip.file(entryPath, r.rawXml!);
   }
 
   const blob = await zip.generateAsync({ type: 'blob' });
@@ -859,7 +904,7 @@ export async function downloadTaxInvoicesXmlZip(records: TaxInvoiceRecord[]): Pr
   const a = document.createElement('a');
   const stamp = new Date().toISOString().slice(0, 10);
   a.href = url;
-  a.download = `HoaDonGoc_XML_${stamp}.zip`;
+  a.download = safeRootMst ? `HoaDonGoc_XML_${safeRootMst}_${stamp}.zip` : `HoaDonGoc_XML_${stamp}.zip`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

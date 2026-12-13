@@ -12,7 +12,7 @@ export interface LocalFileHandle {
   name: string;
   getFile: () => Promise<File>;
   createWritable: () => Promise<{
-    write: (data: string | Blob) => Promise<void>;
+    write: (data: string | Blob | Uint8Array | ArrayBuffer) => Promise<void>;
     close: () => Promise<void>;
   }>;
 }
@@ -23,6 +23,7 @@ export interface LocalDirectoryHandle {
   queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'prompt' | 'denied'>;
   requestPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'prompt' | 'denied'>;
   getFileHandle: (name: string, options?: { create?: boolean }) => Promise<LocalFileHandle>;
+  getDirectoryHandle?: (name: string, options?: { create?: boolean }) => Promise<LocalDirectoryHandle>;
   removeEntry: (name: string) => Promise<void>;
   entries: () => AsyncIterableIterator<[string, LocalFileHandle | LocalDirectoryHandle]>;
 }
@@ -169,6 +170,99 @@ export async function writeBackupToDirectory(params: {
     fileSizeBytes: blob.size,
     prunedFiles,
   };
+}
+
+export function sanitizeCompanyFolderName(companyMst: string, fallbackName?: string): string {
+  const cleanMst = (companyMst || '').trim().replace(/[^A-Za-z0-9-]/g, '');
+  if (cleanMst) return cleanMst;
+  const cleanFallback = (fallbackName || '')
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
+    .replace(/\s+/g, '_')
+    .slice(0, 48);
+  return cleanFallback || 'DoanhNghiep';
+}
+
+export interface CompanyBackupFileInput {
+  subFolder?: string; // e.g. 'XML_MuaVao', 'XML_BanRa', 'BangKe_Excel'
+  fileName: string;
+  data: string | Blob | Uint8Array | ArrayBuffer;
+}
+
+/**
+ * Automatically creates `<BackupRoot>/<MST_DN>/<subFolder>/` inside the user's linked backup directory
+ * and writes each file (XML invoices, detailed Bangke Excel workbooks, etc.).
+ */
+export async function writeCompanyFilesToBackupDirectory(params: {
+  rootHandle: LocalDirectoryHandle;
+  companyMst: string;
+  companyName?: string;
+  files: CompanyBackupFileInput[];
+}): Promise<{
+  companyFolderName: string;
+  savedCount: number;
+  failedCount: number;
+  savedPaths: string[];
+}> {
+  const { rootHandle, companyMst, companyName, files } = params;
+  if (typeof rootHandle.getDirectoryHandle !== 'function') {
+    throw new Error('Trình duyệt hiện tại chưa hỗ trợ tạo thư mục con trong thư mục sao lưu.');
+  }
+
+  const companyFolderName = sanitizeCompanyFolderName(companyMst, companyName);
+  const companyDir = await rootHandle.getDirectoryHandle(companyFolderName, { create: true });
+
+  const subDirCache = new Map<string, LocalDirectoryHandle>();
+  const getTargetDir = async (subFolder?: string): Promise<LocalDirectoryHandle> => {
+    const cleanSub = (subFolder || '')
+      .split('/')
+      .map((s) => s.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, ''))
+      .filter(Boolean);
+    if (cleanSub.length === 0) return companyDir;
+
+    const cacheKey = cleanSub.join('/');
+    const cached = subDirCache.get(cacheKey);
+    if (cached) return cached;
+
+    let current = companyDir;
+    for (const seg of cleanSub) {
+      if (typeof current.getDirectoryHandle !== 'function') {
+        throw new Error('Không thể tạo thư mục con trong thư mục sao lưu.');
+      }
+      current = await current.getDirectoryHandle(seg, { create: true });
+    }
+    subDirCache.set(cacheKey, current);
+    return current;
+  };
+
+  let savedCount = 0;
+  let failedCount = 0;
+  const savedPaths: string[] = [];
+
+  for (const item of files) {
+    const safeFileName = item.fileName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+    if (!safeFileName) {
+      failedCount++;
+      continue;
+    }
+    try {
+      const targetDir = await getTargetDir(item.subFolder);
+      const fileHandle = await targetDir.getFileHandle(safeFileName, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(item.data);
+      await writable.close();
+      savedCount++;
+      savedPaths.push(
+        item.subFolder
+          ? `${companyFolderName}/${item.subFolder}/${safeFileName}`
+          : `${companyFolderName}/${safeFileName}`
+      );
+    } catch {
+      failedCount++;
+    }
+  }
+
+  return { companyFolderName, savedCount, failedCount, savedPaths };
 }
 
 export function downloadBackupJsonFile(

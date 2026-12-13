@@ -12,6 +12,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   FolderArchive,
+  FolderOpen,
   KeyRound,
   Landmark,
   Lock,
@@ -32,12 +33,15 @@ import { useApp } from '../context/AppContext';
 import { InvoicePresentationModal } from '../components/InvoicePresentationModal';
 import {
   buildImportPreviewFromTaxInvoices,
+  buildTaxInvoiceXmlFileName,
   downloadSingleInvoiceXml,
   downloadTaxInvoicesXmlZip,
   exportTaxInvoicesToBangkeExcel,
+  getTaxInvoiceXmlSubFolder,
   parseTaxInvoiceFiles,
   reconcileTaxInvoicesWithLedger,
 } from '../engines/taxInvoiceEngine';
+import { sanitizeCompanyFolderName } from '../utils/localBackupManager';
 import {
   GdtProxyConfig,
   InvoiceType,
@@ -83,6 +87,12 @@ export const TaxInvoicesView: React.FC = () => {
     removeTaxInvoices,
     clearTaxInvoices,
     pushPreviewToImport,
+    directoryPickerSupported,
+    backupFolderName,
+    backupPermissionState,
+    selectBackupFolder,
+    reconnectBackupFolderPermission,
+    saveCompanyBackupFiles,
     notify,
   } = useApp();
 
@@ -157,6 +167,7 @@ export const TaxInvoicesView: React.FC = () => {
   const [fromDate, setFromDate] = useState<string>(nowInfo.range.from);
   const [toDate, setToDate] = useState<string>(nowInfo.range.to);
   const [includeDetails, setIncludeDetails] = useState<boolean>(true);
+  const [includeXmlOnFetch, setIncludeXmlOnFetch] = useState<boolean>(false);
   const [includeStandard, setIncludeStandard] = useState<boolean>(true);
   const [includeSco, setIncludeSco] = useState<boolean>(false); // POS is slow on GDT — unchecked by default so users can fetch later
   const [fetching, setFetching] = useState<boolean>(false);
@@ -184,6 +195,7 @@ export const TaxInvoicesView: React.FC = () => {
   // Presentation modal & single-item actions
   const [viewingInvoiceId, setViewingInvoiceId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<boolean>(false);
+  const [busyActionLabel, setBusyActionLabel] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
 
   const savedGdtAccount = dataset?.company.gdtSavedAccount;
@@ -881,7 +893,125 @@ export const TaxInvoicesView: React.FC = () => {
       }
 
       if (allFetched.length > 0) {
+        let fetchedXmlCount = 0;
+        let savedXmlToFolderCount = 0;
+        let savedExcelToFolderCount = 0;
+        let savedFolderDisplay = '';
+
+        // Optional: download raw XML files for newly fetched invoices & save to <BackupFolder>/<MST_DN>/XML_MuaVao|XML_BanRa
+        if (includeXmlOnFetch && !aborted && !controller.signal.aborted) {
+          const xmlFetchedRecords: TaxInvoiceRecord[] = [];
+          for (let xIdx = 0; xIdx < allFetched.length; xIdx++) {
+            if (controller.signal.aborted) {
+              aborted = true;
+              break;
+            }
+            const inv = allFetched[xIdx];
+            setProgress({
+              phase: 'DETAILS',
+              chunkIndex: plannedChunks.length,
+              totalChunks: plannedChunks.length,
+              currentRangeLabel: `${inv.serialNo}-${inv.invoiceNo}`,
+              fetchedInvoices: allFetched.length,
+              detailCurrent: xIdx + 1,
+              detailTotal: allFetched.length,
+              statusNote: `Đang tải file XML gốc (${xIdx + 1}/${allFetched.length}): ${buildTaxInvoiceXmlFileName(inv)}`,
+            });
+            try {
+              const xml = await fetchGdtInvoiceXml(gdtProxyConfig, activeToken, inv, false, controller.signal);
+              const withXml: TaxInvoiceRecord = { ...inv, rawXml: xml };
+              allFetched[xIdx] = withXml;
+              xmlFetchedRecords.push(withXml);
+              fetchedXmlCount++;
+            } catch {
+              // Skip individual XML error and continue
+            }
+            if (!controller.signal.aborted && xIdx < allFetched.length - 1) {
+              await new Promise<void>((resolve) => {
+                const tm = window.setTimeout(resolve, 450);
+                controller.signal.addEventListener(
+                  'abort',
+                  () => {
+                    window.clearTimeout(tm);
+                    resolve();
+                  },
+                  { once: true }
+                );
+              });
+            }
+          }
+          if (xmlFetchedRecords.length > 0) {
+            await upsertTaxInvoices(xmlFetchedRecords, true);
+          }
+        }
+
+        // Auto-archive XML & Detailed Bangke Excel into <BackupFolder>/<MST_DN>/ if backup folder permission is already granted
+        if (backupFolderName && backupPermissionState === 'granted') {
+          const validFetched = allFetched.filter((r) => r.gdtStatus !== 'CANCELLED');
+          const filesToArchive: { subFolder: string; fileName: string; data: Blob }[] = [];
+
+          // 1. Archive any XMLs available in this fetched batch
+          for (const rec of allFetched) {
+            if (rec.rawXml) {
+              filesToArchive.push({
+                subFolder: getTaxInvoiceXmlSubFolder(rec.type),
+                fileName: buildTaxInvoiceXmlFileName(rec),
+                data: new Blob([rec.rawXml], { type: 'application/xml;charset=utf-8' }),
+              });
+            }
+          }
+
+          // 2. Auto-archive detailed Bangke Excel (.xlsx) for valid fetched invoices (local generation, zero GDT network calls)
+          const periodLabel = `${formatDisplayDate(fromDate)} – ${formatDisplayDate(toDate)}`;
+          const filePrefix = `BangKe_ChiTiet_GDT_${dataset.company.mst || 'DN'}_${fromDate}_den_${toDate}`;
+          const exportOpts = {
+            companyName: dataset.company.name,
+            companyMst: dataset.company.mst,
+            periodLabel,
+            skipBrowserDownload: true,
+          };
+          const buyValid = validFetched.filter((r) => r.type === 'PURCHASE');
+          const sellValid = validFetched.filter((r) => r.type === 'SALE');
+          if (buyValid.length > 0) {
+            const buyXlsx = exportTaxInvoicesToBangkeExcel(buyValid, 'PURCHASE', filePrefix, exportOpts);
+            filesToArchive.push({ subFolder: 'BangKe_Excel', fileName: buyXlsx.fileName, data: buyXlsx.blob });
+            savedExcelToFolderCount++;
+          }
+          if (sellValid.length > 0) {
+            const sellXlsx = exportTaxInvoicesToBangkeExcel(sellValid, 'SALE', filePrefix, exportOpts);
+            filesToArchive.push({ subFolder: 'BangKe_Excel', fileName: sellXlsx.fileName, data: sellXlsx.blob });
+            savedExcelToFolderCount++;
+          }
+
+          if (filesToArchive.length > 0) {
+            const archRes = await saveCompanyBackupFiles({
+              companyMst: dataset.company.mst,
+              companyName: dataset.company.name,
+              files: filesToArchive,
+              requestPermissionIfNeeded: false,
+            });
+            if (archRes.ok) {
+              savedXmlToFolderCount = allFetched.filter((r) => Boolean(r.rawXml)).length;
+              savedFolderDisplay = `${archRes.rootFolderName}/${archRes.companyFolderName}`;
+            } else {
+              savedExcelToFolderCount = 0;
+            }
+          }
+        }
+
         const cancelledInBatch = allFetched.filter((r) => r.gdtStatus === 'CANCELLED').length;
+        const archiveParts: string[] = [];
+        if (savedFolderDisplay) {
+          if (savedXmlToFolderCount > 0) archiveParts.push(`${savedXmlToFolderCount} file XML`);
+          if (savedExcelToFolderCount > 0) archiveParts.push(`${savedExcelToFolderCount} file Excel bảng kê`);
+        } else if (fetchedXmlCount > 0) {
+          archiveParts.push(`${fetchedXmlCount} XML trong bộ nhớ`);
+        }
+        const archiveNote = savedFolderDisplay && archiveParts.length > 0
+          ? ` · Đã tự lưu ${archiveParts.join(' & ')} vào thư mục "${savedFolderDisplay}/"`
+          : archiveParts.length > 0
+          ? ` · Đã tải kèm ${archiveParts.join(', ')}`
+          : '';
         const scoNote =
           totalScoSkipped > 0
             ? ` (Lưu ý: ${totalScoSkipped} đợt hóa đơn Máy tính tiền bị chậm/quá giờ — bạn có thể bỏ chọn HĐ thường và tích riêng HĐ Máy tính tiền để tải lại sau).`
@@ -889,6 +1019,7 @@ export const TaxInvoicesView: React.FC = () => {
         notify(
           `${aborted ? 'Đã dừng sớm — lưu tạm ' : 'Đã tải thành công '}${allFetched.length} hóa đơn từ Tổng cục Thuế` +
             (cancelledInBatch > 0 ? ` (lọc bỏ ${cancelledInBatch} HĐ đã hủy)` : '') +
+            archiveNote +
             scoNote
         );
       } else {
@@ -1041,9 +1172,12 @@ export const TaxInvoicesView: React.FC = () => {
     // If user is connected to GDT and some invoices don't have itemized lines yet, fetch them automatically
     if (missingDetailTargets.length > 0 && gdtToken) {
       setBusyAction(true);
+      setBusyActionLabel(`Đang tải chi tiết 0/${missingDetailTargets.length} HĐ...`);
       try {
         const enrichedMap = new Map<string, TaxInvoiceRecord>();
-        for (const inv of missingDetailTargets) {
+        for (let i = 0; i < missingDetailTargets.length; i++) {
+          const inv = missingDetailTargets[i];
+          setBusyActionLabel(`Đang tải chi tiết ${i + 1}/${missingDetailTargets.length} HĐ...`);
           try {
             const detail = await fetchGdtInvoiceDetail(gdtProxyConfig, gdtToken, inv);
             enrichedMap.set(inv.id, {
@@ -1064,6 +1198,7 @@ export const TaxInvoicesView: React.FC = () => {
         }
       } finally {
         setBusyAction(false);
+        setBusyActionLabel(null);
       }
     }
 
@@ -1086,26 +1221,46 @@ export const TaxInvoicesView: React.FC = () => {
     const purchaseTargets = targets.filter((t) => t.type === 'PURCHASE');
     const saleTargets = targets.filter((t) => t.type === 'SALE');
 
+    const saveExcelsToBackup = async (items: { fileName: string; blob: Blob }[]) => {
+      if (!backupFolderName) return '';
+      const archRes = await saveCompanyBackupFiles({
+        companyMst: dataset.company.mst,
+        companyName: dataset.company.name,
+        files: items.map((it) => ({
+          subFolder: 'BangKe_Excel',
+          fileName: it.fileName,
+          data: it.blob,
+        })),
+        requestPermissionIfNeeded: true,
+      });
+      if (archRes.ok) {
+        return ` · Đã lưu vào "${archRes.rootFolderName}/${archRes.companyFolderName}/BangKe_Excel/"`;
+      }
+      return '';
+    };
+
     if (forcedType === 'PURCHASE' || (purchaseTargets.length > 0 && saleTargets.length === 0)) {
       const res = exportTaxInvoicesToBangkeExcel(purchaseTargets, 'PURCHASE', filePrefix, exportOpts);
+      const folderNote = await saveExcelsToBackup([{ fileName: res.fileName, blob: res.blob }]);
       const missingNote =
         res.missingDetailCount > 0
           ? ` (${res.missingDetailCount} HĐ chưa có chi tiết dòng hàng — đăng nhập Thuế rồi bấm "Tải chi tiết dòng" để bổ sung)`
           : '';
       notify(
-        `Đã kết xuất bảng kê chi tiết Mua vào: ${res.invoiceCount} hóa đơn · ${res.lineCount} dòng hàng (sheet Bangke & TongHop)${missingNote}.`
+        `Đã kết xuất bảng kê chi tiết Mua vào: ${res.invoiceCount} hóa đơn · ${res.lineCount} dòng hàng${folderNote}${missingNote}.`
       );
       return;
     }
 
     if (forcedType === 'SALE' || (saleTargets.length > 0 && purchaseTargets.length === 0)) {
       const res = exportTaxInvoicesToBangkeExcel(saleTargets, 'SALE', filePrefix, exportOpts);
+      const folderNote = await saveExcelsToBackup([{ fileName: res.fileName, blob: res.blob }]);
       const missingNote =
         res.missingDetailCount > 0
           ? ` (${res.missingDetailCount} HĐ chưa có chi tiết dòng hàng — đăng nhập Thuế rồi bấm "Tải chi tiết dòng" để bổ sung)`
           : '';
       notify(
-        `Đã kết xuất bảng kê chi tiết Bán ra: ${res.invoiceCount} hóa đơn · ${res.lineCount} dòng hàng (sheet Bangke & TongHop)${missingNote}.`
+        `Đã kết xuất bảng kê chi tiết Bán ra: ${res.invoiceCount} hóa đơn · ${res.lineCount} dòng hàng${folderNote}${missingNote}.`
       );
       return;
     }
@@ -1113,11 +1268,15 @@ export const TaxInvoicesView: React.FC = () => {
     // Both types present: export 2 clean detailed Bangke workbooks (Mua vào + Bán ra)
     const buyRes = exportTaxInvoicesToBangkeExcel(purchaseTargets, 'PURCHASE', filePrefix, exportOpts);
     const sellRes = exportTaxInvoicesToBangkeExcel(saleTargets, 'SALE', filePrefix, exportOpts);
+    const folderNote = await saveExcelsToBackup([
+      { fileName: buyRes.fileName, blob: buyRes.blob },
+      { fileName: sellRes.fileName, blob: sellRes.blob },
+    ]);
     const totalMissing = buyRes.missingDetailCount + sellRes.missingDetailCount;
     const missingNote =
       totalMissing > 0 ? ` (${totalMissing} HĐ chưa có chi tiết dòng hàng)` : '';
     notify(
-      `Đã kết xuất 2 file Excel chi tiết chuẩn Bảng kê: Mua vào (${buyRes.invoiceCount} HĐ · ${buyRes.lineCount} dòng) và Bán ra (${sellRes.invoiceCount} HĐ · ${sellRes.lineCount} dòng)${missingNote}.`
+      `Đã kết xuất 2 file Excel chi tiết chuẩn Bảng kê: Mua vào (${buyRes.invoiceCount} HĐ · ${buyRes.lineCount} dòng) và Bán ra (${sellRes.invoiceCount} HĐ · ${sellRes.lineCount} dòng)${folderNote}${missingNote}.`
     );
   };
 
@@ -1205,7 +1364,7 @@ export const TaxInvoicesView: React.FC = () => {
     }
   };
 
-  // Batch Action 4: Download XMLs as ZIP (fetching missing ones from GDT if logged in)
+  // Batch Action 4: Save XMLs directly into <BackupFolder>/<MST_DN>/XML_MuaVao|XML_BanRa (or fallback to .zip)
   const handleDownloadXmlZip = async () => {
     const targets = getTargetRecords(false);
     if (targets.length === 0) {
@@ -1217,11 +1376,15 @@ export const TaxInvoicesView: React.FC = () => {
     try {
       const prepared: TaxInvoiceRecord[] = [];
       const fetchedToSave: TaxInvoiceRecord[] = [];
+      const needFetchCount = gdtToken ? targets.filter((t) => !t.rawXml).length : 0;
+      let fetchIndex = 0;
 
       for (const inv of targets) {
         if (inv.rawXml) {
           prepared.push(inv);
         } else if (gdtToken) {
+          fetchIndex++;
+          setBusyActionLabel(`Đang tải XML ${fetchIndex}/${needFetchCount}...`);
           try {
             const xml = await fetchGdtInvoiceXml(gdtProxyConfig, gdtToken, inv);
             const enriched: TaxInvoiceRecord = { ...inv, rawXml: xml };
@@ -1229,6 +1392,9 @@ export const TaxInvoicesView: React.FC = () => {
             fetchedToSave.push(enriched);
           } catch {
             // Skip failed single XML
+          }
+          if (fetchIndex < needFetchCount) {
+            await new Promise((r) => window.setTimeout(r, 450));
           }
         }
       }
@@ -1247,14 +1413,50 @@ export const TaxInvoicesView: React.FC = () => {
         return;
       }
 
-      const count = await downloadTaxInvoicesXmlZip(prepared);
-      notify(`Đã tải gói ${count} file XML gốc (.zip).`);
+      // If user has linked a backup folder, save individual renamed XML files directly into <BackupFolder>/<MST_DN>/XML_MuaVao & XML_BanRa
+      if (backupFolderName) {
+        setBusyActionLabel('Đang lưu file XML vào thư mục sao lưu...');
+        const xmlFiles = prepared
+          .filter((r) => Boolean(r.rawXml))
+          .map((r) => ({
+            subFolder: getTaxInvoiceXmlSubFolder(r.type),
+            fileName: buildTaxInvoiceXmlFileName(r),
+            data: new Blob([r.rawXml!], { type: 'application/xml;charset=utf-8' }),
+          }));
+        const archRes = await saveCompanyBackupFiles({
+          companyMst: dataset.company.mst,
+          companyName: dataset.company.name,
+          files: xmlFiles,
+          requestPermissionIfNeeded: true,
+        });
+        if (archRes.ok) {
+          const buyCnt = prepared.filter((r) => r.type === 'PURCHASE').length;
+          const sellCnt = prepared.filter((r) => r.type === 'SALE').length;
+          const subParts: string[] = [];
+          if (buyCnt > 0) subParts.push(`XML_MuaVao (${buyCnt})`);
+          if (sellCnt > 0) subParts.push(`XML_BanRa (${sellCnt})`);
+          notify(
+            `Đã lưu ${archRes.savedCount} file XML vào thư mục "${archRes.rootFolderName}/${archRes.companyFolderName}/" (${subParts.join(', ')}).`
+          );
+          return;
+        }
+      }
+
+      // Fallback: download organized ZIP (<MST_DN>/XML_MuaVao/...xml & XML_BanRa/...xml)
+      const count = await downloadTaxInvoicesXmlZip(prepared, dataset.company.mst);
+      notify(
+        `Đã tải gói ${count} file XML gốc (.zip theo cấu trúc ${sanitizeCompanyFolderName(
+          dataset.company.mst,
+          dataset.company.name
+        )}/XML_MuaVao & XML_BanRa).`
+      );
     } finally {
       setBusyAction(false);
+      setBusyActionLabel(null);
     }
   };
 
-  // Single invoice fetch detail / fetch XML inside presentation modal
+  // Single invoice fetch detail / save or download single XML
   const handleSingleFetchDetail = async (inv: TaxInvoiceRecord) => {
     if (!gdtToken) return;
     setBusyAction(true);
@@ -1281,6 +1483,34 @@ export const TaxInvoicesView: React.FC = () => {
     }
   };
 
+  const handleSaveOrDownloadSingleXml = async (inv: TaxInvoiceRecord) => {
+    if (!inv.rawXml) return;
+    const fileName = buildTaxInvoiceXmlFileName(inv);
+    const subFolder = getTaxInvoiceXmlSubFolder(inv.type);
+
+    if (backupFolderName) {
+      const archRes = await saveCompanyBackupFiles({
+        companyMst: dataset.company.mst,
+        companyName: dataset.company.name,
+        files: [
+          {
+            subFolder,
+            fileName,
+            data: new Blob([inv.rawXml], { type: 'application/xml;charset=utf-8' }),
+          },
+        ],
+        requestPermissionIfNeeded: true,
+      });
+      if (archRes.ok) {
+        notify(`Đã lưu XML vào "${archRes.rootFolderName}/${archRes.companyFolderName}/${subFolder}/${fileName}".`);
+        return;
+      }
+    }
+
+    downloadSingleInvoiceXml(inv);
+    notify(`Đã tải file XML "${fileName}".`);
+  };
+
   const handleSingleFetchXml = async (inv: TaxInvoiceRecord) => {
     if (!gdtToken) return;
     setBusyAction(true);
@@ -1288,8 +1518,7 @@ export const TaxInvoicesView: React.FC = () => {
       const xml = await fetchGdtInvoiceXml(gdtProxyConfig, gdtToken, inv);
       const updated: TaxInvoiceRecord = { ...inv, rawXml: xml };
       await upsertTaxInvoices([updated], true);
-      downloadSingleInvoiceXml(updated);
-      notify(`Đã tải và lưu XML gốc cho HĐ ${inv.serialNo}-${inv.invoiceNo}.`);
+      await handleSaveOrDownloadSingleXml(updated);
     } catch (err) {
       notify((err as Error).message, 'error');
     } finally {
@@ -2050,12 +2279,74 @@ export const TaxInvoicesView: React.FC = () => {
                       />
                       Tải chi tiết từng dòng hàng
                     </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={includeXmlOnFetch}
+                        disabled={fetching}
+                        onChange={(e) => setIncludeXmlOnFetch(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Tải kèm file XML gốc
+                    </label>
                   </div>
                   {plannedChunks.length > 1 && (
                     <span className="text-[11px] text-blue-700 font-medium whitespace-nowrap">
                       Tự tách <span className="num">{plannedChunks.length}</span> đợt theo từng tháng (≤ 1 tháng/đợt)
                     </span>
                   )}
+                </div>
+
+                {/* Auto-archive destination strip inside local Backup Folder (<BackupFolder>/<MST_DN>/) */}
+                <div className="px-3 py-2 rounded-lg border border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <FolderOpen
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        backupFolderName && backupPermissionState === 'granted'
+                          ? 'text-emerald-600'
+                          : 'text-slate-400'
+                      }`}
+                    />
+                    {backupFolderName ? (
+                      <>
+                        <span className="font-medium text-slate-700">Thư mục lưu file Thuế:</span>
+                        <span className="num font-semibold text-slate-900">
+                          {backupFolderName}/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
+                        </span>
+                        <span className="text-slate-500">
+                          (XML_MuaVao · XML_BanRa · BangKe_Excel)
+                        </span>
+                      </>
+                    ) : (
+                      <span>
+                        Chưa gắn thư mục sao lưu — file XML &amp; Excel bảng kê sẽ tự lưu vào{' '}
+                        <span className="num font-medium text-slate-800">
+                          &lt;Thư mục sao lưu&gt;/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
+                        </span>{' '}
+                        sau khi chọn thư mục.
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {backupFolderName && backupPermissionState === 'prompt' && directoryPickerSupported && (
+                      <button
+                        type="button"
+                        onClick={() => void reconnectBackupFolderPermission(false)}
+                        className="px-2 py-0.5 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 whitespace-nowrap"
+                      >
+                        Cấp quyền ghi thư mục
+                      </button>
+                    )}
+                    {!backupFolderName && directoryPickerSupported && (
+                      <button
+                        type="button"
+                        onClick={() => void selectBackupFolder(false)}
+                        className="px-2 py-0.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 whitespace-nowrap"
+                      >
+                        Chọn thư mục sao lưu
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Live fetch progress bar */}
@@ -2429,10 +2720,15 @@ export const TaxInvoicesView: React.FC = () => {
                 type="button"
                 disabled={busyAction || filteredItems.length === 0}
                 onClick={() => void handleDownloadXmlZip()}
+                title="Tên file tự động: Ngày_KýHiệu_SốHĐ_MSTNgườiBán (Mua vào) hoặc MSTNgườiMua (Bán ra)"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
               >
                 <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
-                Tải XML (.zip)
+                {busyAction && busyActionLabel?.includes('XML')
+                  ? busyActionLabel
+                  : backupFolderName
+                  ? 'Lưu XML vào thư mục'
+                  : 'Tải XML (.zip)'}
               </button>
 
               <button
@@ -2442,7 +2738,9 @@ export const TaxInvoicesView: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                {busyAction ? 'Đang chuẩn bị chi tiết...' : 'Xuất Excel chi tiết (Bảng kê)'}
+                {busyAction && busyActionLabel && !busyActionLabel.includes('XML')
+                  ? busyActionLabel
+                  : 'Xuất Excel chi tiết (Bảng kê)'}
               </button>
 
               <button
@@ -2599,9 +2897,9 @@ export const TaxInvoicesView: React.FC = () => {
                           {inv.rawXml ? (
                             <button
                               type="button"
-                              onClick={() => downloadSingleInvoiceXml(inv)}
+                              onClick={() => void handleSaveOrDownloadSingleXml(inv)}
                               className="p-1 text-slate-500 hover:text-slate-900 rounded"
-                              title="Tải file XML gốc"
+                              title={`Lưu / tải XML: ${buildTaxInvoiceXmlFileName(inv)}`}
                             >
                               <Download className="w-3.5 h-3.5" />
                             </button>
@@ -2612,7 +2910,7 @@ export const TaxInvoicesView: React.FC = () => {
                                 disabled={busyAction}
                                 onClick={() => void handleSingleFetchXml(inv)}
                                 className="p-1 text-slate-500 hover:text-blue-700 rounded"
-                                title="Tải XML gốc từ GDT"
+                                title={`Tải & lưu XML từ GDT: ${buildTaxInvoiceXmlFileName(inv)}`}
                               >
                                 <FileCode2 className="w-3.5 h-3.5" />
                               </button>
@@ -2633,7 +2931,7 @@ export const TaxInvoicesView: React.FC = () => {
       <InvoicePresentationModal
         invoice={viewingInvoice}
         onClose={() => setViewingInvoiceId(null)}
-        onDownloadXml={downloadSingleInvoiceXml}
+        onDownloadXml={(inv) => void handleSaveOrDownloadSingleXml(inv)}
         onFetchDetailFromGdt={handleSingleFetchDetail}
         onFetchXmlFromGdt={handleSingleFetchXml}
         canUseGdtOnline={Boolean(gdtToken)}
