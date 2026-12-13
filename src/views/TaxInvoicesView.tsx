@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  BarChart3,
   Calendar,
   Check,
   CheckCircle2,
@@ -15,8 +16,11 @@ import {
   FolderOpen,
   KeyRound,
   Landmark,
+  ListTree,
   Lock,
   LogOut,
+  Package,
+  ReceiptText,
   RefreshCw,
   Save,
   Search,
@@ -32,24 +36,28 @@ import {
 import { useApp } from '../context/AppContext';
 import { InvoicePresentationModal } from '../components/InvoicePresentationModal';
 import {
+  buildExpenseCommitPayloadFromTaxInvoices,
   buildImportPreviewFromTaxInvoices,
   buildTaxInvoiceXmlFileName,
+  classifyTaxInvoiceSummary,
   downloadSingleInvoiceXml,
   downloadTaxInvoicesXmlZip,
   exportTaxInvoicesToBangkeExcel,
   getTaxInvoiceXmlSubFolder,
   parseTaxInvoiceFiles,
   reconcileTaxInvoicesWithLedger,
+  TaxInvoiceClassificationSummary,
 } from '../engines/taxInvoiceEngine';
 import { sanitizeCompanyFolderName } from '../utils/localBackupManager';
 import {
   GdtProxyConfig,
   InvoiceType,
+  LineType,
   TaxInvoiceGdtStatus,
   TaxInvoiceRecord,
   TaxReconcileStatus,
 } from '../types/inventory';
-import { add, D, formatVND, toStr } from '../utils/decimal';
+import { add, D, formatQty, formatVND, toStr } from '../utils/decimal';
 import {
   authenticateGdt,
   checkGdtProxyHealth,
@@ -73,6 +81,8 @@ type SourceTab = 'GDT_ONLINE' | 'XML_OFFLINE';
 type FetchScope = 'PURCHASE' | 'SALE' | 'BOTH';
 type FetchPeriodMode = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
 type TablePeriodMode = 'ALL' | 'MONTH' | 'QUARTER' | 'YEAR';
+type TableViewTab = 'SUMMARY' | 'DETAILS';
+type DetailPurposeFilter = 'ALL' | 'INVENTORY' | 'EXPENSE' | 'SALE' | 'UNRECORDED';
 
 export const TaxInvoicesView: React.FC = () => {
   const {
@@ -87,6 +97,8 @@ export const TaxInvoicesView: React.FC = () => {
     removeTaxInvoices,
     clearTaxInvoices,
     pushPreviewToImport,
+    commitImport,
+    navigate,
     directoryPickerSupported,
     backupFolderName,
     backupPermissionState,
@@ -181,6 +193,8 @@ export const TaxInvoicesView: React.FC = () => {
   const [xmlErrors, setXmlErrors] = useState<{ fileName: string; message: string }[]>([]);
 
   // Table filters & selection (with Month / Quarter / Year period filter)
+  const [tableViewTab, setTableViewTab] = useState<TableViewTab>('SUMMARY');
+  const [detailPurposeFilter, setDetailPurposeFilter] = useState<DetailPurposeFilter>('ALL');
   const [tablePeriodMode, setTablePeriodMode] = useState<TablePeriodMode>('ALL');
   const [tableYear, setTableYear] = useState<number>(nowInfo.y);
   const [tableMonth, setTableMonth] = useState<number>(nowInfo.m);
@@ -191,6 +205,7 @@ export const TaxInvoicesView: React.FC = () => {
   const [showCancelledRows, setShowCancelledRows] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [recordingExpenses, setRecordingExpenses] = useState<boolean>(false);
 
   // Presentation modal & single-item actions
   const [viewingInvoiceId, setViewingInvoiceId] = useState<string | null>(null);
@@ -427,13 +442,104 @@ export const TaxInvoicesView: React.FC = () => {
       if (gdtStatusFilter === 'CANCELLED' && inv.gdtStatus !== 'CANCELLED') return false;
 
       if (q) {
-        const hay = `${inv.partnerMst} ${inv.partnerName} ${inv.serialNo} ${inv.invoiceNo} ${inv.gdtNote ?? ''}`.toLowerCase();
+        const lineText = inv.lines.map((l) => `${l.itemCode} ${l.itemName}`).join(' ');
+        const hay = `${inv.partnerMst} ${inv.partnerName} ${inv.serialNo} ${inv.invoiceNo} ${inv.gdtNote ?? ''} ${lineText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
       return true;
     });
   }, [periodReconciledItems, typeFilter, reconcileFilter, gdtStatusFilter, showCancelledRows, searchQuery]);
+
+  // Classification summaries (Hàng hóa nhập kho vs Hóa đơn chi phí vs Hỗn hợp vs Bán ra)
+  const classificationMap = useMemo(() => {
+    const map = new Map<string, TaxInvoiceClassificationSummary>();
+    if (!dataset) return map;
+    const savedRulesMap = new Map(dataset.classificationRules.map((r) => [r.normalizedKeyword, r.lineType]));
+    for (const item of periodReconciledItems) {
+      map.set(item.taxInvoice.id, classifyTaxInvoiceSummary(item.taxInvoice, dataset, savedRulesMap));
+    }
+    return map;
+  }, [dataset, periodReconciledItems]);
+
+  // Summary counts & totals for the Detailed Classification Tab
+  const detailTabStats = useMemo(() => {
+    let totalLines = 0;
+    let inventoryInvCount = 0;
+    let expenseInvCount = 0;
+    let saleInvCount = 0;
+    let unrecordedCount = 0;
+    let inventoryAmt = D(0);
+    let expenseAmt = D(0);
+    let saleAmt = D(0);
+    const unrecordedExpenseInvoices: TaxInvoiceRecord[] = [];
+    const unrecordedInventoryInvoices: TaxInvoiceRecord[] = [];
+    const unrecordedSaleInvoices: TaxInvoiceRecord[] = [];
+
+    for (const item of filteredItems) {
+      const inv = item.taxInvoice;
+      const cls = classificationMap.get(inv.id);
+      if (!cls) continue;
+      totalLines += cls.resolvedLines.length;
+      if (inv.gdtStatus === 'CANCELLED') continue;
+
+      const isUnrecorded = item.status === 'NOT_IN_WAREHOUSE';
+      if (isUnrecorded) unrecordedCount++;
+
+      if (cls.purpose === 'SALE') {
+        saleInvCount++;
+        saleAmt = add(saleAmt, inv.totalAmount);
+        if (isUnrecorded) unrecordedSaleInvoices.push(inv);
+      } else if (cls.purpose === 'INVENTORY' || cls.purpose === 'MIXED') {
+        inventoryInvCount++;
+        inventoryAmt = add(inventoryAmt, cls.inventoryAmount);
+        if (cls.purpose === 'MIXED') {
+          expenseAmt = add(expenseAmt, cls.expenseAmount);
+        }
+        if (isUnrecorded) unrecordedInventoryInvoices.push(inv);
+      } else {
+        expenseInvCount++;
+        expenseAmt = add(expenseAmt, cls.expenseAmount);
+        if (isUnrecorded) unrecordedExpenseInvoices.push(inv);
+      }
+    }
+
+    return {
+      totalLines,
+      inventoryInvCount,
+      expenseInvCount,
+      saleInvCount,
+      unrecordedCount,
+      inventoryAmt: toStr(inventoryAmt),
+      expenseAmt: toStr(expenseAmt),
+      saleAmt: toStr(saleAmt),
+      unrecordedExpenseInvoices,
+      unrecordedInventoryInvoices,
+      unrecordedSaleInvoices,
+    };
+  }, [filteredItems, classificationMap]);
+
+  // Filtered list specifically for the Detailed Invoice & Classification Tab
+  const detailFilteredItems = useMemo(() => {
+    if (detailPurposeFilter === 'ALL') return filteredItems;
+    return filteredItems.filter((item) => {
+      const cls = classificationMap.get(item.taxInvoice.id);
+      if (!cls) return false;
+      if (detailPurposeFilter === 'INVENTORY') {
+        return cls.purpose === 'INVENTORY' || cls.purpose === 'MIXED';
+      }
+      if (detailPurposeFilter === 'EXPENSE') {
+        return cls.purpose === 'EXPENSE' || cls.purpose === 'MIXED';
+      }
+      if (detailPurposeFilter === 'SALE') {
+        return cls.purpose === 'SALE';
+      }
+      if (detailPurposeFilter === 'UNRECORDED') {
+        return item.status === 'NOT_IN_WAREHOUSE' && item.taxInvoice.gdtStatus !== 'CANCELLED';
+      }
+      return true;
+    });
+  }, [filteredItems, classificationMap, detailPurposeFilter]);
 
   if (!dataset) return null;
 
@@ -1321,6 +1427,105 @@ export const TaxInvoicesView: React.FC = () => {
     notify(
       `Đã chuyển ${chosenList.length} hóa đơn ${effectiveType === 'PURCHASE' ? 'Mua vào' : 'Bán ra'} sang bước xem trước & phân loại dòng.`
     );
+  };
+
+  // Push specific subset of invoices (e.g. from Detailed Classification Tab) directly to Import preview
+  const handlePushSpecificToWarehouse = (records: TaxInvoiceRecord[], effectiveType: InvoiceType) => {
+    const valid = records.filter((r) => r.type === effectiveType && r.gdtStatus !== 'CANCELLED');
+    if (valid.length === 0) {
+      notify(
+        `Không có hóa đơn ${effectiveType === 'PURCHASE' ? 'Mua hàng nhập kho' : 'Bán ra'} hợp lệ để đẩy vào kho.`,
+        'info'
+      );
+      return;
+    }
+    const preview = buildImportPreviewFromTaxInvoices(valid, effectiveType, dataset);
+    pushPreviewToImport(preview);
+    notify(
+      `Đã chuyển ${valid.length} hóa đơn ${
+        effectiveType === 'PURCHASE' ? 'có hàng hóa nhập kho' : 'Bán ra'
+      } sang bước Nhập kho & đối soát mã hàng.`
+    );
+  };
+
+  // Override classification for a single line inside a GDT Tax Invoice (persisted to IndexedDB)
+  const handleChangeTaxLineClass = async (
+    inv: TaxInvoiceRecord,
+    lineIndex: number,
+    nextClass: LineType
+  ) => {
+    const cls = classificationMap.get(inv.id);
+    const baseLines =
+      inv.lines.length > 0
+        ? inv.lines.map((l) => ({ ...l }))
+        : (cls?.resolvedLines ?? []).map((r) => ({ ...r.line }));
+    if (!baseLines[lineIndex]) return;
+    baseLines[lineIndex] = { ...baseLines[lineIndex], accountingClass: nextClass };
+    await upsertTaxInvoices([{ ...inv, lines: baseLines }], true);
+  };
+
+  // Reclassify all non-note lines of a Purchase invoice as INVENTORY or EXPENSE in 1 click
+  const handleSetWholeInvoiceClass = async (inv: TaxInvoiceRecord, nextClass: 'INVENTORY' | 'EXPENSE') => {
+    const cls = classificationMap.get(inv.id);
+    const baseLines =
+      inv.lines.length > 0
+        ? inv.lines.map((l) => ({ ...l }))
+        : (cls?.resolvedLines ?? []).map((r) => ({ ...r.line }));
+    const updatedLines = baseLines.map((l) =>
+      l.tchatCode === 4 ? l : { ...l, accountingClass: nextClass }
+    );
+    await upsertTaxInvoices([{ ...inv, lines: updatedLines }], true);
+    notify(
+      `Đã đánh dấu toàn bộ HĐ ${inv.serialNo}-${inv.invoiceNo} là "${
+        nextClass === 'INVENTORY' ? 'Hàng hóa nhập kho' : 'Hóa đơn chi phí'
+      }".`
+    );
+  };
+
+  // Record Purchase Expense invoices directly into accounting ledger (without creating inventory stock)
+  const handleRecordExpenseInvoices = async (records: TaxInvoiceRecord[]) => {
+    const valid = records.filter((r) => r.type === 'PURCHASE' && r.gdtStatus !== 'CANCELLED');
+    if (valid.length === 0) {
+      notify('Không có hóa đơn chi phí hợp lệ chưa ghi sổ để ghi nhận.', 'info');
+      return;
+    }
+    setRecordingExpenses(true);
+    try {
+      const payload = buildExpenseCommitPayloadFromTaxInvoices(valid, dataset);
+      if (payload.invoices.length === 0) {
+        const reasons: string[] = [];
+        if (payload.skippedDuplicateCount > 0) reasons.push(`${payload.skippedDuplicateCount} HĐ đã có trong sổ`);
+        if (payload.skippedLockedCount > 0) reasons.push(`${payload.skippedLockedCount} HĐ thuộc kỳ đã khóa sổ`);
+        notify(
+          reasons.length > 0
+            ? `Không ghi nhận thêm hóa đơn nào (${reasons.join(', ')}).`
+            : 'Không có hóa đơn chi phí nào cần ghi nhận.',
+          'info'
+        );
+        return;
+      }
+
+      await commitImport({
+        batch: payload.batch,
+        invoices: payload.invoices,
+        lines: payload.lines,
+        newProducts: [],
+        newRules: [],
+      });
+
+      const notes: string[] = [];
+      if (payload.skippedDuplicateCount > 0) notes.push(`bỏ qua ${payload.skippedDuplicateCount} HĐ trùng`);
+      if (payload.skippedLockedCount > 0) notes.push(`bỏ qua ${payload.skippedLockedCount} HĐ kỳ khóa sổ`);
+      notify(
+        `Đã ghi nhận chi phí ${payload.invoices.length} hóa đơn (${formatVND(payload.batch.totalAmount)} đ, không tạo tồn kho)${
+          notes.length > 0 ? ` · ${notes.join(', ')}` : ''
+        }. Số liệu đã tự động cộng vào Báo cáo KQKD.`
+      );
+    } catch (err) {
+      notify((err as Error).message || 'Không thể ghi nhận hóa đơn chi phí.', 'error');
+    } finally {
+      setRecordingExpenses(false);
+    }
   };
 
   // Batch Action 3: Fetch missing detail lines from GDT for selected invoices
@@ -2532,8 +2737,48 @@ export const TaxInvoicesView: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Tax Invoice Table & Batch Actions */}
+      {/* Main Tax Invoice Table & Detailed Classification Tab */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        {/* Top Segmented Tab Switcher: Summary List vs Detailed Invoice Classification */}
+        <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setTableViewTab('SUMMARY')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                tableViewTab === 'SUMMARY'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Landmark className="w-3.5 h-3.5" />
+              Danh sách hóa đơn ({filteredItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTableViewTab('DETAILS')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                tableViewTab === 'DETAILS'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ListTree className="w-3.5 h-3.5" />
+              Chi tiết hóa đơn &amp; Phân loại Kho / Chi phí ({detailTabStats.totalLines} dòng)
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate({ view: 'reports', tab: 'pnl' })}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-md hover:bg-blue-50 whitespace-nowrap"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            Xem Báo cáo KQKD &amp; Lợi nhuận
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         {/* Filter & Batch Action Bar */}
         <div className="px-5 py-3.5 border-b border-slate-200 space-y-3">
           {/* Time Filter Strip (Month / Quarter / Year) */}
@@ -2767,162 +3012,599 @@ export const TaxInvoicesView: React.FC = () => {
           </div>
         </div>
 
-        {/* Table Body / Empty State */}
-        {filteredItems.length === 0 ? (
-          <div className="p-12 text-center space-y-2">
-            <Landmark className="w-8 h-8 text-slate-300 mx-auto" />
-            <div className="text-sm font-medium text-slate-700">
-              {taxInvoices.length === 0
-                ? 'Chưa có hóa đơn điện tử nào được tải về'
-                : 'Không có hóa đơn nào khớp với bộ lọc hiện tại'}
+        {/* TAB A: Summary Invoice List */}
+        {tableViewTab === 'SUMMARY' ? (
+          filteredItems.length === 0 ? (
+            <div className="p-12 text-center space-y-2">
+              <Landmark className="w-8 h-8 text-slate-300 mx-auto" />
+              <div className="text-sm font-medium text-slate-700">
+                {taxInvoices.length === 0
+                  ? 'Chưa có hóa đơn điện tử nào được tải về'
+                  : 'Không có hóa đơn nào khớp với bộ lọc hiện tại'}
+              </div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                {taxInvoices.length === 0
+                  ? 'Hãy đăng nhập tài khoản Tổng cục Thuế ở khung trên để tải trực tiếp theo kỳ, hoặc chuyển sang tab "Nạp file XML / ZIP" để nhập nhanh các tệp hóa đơn gốc.'
+                  : 'Hãy xóa từ khóa tìm kiếm hoặc bật "Hiện HĐ đã hủy" để xem thêm.'}
+              </p>
             </div>
-            <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-              {taxInvoices.length === 0
-                ? 'Hãy đăng nhập tài khoản Tổng cục Thuế ở khung trên để tải trực tiếp theo kỳ, hoặc chuyển sang tab "Nạp file XML / ZIP" để nhập nhanh các tệp hóa đơn gốc.'
-                : 'Hãy xóa từ khóa tìm kiếm hoặc bật "Hiện HĐ đã hủy" để xem thêm.'}
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                <tr>
-                  <th className="px-3.5 py-2.5 text-center w-10">
-                    <input
-                      type="checkbox"
-                      aria-label="Chọn tất cả hóa đơn hợp lệ"
-                      checked={allValidSelected}
-                      onChange={toggleSelectAllValid}
-                      className="rounded border-slate-300"
-                    />
-                  </th>
-                  <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Ngày HĐ</th>
-                  <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Ký hiệu / Số</th>
-                  <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Loại</th>
-                  <th className="text-left font-medium px-3 py-2.5">Đối tác &amp; MST</th>
-                  <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Tiền hàng</th>
-                  <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Thuế GTGT</th>
-                  <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Trạng thái GDT</th>
-                  <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Đối chiếu kho</th>
-                  <th className="text-right font-medium px-3.5 py-2.5 whitespace-nowrap">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredItems.map((item) => {
-                  const inv = item.taxInvoice;
-                  const isCancelled = inv.gdtStatus === 'CANCELLED';
-                  const checked = selectedIds.has(inv.id);
-                  return (
-                    <tr
-                      key={inv.id}
-                      className={`${
-                        isCancelled
-                          ? 'bg-red-50/30 text-slate-500'
-                          : checked
-                          ? 'bg-blue-50/40'
-                          : 'hover:bg-slate-50/70'
-                      }`}
-                    >
-                      <td className="px-3.5 py-2.5 text-center">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSelect(inv.id)}
-                          className="rounded border-slate-300"
-                        />
-                      </td>
-                      <td className="px-3 py-2.5 num whitespace-nowrap text-slate-700">
-                        {inv.invoiceDate ? formatDisplayDate(inv.invoiceDate) : '—'}
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <div className="num font-semibold text-slate-900">
-                          {inv.serialNo}-{inv.invoiceNo}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          Mẫu {inv.templateCode || '1'} ·{' '}
-                          <span className="num">{inv.lines.length}</span> dòng
-                        </div>
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap font-medium text-slate-700">
-                        {inv.type === 'PURCHASE' ? 'Mua vào' : 'Bán ra'}
-                      </td>
-                      <td className="px-3 py-2.5 min-w-[210px] max-w-[300px]">
-                        <div className="font-medium text-slate-900 truncate" title={inv.partnerName}>
-                          {inv.partnerName || '(Không có tên)'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 num">{inv.partnerMst || 'Không có MST'}</div>
-                      </td>
-                      <td className="px-3 py-2.5 text-right num font-medium text-slate-900 whitespace-nowrap">
-                        {formatVND(inv.totalAmount)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right num text-slate-700 whitespace-nowrap">
-                        {formatVND(inv.totalTax)}
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        {renderGdtStatusCell(inv.gdtStatus, inv.gdtNote)}
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        {item.status === 'MATCHED' && (
-                          <span className="font-medium text-emerald-700">Khớp sổ kho</span>
-                        )}
-                        {item.status === 'NOT_IN_WAREHOUSE' && (
-                          <span className="font-medium text-blue-700">Chưa nhập kho</span>
-                        )}
-                        {item.status === 'MISMATCH_AMOUNT' && (
-                          <div>
-                            <div className="font-semibold text-amber-700">Lệch tiền / thuế</div>
-                            <div className="text-[11px] num text-slate-500">
-                              Δ Tiền: {formatVND(item.amountDiff ?? '0')} · Δ Thuế: {formatVND(item.taxDiff ?? '0')}
-                            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="px-3.5 py-2.5 text-center w-10">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả hóa đơn hợp lệ"
+                        checked={allValidSelected}
+                        onChange={toggleSelectAllValid}
+                        className="rounded border-slate-300"
+                      />
+                    </th>
+                    <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Ngày HĐ</th>
+                    <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Ký hiệu / Số</th>
+                    <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Loại / Phân loại</th>
+                    <th className="text-left font-medium px-3 py-2.5">Đối tác &amp; MST</th>
+                    <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Tiền hàng</th>
+                    <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Thuế GTGT</th>
+                    <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Trạng thái GDT</th>
+                    <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Đối chiếu sổ</th>
+                    <th className="text-right font-medium px-3.5 py-2.5 whitespace-nowrap">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredItems.map((item) => {
+                    const inv = item.taxInvoice;
+                    const isCancelled = inv.gdtStatus === 'CANCELLED';
+                    const checked = selectedIds.has(inv.id);
+                    const cls = classificationMap.get(inv.id);
+                    return (
+                      <tr
+                        key={inv.id}
+                        className={`${
+                          isCancelled
+                            ? 'bg-red-50/30 text-slate-500'
+                            : checked
+                            ? 'bg-blue-50/40'
+                            : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="px-3.5 py-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelect(inv.id)}
+                            className="rounded border-slate-300"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 num whitespace-nowrap text-slate-700">
+                          {inv.invoiceDate ? formatDisplayDate(inv.invoiceDate) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="num font-semibold text-slate-900">
+                            {inv.serialNo}-{inv.invoiceNo}
                           </div>
-                        )}
-                        {item.status === 'CANCELLED_ON_TAX_IN_WAREHOUSE' && (
-                          <div className="font-semibold text-red-600">Đã hủy GDT — Còn trong kho!</div>
-                        )}
-                        {item.status === 'CANCELLED_EXCLUDED' && (
-                          <span className="text-slate-400">Không nhập kho</span>
-                        )}
-                      </td>
-                      <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setViewingInvoiceId(inv.id)}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded"
-                            title="Xem bản thể hiện hóa đơn"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            Xem
-                          </button>
-                          {inv.rawXml ? (
+                          <div className="text-[11px] text-slate-500">
+                            Mẫu {inv.templateCode || '1'} ·{' '}
+                            <span className="num">{inv.lines.length}</span> dòng
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="font-medium text-slate-800">
+                            {inv.type === 'PURCHASE' ? 'Mua vào' : 'Bán ra'}
+                          </div>
+                          {!isCancelled && cls && inv.type === 'PURCHASE' && (
+                            <div
+                              className={`text-[11px] font-medium ${
+                                cls.purpose === 'INVENTORY'
+                                  ? 'text-blue-700'
+                                  : cls.purpose === 'MIXED'
+                                  ? 'text-indigo-700'
+                                  : 'text-amber-700'
+                              }`}
+                            >
+                              {cls.purpose === 'INVENTORY'
+                                ? 'Nhập kho hàng hóa'
+                                : cls.purpose === 'MIXED'
+                                ? 'Hỗn hợp Kho + Chi phí'
+                                : 'Hóa đơn chi phí'}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 min-w-[210px] max-w-[300px]">
+                          <div className="font-medium text-slate-900 truncate" title={inv.partnerName}>
+                            {inv.partnerName || '(Không có tên)'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 num">{inv.partnerMst || 'Không có MST'}</div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right num font-medium text-slate-900 whitespace-nowrap">
+                          {formatVND(inv.totalAmount)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right num text-slate-700 whitespace-nowrap">
+                          {formatVND(inv.totalTax)}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {renderGdtStatusCell(inv.gdtStatus, inv.gdtNote)}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {item.status === 'MATCHED' && (
+                            <span className="font-medium text-emerald-700">Đã ghi sổ</span>
+                          )}
+                          {item.status === 'NOT_IN_WAREHOUSE' && (
+                            <span className="font-medium text-blue-700">Chưa ghi sổ</span>
+                          )}
+                          {item.status === 'MISMATCH_AMOUNT' && (
+                            <div>
+                              <div className="font-semibold text-amber-700">Lệch tiền / thuế</div>
+                              <div className="text-[11px] num text-slate-500">
+                                Δ Tiền: {formatVND(item.amountDiff ?? '0')} · Δ Thuế: {formatVND(item.taxDiff ?? '0')}
+                              </div>
+                            </div>
+                          )}
+                          {item.status === 'CANCELLED_ON_TAX_IN_WAREHOUSE' && (
+                            <div className="font-semibold text-red-600">Đã hủy GDT — Còn trong sổ!</div>
+                          )}
+                          {item.status === 'CANCELLED_EXCLUDED' && (
+                            <span className="text-slate-400">Không ghi sổ</span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => void handleSaveOrDownloadSingleXml(inv)}
-                              className="p-1 text-slate-500 hover:text-slate-900 rounded"
-                              title={`Lưu / tải XML: ${buildTaxInvoiceXmlFileName(inv)}`}
+                              onClick={() => setViewingInvoiceId(inv.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded"
+                              title="Xem bản thể hiện hóa đơn"
                             >
-                              <Download className="w-3.5 h-3.5" />
+                              <Eye className="w-3.5 h-3.5" />
+                              Xem
                             </button>
-                          ) : (
-                            gdtToken && (
+                            {inv.rawXml ? (
                               <button
                                 type="button"
-                                disabled={busyAction}
-                                onClick={() => void handleSingleFetchXml(inv)}
-                                className="p-1 text-slate-500 hover:text-blue-700 rounded"
-                                title={`Tải & lưu XML từ GDT: ${buildTaxInvoiceXmlFileName(inv)}`}
+                                onClick={() => void handleSaveOrDownloadSingleXml(inv)}
+                                className="p-1 text-slate-500 hover:text-slate-900 rounded"
+                                title={`Lưu / tải XML: ${buildTaxInvoiceXmlFileName(inv)}`}
                               >
-                                <FileCode2 className="w-3.5 h-3.5" />
+                                <Download className="w-3.5 h-3.5" />
                               </button>
-                            )
-                          )}
-                        </div>
-                      </td>
+                            ) : (
+                              gdtToken && (
+                                <button
+                                  type="button"
+                                  disabled={busyAction}
+                                  onClick={() => void handleSingleFetchXml(inv)}
+                                  className="p-1 text-slate-500 hover:text-blue-700 rounded"
+                                  title={`Tải & lưu XML từ GDT: ${buildTaxInvoiceXmlFileName(inv)}`}
+                                >
+                                  <FileCode2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : (
+          /* TAB B: Detailed Invoice Lines & Goods (Warehouse) vs Operating Expense Routing */
+          <div>
+            {/* Purpose Sub-Filter & Direct Routing Action Strip */}
+            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/40 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md flex-wrap">
+                  {(
+                    [
+                      ['ALL', `Tất cả (${filteredItems.length})`],
+                      ['INVENTORY', `Hàng hóa nhập kho (${detailTabStats.inventoryInvCount})`],
+                      ['EXPENSE', `Hóa đơn chi phí (${detailTabStats.expenseInvCount})`],
+                      ['SALE', `Hóa đơn bán ra (${detailTabStats.saleInvCount})`],
+                      ['UNRECORDED', `Chưa ghi sổ (${detailTabStats.unrecordedCount})`],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setDetailPurposeFilter(id)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded whitespace-nowrap transition-colors ${
+                        detailPurposeFilter === id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      recordingExpenses ||
+                      busyAction ||
+                      detailTabStats.unrecordedExpenseInvoices.length === 0
+                    }
+                    onClick={() => {
+                      const selectedExp = detailTabStats.unrecordedExpenseInvoices.filter((r) =>
+                        selectedIds.has(r.id)
+                      );
+                      void handleRecordExpenseInvoices(
+                        selectedExp.length > 0 ? selectedExp : detailTabStats.unrecordedExpenseInvoices
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <ReceiptText className="w-3.5 h-3.5 text-amber-700" />
+                    {recordingExpenses
+                      ? 'Đang ghi nhận chi phí...'
+                      : `Ghi nhận HĐ chi phí (${
+                          selectedIds.size > 0
+                            ? detailTabStats.unrecordedExpenseInvoices.filter((r) => selectedIds.has(r.id))
+                                .length || detailTabStats.unrecordedExpenseInvoices.length
+                            : detailTabStats.unrecordedExpenseInvoices.length
+                        })`}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyAction || detailTabStats.unrecordedInventoryInvoices.length === 0}
+                    onClick={() => {
+                      const selectedInv = detailTabStats.unrecordedInventoryInvoices.filter((r) =>
+                        selectedIds.has(r.id)
+                      );
+                      handlePushSpecificToWarehouse(
+                        selectedInv.length > 0 ? selectedInv : detailTabStats.unrecordedInventoryInvoices,
+                        'PURCHASE'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    Đẩy HĐ hàng hóa vào Nhập kho ({detailTabStats.unrecordedInventoryInvoices.length})
+                  </button>
+
+                  {detailTabStats.unrecordedSaleInvoices.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => {
+                        const selectedSales = detailTabStats.unrecordedSaleInvoices.filter((r) =>
+                          selectedIds.has(r.id)
+                        );
+                        handlePushSpecificToWarehouse(
+                          selectedSales.length > 0 ? selectedSales : detailTabStats.unrecordedSaleInvoices,
+                          'SALE'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      Đẩy HĐ bán ra ({detailTabStats.unrecordedSaleInvoices.length})
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Quiet unboxed financial breakdown of visible invoices */}
+              <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  Hàng hóa nhập kho:{' '}
+                  <strong className="num text-blue-700">{formatVND(detailTabStats.inventoryAmt)} đ</strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <span>
+                  Chi phí hoạt động:{' '}
+                  <strong className="num text-amber-700">{formatVND(detailTabStats.expenseAmt)} đ</strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <span>
+                  Doanh thu bán ra:{' '}
+                  <strong className="num text-emerald-700">{formatVND(detailTabStats.saleAmt)} đ</strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <span className="text-slate-500">
+                  Bạn có thể đổi phân loại từng dòng hoặc cả hóa đơn ngay bên dưới; lựa chọn được lưu tự động.
+                </span>
+              </div>
+            </div>
+
+            {detailFilteredItems.length === 0 ? (
+              <div className="p-12 text-center space-y-2">
+                <ListTree className="w-8 h-8 text-slate-300 mx-auto" />
+                <div className="text-sm font-medium text-slate-700">
+                  Không có hóa đơn chi tiết nào khớp bộ lọc phân loại hiện tại
+                </div>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Hãy chọn "Tất cả" hoặc thay đổi kỳ lọc để xem đầy đủ từng dòng hàng hóa và chi phí.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3.5 py-2.5 text-center w-10">STT</th>
+                      <th className="text-left font-medium px-3 py-2.5 min-w-[260px]">
+                        Tên hàng hóa / Nội dung chi phí
+                      </th>
+                      <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">ĐVT</th>
+                      <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Số lượng</th>
+                      <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Đơn giá</th>
+                      <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Thành tiền</th>
+                      <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Thuế GTGT</th>
+                      <th className="text-left font-medium px-3.5 py-2.5 whitespace-nowrap w-44">
+                        Phân loại hạch toán
+                      </th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {detailFilteredItems.map((item) => {
+                      const inv = item.taxInvoice;
+                      const cls = classificationMap.get(inv.id);
+                      if (!cls) return null;
+                      const isCancelled = inv.gdtStatus === 'CANCELLED';
+                      const checked = selectedIds.has(inv.id);
+
+                      return (
+                        <React.Fragment key={inv.id}>
+                          {/* Invoice Group Header Row */}
+                          <tr
+                            className={`border-t-2 border-slate-200 ${
+                              isCancelled ? 'bg-red-50/40' : 'bg-slate-50/90'
+                            }`}
+                          >
+                            <td className="px-3.5 py-2.5 text-center align-middle">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleSelect(inv.id)}
+                                className="rounded border-slate-300"
+                              />
+                            </td>
+                            <td colSpan={7} className="px-3 py-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                                  <span className="num font-semibold text-slate-900">
+                                    {inv.serialNo}-{inv.invoiceNo}
+                                  </span>
+                                  <span className="num text-slate-600">
+                                    {inv.invoiceDate ? formatDisplayDate(inv.invoiceDate) : '—'}
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span className="font-medium text-slate-800 truncate max-w-[340px]" title={inv.partnerName}>
+                                    {inv.partnerName || '(Không có tên)'}
+                                  </span>
+                                  {inv.partnerMst && (
+                                    <span className="num text-[11px] text-slate-500">MST: {inv.partnerMst}</span>
+                                  )}
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  {isCancelled ? (
+                                    <span className="font-semibold text-red-600">Đã hủy (không hạch toán)</span>
+                                  ) : (
+                                    <span
+                                      className={`font-semibold ${
+                                        cls.purpose === 'INVENTORY'
+                                          ? 'text-blue-700'
+                                          : cls.purpose === 'EXPENSE'
+                                          ? 'text-amber-700'
+                                          : cls.purpose === 'MIXED'
+                                          ? 'text-indigo-700'
+                                          : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {cls.purpose === 'INVENTORY'
+                                        ? 'Hàng hóa nhập kho chờ xuất bán'
+                                        : cls.purpose === 'EXPENSE'
+                                        ? 'Hóa đơn chi phí'
+                                        : cls.purpose === 'MIXED'
+                                        ? `Hỗn hợp (${cls.inventoryLineCount} kho · ${cls.expenseLineCount + cls.serviceLineCount} chi phí)`
+                                        : 'Hóa đơn bán ra'}
+                                    </span>
+                                  )}
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span className="num font-semibold text-slate-900">
+                                    {formatVND(inv.totalAmount)} đ
+                                  </span>
+                                  <span className="num text-[11px] text-slate-500">
+                                    (VAT {formatVND(inv.totalTax)})
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  {item.status === 'MATCHED' ? (
+                                    <span className="font-medium text-emerald-700">Đã ghi sổ</span>
+                                  ) : item.status === 'NOT_IN_WAREHOUSE' ? (
+                                    <span className="font-medium text-blue-700">Chưa ghi sổ</span>
+                                  ) : item.status === 'MISMATCH_AMOUNT' ? (
+                                    <span className="font-medium text-amber-700">Lệch số liệu sổ</span>
+                                  ) : (
+                                    <span className="text-slate-400">Đã lọc bỏ</span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  {!inv.hasDetailLines && gdtToken && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => void handleSingleFetchDetail(inv)}
+                                      className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-white border border-blue-200 rounded hover:bg-blue-50 whitespace-nowrap"
+                                    >
+                                      Tải chi tiết dòng từ GDT
+                                    </button>
+                                  )}
+
+                                  {!isCancelled && inv.type === 'PURCHASE' && (
+                                    <>
+                                      {cls.purpose !== 'INVENTORY' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleSetWholeInvoiceClass(inv, 'INVENTORY')}
+                                          className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 whitespace-nowrap"
+                                        >
+                                          Đổi cả HĐ → Nhập kho
+                                        </button>
+                                      )}
+                                      {cls.purpose !== 'EXPENSE' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleSetWholeInvoiceClass(inv, 'EXPENSE')}
+                                          className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 whitespace-nowrap"
+                                        >
+                                          Đổi cả HĐ → Chi phí
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+
+                                  {!isCancelled && item.status !== 'MATCHED' && inv.type === 'PURCHASE' && (
+                                    cls.purpose === 'EXPENSE' ? (
+                                      <button
+                                        type="button"
+                                        disabled={recordingExpenses || busyAction}
+                                        onClick={() => void handleRecordExpenseInvoices([inv])}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-900 bg-amber-100 border border-amber-300 rounded hover:bg-amber-200 whitespace-nowrap"
+                                      >
+                                        <ReceiptText className="w-3 h-3" />
+                                        Ghi nhận chi phí
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => handlePushSpecificToWarehouse([inv], 'PURCHASE')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-blue-700 rounded hover:bg-blue-800 whitespace-nowrap"
+                                      >
+                                        Đẩy nhập kho
+                                        <ArrowRight className="w-3 h-3" />
+                                      </button>
+                                    )
+                                  )}
+
+                                  {!isCancelled && item.status !== 'MATCHED' && inv.type === 'SALE' && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => handlePushSpecificToWarehouse([inv], 'SALE')}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-100 border border-emerald-300 rounded hover:bg-emerald-200 whitespace-nowrap"
+                                    >
+                                      Đẩy xuất bán
+                                      <ArrowRight className="w-3 h-3" />
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewingInvoiceId(inv.id)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-blue-700 hover:bg-white rounded whitespace-nowrap"
+                                    title="Xem bản thể hiện hóa đơn"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    Xem
+                                  </button>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* Itemized Lines inside this Invoice */}
+                          {cls.resolvedLines.map((rl, idx) => (
+                            <tr
+                              key={`${inv.id}_ln_${idx}`}
+                              className={isCancelled ? 'bg-red-50/15 text-slate-400' : 'bg-white hover:bg-slate-50/60'}
+                            >
+                              <td className="px-3.5 py-2 text-center num text-slate-400">{rl.line.lineNo || idx + 1}</td>
+                              <td className="px-3 py-2">
+                                <div className="font-medium text-slate-900 leading-snug">{rl.line.itemName}</div>
+                                <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
+                                  {rl.line.itemCode && <span className="num">Mã: {rl.line.itemCode}</span>}
+                                  {rl.line.nature && rl.line.nature !== 'Hàng hóa, dịch vụ' && (
+                                    <span>· {rl.line.nature}</span>
+                                  )}
+                                  {!inv.hasDetailLines && (
+                                    <span className="text-amber-700">
+                                      (Tóm tắt hóa đơn — chưa tải chi tiết dòng hàng)
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
+                                {rl.line.unit || '—'}
+                              </td>
+                              <td className="px-3 py-2 text-right num text-slate-700 whitespace-nowrap">
+                                {formatQty(rl.line.quantity)}
+                              </td>
+                              <td className="px-3 py-2 text-right num text-slate-700 whitespace-nowrap">
+                                {formatVND(rl.line.unitPrice)}
+                              </td>
+                              <td className="px-3 py-2 text-right num font-medium text-slate-900 whitespace-nowrap">
+                                {formatVND(rl.line.amount)}
+                              </td>
+                              <td className="px-3 py-2 text-right num text-slate-600 whitespace-nowrap">
+                                {formatVND(rl.line.taxAmount)}
+                              </td>
+                              <td className="px-3.5 py-2 whitespace-nowrap">
+                                <select
+                                  aria-label={`Phân loại dòng ${idx + 1} hóa đơn ${inv.invoiceNo}`}
+                                  disabled={isCancelled}
+                                  value={rl.lineType}
+                                  onChange={(e) =>
+                                    void handleChangeTaxLineClass(inv, idx, e.target.value as LineType)
+                                  }
+                                  className={`w-full text-xs border rounded-md px-2 py-1 bg-white font-medium disabled:opacity-50 ${
+                                    rl.lineType === 'INVENTORY'
+                                      ? 'border-blue-300 text-blue-800'
+                                      : rl.lineType === 'EXPENSE'
+                                      ? 'border-amber-300 text-amber-800'
+                                      : rl.lineType === 'SERVICE'
+                                      ? 'border-indigo-300 text-indigo-800'
+                                      : 'border-slate-200 text-slate-500'
+                                  }`}
+                                >
+                                  {inv.type === 'PURCHASE' ? (
+                                    <>
+                                      <option value="INVENTORY">Hàng nhập kho</option>
+                                      <option value="EXPENSE">Chi phí hoạt động</option>
+                                      <option value="SERVICE">Dịch vụ / Chi phí khác</option>
+                                      <option value="NOTE">Ghi chú / Bỏ qua</option>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <option value="INVENTORY">Hàng xuất bán</option>
+                                      <option value="SERVICE">Doanh thu dịch vụ</option>
+                                      <option value="EXPENSE">Chiết khấu / Khác</option>
+                                      <option value="NOTE">Ghi chú / Bỏ qua</option>
+                                    </>
+                                  )}
+                                </select>
+                              </td>
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </section>

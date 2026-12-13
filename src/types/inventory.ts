@@ -203,6 +203,7 @@ export interface TaxInvoiceLineItem {
   taxAmount: string; // Decimal string
   nature: string; // Tính chất (VD: "Hàng hóa, dịch vụ", "Khuyến mãi", "Chiết khấu thương mại")
   tchatCode?: number; // 1: HH/DV, 2: Khuyến mãi, 3: Chiết khấu, 4: Ghi chú
+  accountingClass?: LineType; // Người dùng phân loại: INVENTORY (Nhập kho) | EXPENSE (Chi phí) | SERVICE | NOTE
 }
 
 export interface TaxInvoiceRecord {
@@ -569,4 +570,73 @@ export interface LedgerCalculationResult {
   lineCogsByLineId: Record<string, { unitCost: string; totalCost: string; baseQty: string }>;
   negativeAlerts: NegativeStockAlert[];
   availablePeriods: string[]; // Sorted YYYY-MM
+}
+
+export type PnlDataSource = 'LEDGER' | 'GDT_PREVIEW';
+
+export interface IncomeStatementMonthlyRow {
+  periodKey: string; // YYYY-MM
+  label: string; // T01/2026
+  saleInvoiceCount: number;
+  expenseInvoiceCount: number;
+  netRevenue: string;
+  cogs: string;
+  grossProfit: string;
+  operatingExpenses: string;
+  profitBeforeTax: string;
+  estimatedCit: string;
+  netProfit: string;
+}
+
+export interface ExpenseDetailRow {
+  id: string;
+  date: string;
+  serialNo: string;
+  invoiceNo: string;
+  partnerMst: string;
+  partnerName: string;
+  itemName: string;
+  unit: string;
+  quantity: string;
+  amount: string; // Giá trị ghi nhận chi phí (chưa VAT hoặc gồm VAT nếu phương pháp Trực tiếp)
+  taxAmount: string;
+  lineType: LineType;
+}
+
+export interface ExpensePartnerSummaryRow {
+  partnerMst: string;
+  partnerName: string;
+  invoiceCount: number;
+  lineCount: number;
+  expenseAmount: string;
+  taxAmount: string;
+}
+
+export interface IncomeStatementResult {
+  source: PnlDataSource;
+  fromDate: string;
+  toDate: string;
+  citRatePercent: string;
+  saleInvoiceCount: number;
+  purchaseInventoryInvoiceCount: number;
+  purchaseExpenseInvoiceCount: number;
+  goodsRevenue: string; // Doanh thu bán hàng hóa
+  serviceRevenue: string; // Doanh thu dịch vụ / khác
+  grossRevenue: string; // [01] Doanh thu bán hàng và cung cấp dịch vụ
+  revenueDeductions: string; // [02] Các khoản giảm trừ doanh thu (chiết khấu bán)
+  netRevenue: string; // [10] Doanh thu thuần = [01] - [02]
+  cogs: string; // [11] Giá vốn hàng bán
+  grossProfit: string; // [20] Lợi nhuận gộp = [10] - [11]
+  grossMarginPercent: string;
+  operatingExpenses: string; // [25/26] Chi phí hoạt động kinh doanh (HĐ chi phí + dịch vụ mua vào)
+  operatingExpenseVat: string; // VAT đầu vào của các hóa đơn chi phí
+  profitBeforeTax: string; // [30] Lợi nhuận thuần từ HĐKD / LN trước thuế = [20] - [25/26]
+  estimatedCit: string; // [51] Chi phí thuế TNDN ước tính
+  netProfit: string; // [60] Lợi nhuận sau thuế = [30] - [51]
+  netMarginPercent: string;
+  goodsPurchasedInPeriod: string; // Giá trị hàng hóa mua nhập kho trong kỳ (tham khảo dòng tiền)
+  unlinkedSalesLineCount: number; // Số dòng bán hàng hóa chưa có giá vốn (chưa nhập kho)
+  monthlyBreakdown: IncomeStatementMonthlyRow[];
+  expenseDetails: ExpenseDetailRow[];
+  expenseByPartner: ExpensePartnerSummaryRow[];
 }

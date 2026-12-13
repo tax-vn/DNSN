@@ -322,7 +322,48 @@ export function suggestLineClassification(params: {
     return { lineType: 'SERVICE', source: 'PRESET', extractedRef };
   }
 
-  if (preset.expenseKeywords.some((kw) => normName.includes(kw))) {
+  const universalExpenseKeywords = [
+    'chuyen phat',
+    'buu chinh',
+    'buu dien',
+    'cuoc van chuyen',
+    'phi van chuyen',
+    'giao nhan',
+    'chu ky so',
+    'chung thu so',
+    'token',
+    'hoa don dien tu',
+    'phan mem',
+    'vien thong',
+    'cuoc internet',
+    'tien dien',
+    'tien nuoc',
+    'thue van phong',
+    'thue mat bang',
+    'van phong pham',
+    'giay in',
+    'tiep khach',
+    'le phi',
+    'giam dinh',
+    'bao hiem',
+    'cong tac phi',
+    'quang cao',
+    'phi dich vu',
+    'phi quan ly',
+    've cau duong',
+    'xang ron',
+    'dau do',
+    'dien thoai',
+    'di dong',
+    'may chu',
+    'ten mien',
+    'hosting',
+  ];
+
+  if (
+    preset.expenseKeywords.some((kw) => normName.includes(kw)) ||
+    universalExpenseKeywords.some((kw) => normName.includes(kw))
+  ) {
     return { lineType: 'EXPENSE', source: 'PRESET', extractedRef };
   }
 

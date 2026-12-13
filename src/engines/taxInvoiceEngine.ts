@@ -2,8 +2,10 @@ import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import {
   CompanyDataset,
+  ImportBatch,
   ImportPreviewResult,
   Invoice,
+  InvoiceLine,
   InvoiceType,
   LineType,
   NatureEffect,
@@ -999,7 +1001,10 @@ export function buildImportPreviewFromTaxInvoices(
       let suggestedLineType: LineType;
       let suggestionSource: ParsedLinePreview['suggestionSource'];
 
-      if (srcLine.tchatCode === 4) {
+      if (srcLine.accountingClass) {
+        suggestedLineType = srcLine.accountingClass;
+        suggestionSource = 'SAVED_RULE';
+      } else if (srcLine.tchatCode === 4) {
         suggestedLineType = 'NOTE';
         suggestionSource = 'NATURE';
       } else if (savedRulesMap.has(nameNorm)) {
@@ -1173,4 +1178,260 @@ export function buildImportPreviewFromTaxInvoices(
       allTax: toStr(roundVND(allTax)),
     },
   };
+}
+
+export type TaxInvoicePurpose = 'INVENTORY' | 'EXPENSE' | 'MIXED' | 'SALE';
+
+export interface TaxInvoiceClassificationSummary {
+  purpose: TaxInvoicePurpose;
+  inventoryLineCount: number;
+  expenseLineCount: number;
+  serviceLineCount: number;
+  noteLineCount: number;
+  inventoryAmount: string;
+  expenseAmount: string;
+  resolvedLines: {
+    line: TaxInvoiceLineItem;
+    lineType: LineType;
+    natureEffect: NatureEffect;
+    isUserOverride: boolean;
+  }[];
+}
+
+/**
+ * Determine effective accounting classification (INVENTORY vs EXPENSE vs SERVICE vs NOTE)
+ * for a single line of a GDT Tax Invoice, prioritizing explicit user overrides.
+ */
+export function resolveTaxInvoiceLineClass(
+  line: TaxInvoiceLineItem,
+  dataset: CompanyDataset,
+  savedRulesMap?: Map<string, LineType>
+): { lineType: LineType; natureEffect: NatureEffect; isUserOverride: boolean } {
+  const natureEffect = detectNatureFromTaxLine(line);
+  if (line.accountingClass) {
+    return { lineType: line.accountingClass, natureEffect, isUserOverride: true };
+  }
+  if (line.tchatCode === 4) {
+    return { lineType: 'NOTE', natureEffect, isUserOverride: false };
+  }
+  const rules =
+    savedRulesMap ?? new Map(dataset.classificationRules.map((r) => [r.normalizedKeyword, r.lineType]));
+  const nameNorm = normalizeMatchKey(line.itemName);
+  if (nameNorm && rules.has(nameNorm)) {
+    return { lineType: rules.get(nameNorm)!, natureEffect, isUserOverride: false };
+  }
+  if (natureEffect === 'DISCOUNT') {
+    return { lineType: 'EXPENSE', natureEffect, isUserOverride: false };
+  }
+  const suggestion = suggestLineClassification({
+    itemName: line.itemName,
+    nature: line.nature,
+    quantity: line.quantity,
+    amount: line.amount,
+    company: dataset.company,
+    savedRulesMap: rules,
+  });
+  return { lineType: suggestion.lineType, natureEffect, isUserOverride: false };
+}
+
+/**
+ * Classify a GDT Tax Invoice into INVENTORY (goods to stock for resale),
+ * EXPENSE (operating expense invoice), MIXED (contains both goods & expenses), or SALE.
+ */
+export function classifyTaxInvoiceSummary(
+  rec: TaxInvoiceRecord,
+  dataset: CompanyDataset,
+  savedRulesMap?: Map<string, LineType>
+): TaxInvoiceClassificationSummary {
+  const rules =
+    savedRulesMap ?? new Map(dataset.classificationRules.map((r) => [r.normalizedKeyword, r.lineType]));
+
+  const sourceLines: TaxInvoiceLineItem[] =
+    rec.lines.length > 0
+      ? rec.lines
+      : [
+          {
+            lineNo: 1,
+            itemCode: '',
+            itemName: rec.partnerName
+              ? `Hóa đơn ${rec.serialNo}-${rec.invoiceNo} (${rec.partnerName})`
+              : `Hóa đơn ${rec.serialNo}-${rec.invoiceNo}`,
+            unit: 'Gói',
+            quantity: '1',
+            unitPrice: rec.totalAmount,
+            amount: rec.totalAmount,
+            taxRate: '',
+            taxAmount: rec.totalTax,
+            nature: 'Hàng hóa, dịch vụ',
+            tchatCode: 1,
+          },
+        ];
+
+  let inventoryLineCount = 0;
+  let expenseLineCount = 0;
+  let serviceLineCount = 0;
+  let noteLineCount = 0;
+  let inventoryAmount = D(0);
+  let expenseAmount = D(0);
+
+  const resolvedLines = sourceLines.map((line) => {
+    const resolved = resolveTaxInvoiceLineClass(line, dataset, rules);
+    if (resolved.lineType === 'INVENTORY') {
+      inventoryLineCount++;
+      inventoryAmount = add(inventoryAmount, line.amount);
+    } else if (resolved.lineType === 'EXPENSE') {
+      expenseLineCount++;
+      expenseAmount = add(expenseAmount, line.amount);
+    } else if (resolved.lineType === 'SERVICE') {
+      serviceLineCount++;
+      expenseAmount = add(expenseAmount, line.amount);
+    } else {
+      noteLineCount++;
+    }
+    return { line, ...resolved };
+  });
+
+  let purpose: TaxInvoicePurpose;
+  if (rec.type === 'SALE') {
+    purpose = 'SALE';
+  } else if (inventoryLineCount > 0 && expenseLineCount + serviceLineCount > 0) {
+    purpose = 'MIXED';
+  } else if (inventoryLineCount > 0) {
+    purpose = 'INVENTORY';
+  } else {
+    purpose = 'EXPENSE';
+  }
+
+  return {
+    purpose,
+    inventoryLineCount,
+    expenseLineCount,
+    serviceLineCount,
+    noteLineCount,
+    inventoryAmount: toStr(roundVND(inventoryAmount)),
+    expenseAmount: toStr(roundVND(expenseAmount)),
+    resolvedLines,
+  };
+}
+
+/**
+ * Build an atomic ledger commit payload for recording GDT Purchase Expense invoices
+ * directly into the accounting books as EXPENSE / SERVICE lines without creating warehouse stock.
+ */
+export function buildExpenseCommitPayloadFromTaxInvoices(
+  records: TaxInvoiceRecord[],
+  dataset: CompanyDataset
+): {
+  batch: ImportBatch;
+  invoices: Invoice[];
+  lines: InvoiceLine[];
+  skippedDuplicateCount: number;
+  skippedLockedCount: number;
+} {
+  const existingKeys = new Set(dataset.invoices.map((i) => i.uniqueKey));
+  const lockedPeriods = new Set(dataset.closedPeriods.map((cp) => cp.periodKey));
+  const rules = new Map(dataset.classificationRules.map((r) => [r.normalizedKeyword, r.lineType]));
+
+  const batchId = createId('batch');
+  const invoices: Invoice[] = [];
+  const lines: InvoiceLine[] = [];
+  let skippedDuplicateCount = 0;
+  let skippedLockedCount = 0;
+  let batchTotalAmount = D(0);
+  let batchTotalTax = D(0);
+
+  for (const rec of records) {
+    if (rec.type !== 'PURCHASE' || rec.gdtStatus === 'CANCELLED') continue;
+    const uniqueKey = makeInvoiceUniqueKey(
+      dataset.company.id,
+      'PURCHASE',
+      rec.partnerMst,
+      rec.serialNo,
+      rec.invoiceNo
+    );
+    if (existingKeys.has(uniqueKey)) {
+      skippedDuplicateCount++;
+      continue;
+    }
+    const periodKey = rec.invoiceDate ? rec.invoiceDate.slice(0, 7) : '';
+    if (periodKey && lockedPeriods.has(periodKey)) {
+      skippedLockedCount++;
+      continue;
+    }
+
+    const summary = classifyTaxInvoiceSummary(rec, dataset, rules);
+    const invoiceId = createId('inv');
+    let invAmt = D(0);
+    let invTax = D(0);
+
+    summary.resolvedLines.forEach((item, idx) => {
+      const src = item.line;
+      const effectiveLineType: LineType =
+        item.lineType === 'NOTE' ? 'NOTE' : item.lineType === 'SERVICE' ? 'SERVICE' : 'EXPENSE';
+      const extractedRef = extractReferenceTag(src.itemName, dataset.company);
+
+      invAmt = add(invAmt, src.amount);
+      invTax = add(invTax, src.taxAmount);
+
+      lines.push({
+        id: createId('line'),
+        companyId: dataset.company.id,
+        invoiceId,
+        batchId,
+        lineIndex: idx + 1,
+        rawItemCode: src.itemCode,
+        rawItemName: src.itemName,
+        rawUnit: src.unit,
+        normalizedUnit: normalizeUnit(src.unit),
+        quantity: src.quantity,
+        unitPrice: src.unitPrice,
+        amount: src.amount,
+        taxRate: src.taxRate,
+        taxAmount: src.taxAmount,
+        nature: src.nature,
+        lineType: effectiveLineType,
+        natureEffect: item.natureEffect,
+        referenceTag: extractedRef,
+        productId: null,
+      });
+    });
+
+    const roundedAmt = roundVND(invAmt);
+    const roundedTax = roundVND(invTax);
+    batchTotalAmount = add(batchTotalAmount, roundedAmt);
+    batchTotalTax = add(batchTotalTax, roundedTax);
+
+    invoices.push({
+      id: invoiceId,
+      companyId: dataset.company.id,
+      batchId,
+      type: 'PURCHASE',
+      uniqueKey,
+      templateCode: rec.templateCode || '1',
+      serialNo: rec.serialNo,
+      invoiceNo: rec.invoiceNo,
+      invoiceDate: rec.invoiceDate,
+      partnerName: rec.partnerName,
+      partnerMst: rec.partnerMst,
+      totalAmount: toStr(roundedAmt),
+      totalTax: toStr(roundedTax),
+      lineCount: summary.resolvedLines.length,
+    });
+    existingKeys.add(uniqueKey);
+  }
+
+  const batch: ImportBatch = {
+    id: batchId,
+    companyId: dataset.company.id,
+    type: 'PURCHASE',
+    fileName: `GhiNhan_ChiPhi_GDT_${new Date().toISOString().slice(0, 10)} (${invoices.length} HĐ)`,
+    importedAt: new Date().toISOString(),
+    invoiceCount: invoices.length,
+    lineCount: lines.length,
+    totalAmount: toStr(roundVND(batchTotalAmount)),
+    totalTax: toStr(roundVND(batchTotalTax)),
+    status: 'ACTIVE',
+  };
+
+  return { batch, invoices, lines, skippedDuplicateCount, skippedLockedCount };
 }

@@ -3,7 +3,11 @@ import {
   AgedStockRow,
   CompanyDataset,
   CostingMethod,
+  ExpenseDetailRow,
+  ExpensePartnerSummaryRow,
   GrossMarginRow,
+  IncomeStatementMonthlyRow,
+  IncomeStatementResult,
   Invoice,
   InvoiceLine,
   InvoiceType,
@@ -12,6 +16,7 @@ import {
   NxtReportRow,
   PartnerSummaryRow,
   PeriodProductSnapshot,
+  PnlDataSource,
   ReferenceHistoryGroup,
   StockCardEntry,
   VatFilingCycle,
@@ -26,6 +31,7 @@ import {
   getQuarterDateRange,
   normalizeMatchKey,
 } from '../utils/normalize';
+import { classifyTaxInvoiceSummary } from './taxInvoiceEngine';
 
 interface RawMovementEvent {
   id: string;
@@ -1235,4 +1241,399 @@ export function isQtyPositive(val: string): boolean {
 
 export function isQtyZero(val: string): boolean {
   return isZero(val);
+}
+
+/**
+ * Report 7: Báo cáo Kết quả Hoạt động Kinh doanh (KQKD — Mẫu B02-DNN) & Tính Lợi nhuận
+ * Supports exact Decimal.js computation from either:
+ * - 'LEDGER': Official committed vouchers (Revenue, exact Cost of Goods Sold from Stock Ledger, Operating Expenses)
+ * - 'GDT_PREVIEW': Real-time preview directly from valid GDT Tax Invoices (using line-level Kho/Chi phí classification)
+ */
+export function buildIncomeStatementReport(
+  dataset: CompanyDataset,
+  ledger: LedgerCalculationResult,
+  fromDate: string,
+  toDate: string,
+  options?: { citRatePercent?: string; source?: PnlDataSource }
+): IncomeStatementResult {
+  const source: PnlDataSource = options?.source ?? 'LEDGER';
+  const citRateDec = Decimal.max(D(0), D(options?.citRatePercent ?? '20'));
+  const vatDirect = dataset.company.vatMethod === 'DIRECT';
+
+  let saleInvoiceCount = 0;
+  let purchaseInventoryInvoiceCount = 0;
+  let purchaseExpenseInvoiceCount = 0;
+
+  let goodsRevenue = D(0);
+  let serviceRevenue = D(0);
+  let revenueDeductions = D(0);
+  let cogs = D(0);
+  let operatingExpenses = D(0);
+  let operatingExpenseVat = D(0);
+  let goodsPurchasedInPeriod = D(0);
+  let unlinkedSalesLineCount = 0;
+
+  interface MonthBucket {
+    periodKey: string;
+    saleInvIds: Set<string>;
+    expenseInvIds: Set<string>;
+    netRev: Decimal;
+    cogs: Decimal;
+    expenses: Decimal;
+  }
+  const monthBuckets = new Map<string, MonthBucket>();
+  const getMonthBucket = (dateStr: string): MonthBucket => {
+    const pk = dateStr ? dateStr.slice(0, 7) : '0000-00';
+    let b = monthBuckets.get(pk);
+    if (!b) {
+      b = {
+        periodKey: pk,
+        saleInvIds: new Set(),
+        expenseInvIds: new Set(),
+        netRev: D(0),
+        cogs: D(0),
+        expenses: D(0),
+      };
+      monthBuckets.set(pk, b);
+    }
+    return b;
+  };
+
+  const expenseDetails: ExpenseDetailRow[] = [];
+  const expensePartnerMap = new Map<
+    string,
+    { partnerMst: string; partnerName: string; invIds: Set<string>; lineCount: number; amt: Decimal; tax: Decimal }
+  >();
+
+  const recordExpenseLine = (params: {
+    id: string;
+    invId: string;
+    date: string;
+    serialNo: string;
+    invoiceNo: string;
+    partnerMst: string;
+    partnerName: string;
+    itemName: string;
+    unit: string;
+    quantity: string;
+    expenseAmt: Decimal;
+    taxAmt: Decimal;
+    lineType: InvoiceLine['lineType'];
+  }) => {
+    operatingExpenses = add(operatingExpenses, params.expenseAmt);
+    operatingExpenseVat = add(operatingExpenseVat, params.taxAmt);
+
+    const mb = getMonthBucket(params.date);
+    mb.expenseInvIds.add(params.invId);
+    mb.expenses = add(mb.expenses, params.expenseAmt);
+
+    expenseDetails.push({
+      id: params.id,
+      date: params.date,
+      serialNo: params.serialNo,
+      invoiceNo: params.invoiceNo,
+      partnerMst: params.partnerMst,
+      partnerName: params.partnerName,
+      itemName: params.itemName,
+      unit: params.unit,
+      quantity: params.quantity,
+      amount: toStr(roundVND(params.expenseAmt)),
+      taxAmount: toStr(roundVND(params.taxAmt)),
+      lineType: params.lineType,
+    });
+
+    const pKey = params.partnerMst || normalizeMatchKey(params.partnerName) || 'KHONG_TEN';
+    let pb = expensePartnerMap.get(pKey);
+    if (!pb) {
+      pb = {
+        partnerMst: params.partnerMst || '—',
+        partnerName: params.partnerName || '(Không có tên)',
+        invIds: new Set(),
+        lineCount: 0,
+        amt: D(0),
+        tax: D(0),
+      };
+      expensePartnerMap.set(pKey, pb);
+    }
+    pb.invIds.add(params.invId);
+    pb.lineCount += 1;
+    pb.amt = add(pb.amt, params.expenseAmt);
+    pb.tax = add(pb.tax, params.taxAmt);
+  };
+
+  if (source === 'LEDGER') {
+    const periodInvoices = dataset.invoices.filter(
+      (inv) => inv.invoiceDate >= fromDate && inv.invoiceDate <= toDate
+    );
+    const linesByInv = new Map<string, InvoiceLine[]>();
+    for (const l of dataset.invoiceLines) {
+      const arr = linesByInv.get(l.invoiceId) ?? [];
+      arr.push(l);
+      linesByInv.set(l.invoiceId, arr);
+    }
+
+    for (const inv of periodInvoices) {
+      const invLines = linesByInv.get(inv.id) ?? [];
+      const mb = getMonthBucket(inv.invoiceDate);
+
+      if (inv.type === 'SALE') {
+        saleInvoiceCount += 1;
+        mb.saleInvIds.add(inv.id);
+
+        for (const l of invLines) {
+          if (l.lineType === 'NOTE') continue;
+          if (l.natureEffect === 'DISCOUNT') {
+            const disc = D(l.amount).abs();
+            revenueDeductions = add(revenueDeductions, disc);
+            mb.netRev = sub(mb.netRev, disc);
+            continue;
+          }
+          const amt = D(l.amount);
+          if (l.lineType === 'INVENTORY') {
+            goodsRevenue = add(goodsRevenue, amt);
+          } else {
+            serviceRevenue = add(serviceRevenue, amt);
+          }
+          mb.netRev = add(mb.netRev, amt);
+
+          const cogsInfo = ledger.lineCogsByLineId[l.id];
+          if (cogsInfo) {
+            const c = D(cogsInfo.totalCost);
+            cogs = add(cogs, c);
+            mb.cogs = add(mb.cogs, c);
+          } else if (l.lineType === 'INVENTORY' && D(l.quantity).isPositive()) {
+            unlinkedSalesLineCount += 1;
+          }
+        }
+      } else {
+        // PURCHASE invoice: split INVENTORY lines (goods for stock) vs EXPENSE / SERVICE lines (operating expenses)
+        const hasInventory = invLines.some((l) => l.lineType === 'INVENTORY');
+        const hasExpense = invLines.some(
+          (l) => (l.lineType === 'EXPENSE' || l.lineType === 'SERVICE') && l.natureEffect !== 'DISCOUNT'
+        );
+        if (hasInventory) purchaseInventoryInvoiceCount += 1;
+        if (hasExpense) purchaseExpenseInvoiceCount += 1;
+
+        for (const l of invLines) {
+          if (l.lineType === 'NOTE') continue;
+          if (l.natureEffect === 'DISCOUNT') {
+            // If pure expense invoice, discount reduces operating expenses
+            if (!hasInventory && hasExpense) {
+              const disc = vatDirect ? add(l.amount, l.taxAmount).abs() : D(l.amount).abs();
+              operatingExpenses = sub(operatingExpenses, disc);
+              mb.expenses = sub(mb.expenses, disc);
+            }
+            continue;
+          }
+
+          if (l.lineType === 'INVENTORY') {
+            if (l.natureEffect !== 'PROMO') {
+              const costVal = vatDirect ? add(l.amount, l.taxAmount) : D(l.amount);
+              goodsPurchasedInPeriod = add(goodsPurchasedInPeriod, costVal);
+            }
+          } else {
+            // EXPENSE or SERVICE
+            const expAmt = vatDirect ? add(l.amount, l.taxAmount) : D(l.amount);
+            const taxAmt = D(l.taxAmount);
+            recordExpenseLine({
+              id: l.id,
+              invId: inv.id,
+              date: inv.invoiceDate,
+              serialNo: inv.serialNo,
+              invoiceNo: inv.invoiceNo,
+              partnerMst: inv.partnerMst,
+              partnerName: inv.partnerName,
+              itemName: l.rawItemName,
+              unit: l.normalizedUnit || l.rawUnit,
+              quantity: l.quantity,
+              expenseAmt: expAmt,
+              taxAmt,
+              lineType: l.lineType,
+            });
+          }
+        }
+      }
+    }
+  } else {
+    // GDT_PREVIEW: direct P&L preview from valid (non-cancelled) GDT tax invoices
+    const taxInvs = (dataset.taxInvoices ?? []).filter(
+      (t) => t.gdtStatus !== 'CANCELLED' && t.invoiceDate >= fromDate && t.invoiceDate <= toDate
+    );
+    const savedRulesMap = new Map(dataset.classificationRules.map((r) => [r.normalizedKeyword, r.lineType]));
+
+    // Map committed ledger COGS by uniqueKey so any GDT Sale already in warehouse still displays exact COGS
+    const ledgerInvByKey = new Map(dataset.invoices.map((i) => [i.uniqueKey, i]));
+    const ledgerCogsByInvId = new Map<string, Decimal>();
+    for (const l of dataset.invoiceLines) {
+      const info = ledger.lineCogsByLineId[l.id];
+      if (info) {
+        ledgerCogsByInvId.set(
+          l.invoiceId,
+          add(ledgerCogsByInvId.get(l.invoiceId) ?? D(0), info.totalCost)
+        );
+      }
+    }
+
+    for (const rec of taxInvs) {
+      const mb = getMonthBucket(rec.invoiceDate);
+      const summary = classifyTaxInvoiceSummary(rec, dataset, savedRulesMap);
+
+      if (rec.type === 'SALE') {
+        saleInvoiceCount += 1;
+        mb.saleInvIds.add(rec.id);
+
+        for (const item of summary.resolvedLines) {
+          if (item.lineType === 'NOTE') continue;
+          if (item.natureEffect === 'DISCOUNT') {
+            const disc = D(item.line.amount).abs();
+            revenueDeductions = add(revenueDeductions, disc);
+            mb.netRev = sub(mb.netRev, disc);
+            continue;
+          }
+          const amt = D(item.line.amount);
+          if (item.lineType === 'INVENTORY') {
+            goodsRevenue = add(goodsRevenue, amt);
+          } else {
+            serviceRevenue = add(serviceRevenue, amt);
+          }
+          mb.netRev = add(mb.netRev, amt);
+        }
+
+        const matchedLedgerInv = ledgerInvByKey.get(rec.uniqueKey);
+        if (matchedLedgerInv) {
+          const invCogs = ledgerCogsByInvId.get(matchedLedgerInv.id) ?? D(0);
+          cogs = add(cogs, invCogs);
+          mb.cogs = add(mb.cogs, invCogs);
+        } else {
+          unlinkedSalesLineCount += summary.inventoryLineCount;
+        }
+      } else {
+        if (summary.inventoryLineCount > 0) purchaseInventoryInvoiceCount += 1;
+        if (summary.expenseLineCount + summary.serviceLineCount > 0) purchaseExpenseInvoiceCount += 1;
+
+        summary.resolvedLines.forEach((item, idx) => {
+          if (item.lineType === 'NOTE') return;
+          if (item.natureEffect === 'DISCOUNT') {
+            if (summary.inventoryLineCount === 0) {
+              const disc = vatDirect ? add(item.line.amount, item.line.taxAmount).abs() : D(item.line.amount).abs();
+              operatingExpenses = sub(operatingExpenses, disc);
+              mb.expenses = sub(mb.expenses, disc);
+            }
+            return;
+          }
+
+          if (item.lineType === 'INVENTORY') {
+            if (item.natureEffect !== 'PROMO') {
+              const costVal = vatDirect ? add(item.line.amount, item.line.taxAmount) : D(item.line.amount);
+              goodsPurchasedInPeriod = add(goodsPurchasedInPeriod, costVal);
+            }
+          } else {
+            const expAmt = vatDirect ? add(item.line.amount, item.line.taxAmount) : D(item.line.amount);
+            const taxAmt = D(item.line.taxAmount);
+            recordExpenseLine({
+              id: `${rec.id}_${idx}`,
+              invId: rec.id,
+              date: rec.invoiceDate,
+              serialNo: rec.serialNo,
+              invoiceNo: rec.invoiceNo,
+              partnerMst: rec.partnerMst,
+              partnerName: rec.partnerName,
+              itemName: item.line.itemName,
+              unit: item.line.unit,
+              quantity: item.line.quantity,
+              expenseAmt: expAmt,
+              taxAmt,
+              lineType: item.lineType,
+            });
+          }
+        });
+      }
+    }
+  }
+
+  const rGoodsRev = roundVND(goodsRevenue);
+  const rServiceRev = roundVND(serviceRevenue);
+  const rGrossRev = add(rGoodsRev, rServiceRev);
+  const rDeductions = roundVND(revenueDeductions);
+  const rNetRev = sub(rGrossRev, rDeductions);
+  const rCogs = roundVND(cogs);
+  const rGrossProfit = sub(rNetRev, rCogs);
+  const rGrossMarginPct = rNetRev.isPositive() ? mul(div(rGrossProfit, rNetRev), 100) : D(0);
+
+  const rExpenses = roundVND(operatingExpenses);
+  const rExpenseVat = roundVND(operatingExpenseVat);
+  const rProfitBeforeTax = sub(rGrossProfit, rExpenses);
+  const rEstimatedCit = rProfitBeforeTax.isPositive()
+    ? roundVND(div(mul(rProfitBeforeTax, citRateDec), 100))
+    : D(0);
+  const rNetProfit = sub(rProfitBeforeTax, rEstimatedCit);
+  const rNetMarginPct = rNetRev.isPositive() ? mul(div(rNetProfit, rNetRev), 100) : D(0);
+
+  const monthlyBreakdown: IncomeStatementMonthlyRow[] = Array.from(monthBuckets.values())
+    .sort((a, b) => a.periodKey.localeCompare(b.periodKey))
+    .map((mb) => {
+      const mNetRev = roundVND(mb.netRev);
+      const mCogs = roundVND(mb.cogs);
+      const mGross = sub(mNetRev, mCogs);
+      const mExp = roundVND(mb.expenses);
+      const mPbt = sub(mGross, mExp);
+      const mCit = mPbt.isPositive() ? roundVND(div(mul(mPbt, citRateDec), 100)) : D(0);
+      const mNet = sub(mPbt, mCit);
+      const [yy, mm] = mb.periodKey.split('-');
+      return {
+        periodKey: mb.periodKey,
+        label: yy && mm ? `T${mm}/${yy}` : mb.periodKey,
+        saleInvoiceCount: mb.saleInvIds.size,
+        expenseInvoiceCount: mb.expenseInvIds.size,
+        netRevenue: toStr(mNetRev),
+        cogs: toStr(mCogs),
+        grossProfit: toStr(mGross),
+        operatingExpenses: toStr(mExp),
+        profitBeforeTax: toStr(mPbt),
+        estimatedCit: toStr(mCit),
+        netProfit: toStr(mNet),
+      };
+    });
+
+  expenseDetails.sort((a, b) => b.date.localeCompare(a.date) || b.invoiceNo.localeCompare(a.invoiceNo));
+
+  const expenseByPartner: ExpensePartnerSummaryRow[] = Array.from(expensePartnerMap.values())
+    .map((pb) => ({
+      partnerMst: pb.partnerMst,
+      partnerName: pb.partnerName,
+      invoiceCount: pb.invIds.size,
+      lineCount: pb.lineCount,
+      expenseAmount: toStr(roundVND(pb.amt)),
+      taxAmount: toStr(roundVND(pb.tax)),
+    }))
+    .sort((a, b) => cmp(b.expenseAmount, a.expenseAmount));
+
+  return {
+    source,
+    fromDate,
+    toDate,
+    citRatePercent: toStr(citRateDec),
+    saleInvoiceCount,
+    purchaseInventoryInvoiceCount,
+    purchaseExpenseInvoiceCount,
+    goodsRevenue: toStr(rGoodsRev),
+    serviceRevenue: toStr(rServiceRev),
+    grossRevenue: toStr(rGrossRev),
+    revenueDeductions: toStr(rDeductions),
+    netRevenue: toStr(rNetRev),
+    cogs: toStr(rCogs),
+    grossProfit: toStr(rGrossProfit),
+    grossMarginPercent: toStr(rGrossMarginPct, 2),
+    operatingExpenses: toStr(rExpenses),
+    operatingExpenseVat: toStr(rExpenseVat),
+    profitBeforeTax: toStr(rProfitBeforeTax),
+    estimatedCit: toStr(rEstimatedCit),
+    netProfit: toStr(rNetProfit),
+    netMarginPercent: toStr(rNetMarginPct, 2),
+    goodsPurchasedInPeriod: toStr(roundVND(goodsPurchasedInPeriod)),
+    unlinkedSalesLineCount,
+    monthlyBreakdown,
+    expenseDetails,
+    expenseByPartner,
+  };
 }

@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Search } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Download, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { exportTableToExcel } from '../engines/excelParser';
 import {
   buildAgedAndLowStockReport,
   buildGrossMarginReport,
+  buildIncomeStatementReport,
   buildNxtReport,
   buildPartnerReport,
   buildVatDeclarationReport,
 } from '../engines/inventoryEngine';
-import { VatFilingCycle } from '../types/inventory';
+import { PnlDataSource, VatFilingCycle } from '../types/inventory';
 import {
   add,
   D,
@@ -29,18 +30,25 @@ import {
   todayIso,
 } from '../utils/normalize';
 
-type ReportTab = 'nxt' | 'stockcard' | 'margin' | 'partners' | 'aged' | 'vat';
+type ReportTab = 'pnl' | 'nxt' | 'stockcard' | 'margin' | 'partners' | 'aged' | 'vat';
 type PeriodMode = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
 
 export const ReportsView: React.FC = () => {
-  const { dataset, ledger, navContext, notify, updateCompany } = useApp();
+  const { dataset, ledger, navContext, navigate, notify, updateCompany } = useApp();
 
   const defaultMonth = useMemo(() => {
     if (ledger.availablePeriods.length > 0) {
       return ledger.availablePeriods[ledger.availablePeriods.length - 1];
     }
+    const taxDates = (dataset?.taxInvoices ?? [])
+      .filter((t) => t.gdtStatus !== 'CANCELLED' && t.invoiceDate)
+      .map((t) => t.invoiceDate.slice(0, 7))
+      .sort();
+    if (taxDates.length > 0) {
+      return taxDates[taxDates.length - 1];
+    }
     return todayIso().slice(0, 7);
-  }, [ledger.availablePeriods]);
+  }, [ledger.availablePeriods, dataset?.taxInvoices]);
 
   const [tab, setTab] = useState<ReportTab>('nxt');
   const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTH');
@@ -60,6 +68,18 @@ export const ReportsView: React.FC = () => {
   const [agedDaysThreshold, setAgedDaysThreshold] = useState(30);
   const [agedFilterMode, setAgedFilterMode] = useState<'ALL' | 'AGED' | 'BELOW_MIN'>('ALL');
 
+  // KQKD & Profit options
+  const [pnlSource, setPnlSource] = useState<PnlDataSource>(() =>
+    (dataset?.invoices.length ?? 0) > 0
+      ? 'LEDGER'
+      : (dataset?.taxInvoices?.length ?? 0) > 0
+      ? 'GDT_PREVIEW'
+      : 'LEDGER'
+  );
+  const [pnlSourceTouched, setPnlSourceTouched] = useState(false);
+  const [citRateInput, setCitRateInput] = useState<string>('20');
+  const [pnlSubTab, setPnlSubTab] = useState<'monthly' | 'expenses' | 'partners'>('monthly');
+
   // VAT Declaration options
   const [vatCycle, setVatCycle] = useState<VatFilingCycle>(
     () => dataset?.company.vatFilingCycle ?? 'MONTHLY'
@@ -77,6 +97,20 @@ export const ReportsView: React.FC = () => {
     }
   }, [dataset?.company.id, dataset?.company.vatFilingCycle, dataset?.company.vatOpeningDeductible]);
 
+  // Auto-select sensible P&L source when switching companies unless user manually picked one
+  useEffect(() => {
+    setPnlSourceTouched(false);
+  }, [dataset?.company.id]);
+
+  useEffect(() => {
+    if (!dataset || pnlSourceTouched) return;
+    if (dataset.invoices.length > 0) {
+      setPnlSource('LEDGER');
+    } else if ((dataset.taxInvoices?.length ?? 0) > 0) {
+      setPnlSource('GDT_PREVIEW');
+    }
+  }, [dataset, pnlSourceTouched]);
+
   // Sync default month when availablePeriods loads initially
   useEffect(() => {
     if (ledger.availablePeriods.length > 0 && !ledger.availablePeriods.includes(selectedMonth)) {
@@ -93,6 +127,7 @@ export const ReportsView: React.FC = () => {
 
   useEffect(() => {
     if (
+      navContext.tab === 'pnl' ||
       navContext.tab === 'nxt' ||
       navContext.tab === 'stockcard' ||
       navContext.tab === 'margin' ||
@@ -310,6 +345,41 @@ export const ReportsView: React.FC = () => {
     const endCarry = vatRows.length > 0 ? vatRows[vatRows.length - 1].vatDeductibleCarry : '0';
     return { pInvs, pAmt, inVat, sInvs, sAmt, outVat, totalPayable, endCarry };
   }, [vatRows]);
+
+  // 7. Income Statement (Báo cáo KQKD & Lợi nhuận - Mẫu B02-DNN)
+  const validTaxInvoiceCount = useMemo(
+    () => (dataset?.taxInvoices ?? []).filter((t) => t.gdtStatus !== 'CANCELLED').length,
+    [dataset?.taxInvoices]
+  );
+
+  const pnlReport = useMemo(() => {
+    if (!dataset) return null;
+    const parsedCit = parseLocaleDecimal(citRateInput);
+    const safeCit =
+      parsedCit.valid && !D(parsedCit.value).isNegative() && D(parsedCit.value).lte(100)
+        ? parsedCit.value
+        : '20';
+    return buildIncomeStatementReport(dataset, ledger, fromDate, toDate, {
+      citRatePercent: safeCit,
+      source: pnlSource,
+    });
+  }, [dataset, ledger, fromDate, toDate, citRateInput, pnlSource]);
+
+  const filteredPnlExpenses = useMemo(() => {
+    if (!pnlReport) return [];
+    if (!q) return pnlReport.expenseDetails;
+    return pnlReport.expenseDetails.filter((r) =>
+      normalizeMatchKey(`${r.serialNo} ${r.invoiceNo} ${r.partnerMst} ${r.partnerName} ${r.itemName}`).includes(q)
+    );
+  }, [pnlReport, q]);
+
+  const filteredPnlExpensePartners = useMemo(() => {
+    if (!pnlReport) return [];
+    if (!q) return pnlReport.expenseByPartner;
+    return pnlReport.expenseByPartner.filter((r) =>
+      normalizeMatchKey(`${r.partnerMst} ${r.partnerName}`).includes(q)
+    );
+  }, [pnlReport, q]);
 
   if (!dataset) return null;
 
@@ -583,6 +653,54 @@ export const ReportsView: React.FC = () => {
           '',
         ],
       });
+    } else if (tab === 'pnl' && pnlReport) {
+      const pctOfNetRev = (val: string) => {
+        if (!D(pnlReport.netRevenue).isPositive()) return 0;
+        return Number(toStr(mul(div(val, pnlReport.netRevenue), 100), 2));
+      };
+      const sourceText =
+        pnlReport.source === 'LEDGER'
+          ? 'Nguồn: Chứng từ đã ghi sổ'
+          : 'Nguồn: Tạm tính từ Hóa đơn thuế (GDT)';
+
+      const statementRows: (string | number)[][] = [
+        ['01', 'Doanh thu bán hàng và cung cấp dịch vụ', Number(pnlReport.grossRevenue), pctOfNetRev(pnlReport.grossRevenue)],
+        ['  01a', '  Trong đó: Doanh thu bán hàng hóa', Number(pnlReport.goodsRevenue), pctOfNetRev(pnlReport.goodsRevenue)],
+        ['  01b', '  Trong đó: Doanh thu cung cấp dịch vụ', Number(pnlReport.serviceRevenue), pctOfNetRev(pnlReport.serviceRevenue)],
+        ['02', 'Các khoản giảm trừ doanh thu (Chiết khấu thương mại)', Number(pnlReport.revenueDeductions), pctOfNetRev(pnlReport.revenueDeductions)],
+        ['10', 'Doanh thu thuần về bán hàng và cung cấp dịch vụ (10 = 01 - 02)', Number(pnlReport.netRevenue), 100],
+        ['11', 'Giá vốn hàng bán', Number(pnlReport.cogs), pctOfNetRev(pnlReport.cogs)],
+        ['20', 'Lợi nhuận gộp về bán hàng và cung cấp dịch vụ (20 = 10 - 11)', Number(pnlReport.grossProfit), Number(pnlReport.grossMarginPercent)],
+        ['25/26', 'Chi phí hoạt động (Chi phí quản lý & bán hàng theo HĐ chi phí)', Number(pnlReport.operatingExpenses), pctOfNetRev(pnlReport.operatingExpenses)],
+        ['30', 'Lợi nhuận thuần từ hoạt động kinh doanh / Trước thuế (30 = 20 - 25/26)', Number(pnlReport.profitBeforeTax), pctOfNetRev(pnlReport.profitBeforeTax)],
+        ['51', `Chi phí thuế TNDN hiện hành ước tính (${pnlReport.citRatePercent}%)`, Number(pnlReport.estimatedCit), pctOfNetRev(pnlReport.estimatedCit)],
+        ['60', 'Lợi nhuận sau thuế thu nhập doanh nghiệp (60 = 30 - 51)', Number(pnlReport.netProfit), Number(pnlReport.netMarginPercent)],
+        ['', '', '', ''],
+        ['Ghi chú', `Giá trị hàng hóa mua nhập kho trong kỳ (${pnlReport.purchaseInventoryInvoiceCount} HĐ — chưa tính vào chi phí, kết chuyển giá vốn khi bán)`, Number(pnlReport.goodsPurchasedInPeriod), ''],
+        ['Ghi chú', `Thuế GTGT đầu vào của nhóm hóa đơn chi phí (${pnlReport.purchaseExpenseInvoiceCount} HĐ)`, Number(pnlReport.operatingExpenseVat), ''],
+      ];
+
+      if (pnlReport.monthlyBreakdown.length > 0) {
+        statementRows.push(['', '', '', '']);
+        statementRows.push(['THÁNG', 'DIỄN BIẾN LỢI NHUẬN THEO THÁNG (Doanh thu thuần | Giá vốn | Chi phí | Lãi sau thuế)', 'Lợi nhuận sau thuế (VND)', 'Chi phí hoạt động (VND)']);
+        for (const m of pnlReport.monthlyBreakdown) {
+          statementRows.push([
+            m.label,
+            `DT thuần: ${formatVND(m.netRevenue)} | Giá vốn: ${formatVND(m.cogs)} | Lãi gộp: ${formatVND(m.grossProfit)} | Thuế TNDN: ${formatVND(m.estimatedCit)}`,
+            Number(m.netProfit),
+            Number(m.operatingExpenses),
+          ]);
+        }
+      }
+
+      exportTableToExcel({
+        fileName: `BaoCao_KQKD_${fromDate}_${toDate}.xlsx`,
+        sheetName: 'KQKD_B02DNN',
+        title: `BÁO CÁO KẾT QUẢ HOẠT ĐỘNG KINH DOANH (MẪU B02-DNN) — ${companyTitle}`,
+        subtitle: `${sub} | ${sourceText} | Thuế suất TNDN: ${pnlReport.citRatePercent}%`,
+        headers: ['Mã số', 'Chỉ tiêu', 'Số tiền kỳ này (VND)', 'Tỷ trọng / Doanh thu (%)'],
+        rows: statementRows,
+      });
     }
 
     notify('Đã xuất báo cáo ra file Excel (.xlsx).');
@@ -596,6 +714,7 @@ export const ReportsView: React.FC = () => {
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg flex-wrap self-start">
             {(
               [
+                ['pnl', 'KQKD & Lợi nhuận'],
                 ['nxt', 'Tổng hợp NXT'],
                 ['stockcard', 'Thẻ kho'],
                 ['margin', 'Lãi gộp'],
@@ -730,6 +849,540 @@ export const ReportsView: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* REPORT 0: KQKD & Lợi nhuận (Báo cáo Kết quả Hoạt động Kinh doanh - Mẫu B02-DNN) */}
+      {tab === 'pnl' && pnlReport && (
+        <div className="space-y-5">
+          {/* Source & CIT Rate Control Bar */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs font-medium text-slate-600 whitespace-nowrap">Nguồn số liệu:</span>
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPnlSource('LEDGER');
+                    setPnlSourceTouched(true);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors ${
+                    pnlSource === 'LEDGER'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Chứng từ đã ghi sổ ({dataset.invoices.length} HĐ)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPnlSource('GDT_PREVIEW');
+                    setPnlSourceTouched(true);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors ${
+                    pnlSource === 'GDT_PREVIEW'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tạm tính từ HĐ Thuế GDT ({validTaxInvoiceCount} HĐ)
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-slate-600 font-medium whitespace-nowrap">Thuế suất TNDN:</span>
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
+                {(['20', '17', '15', '0'] as const).map((rate) => (
+                  <button
+                    key={rate}
+                    type="button"
+                    onClick={() => setCitRateInput(rate)}
+                    className={`px-2 py-1 text-xs num font-medium rounded whitespace-nowrap ${
+                      citRateInput === rate ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    {rate}%
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                aria-label="Thuế suất TNDN tùy chỉnh"
+                value={citRateInput}
+                onChange={(e) => setCitRateInput(e.target.value)}
+                className="w-14 text-xs num text-right border border-slate-300 rounded-md px-2 py-1 bg-white"
+              />
+              <span className="text-slate-500">%</span>
+            </div>
+          </div>
+
+          {pnlReport.unlinkedSalesLineCount > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Có <strong className="num">{pnlReport.unlinkedSalesLineCount}</strong> dòng hàng hóa bán ra trong kỳ
+                  chưa liên kết phiếu nhập kho để tính Giá vốn [11]. Hãy đẩy hóa đơn mua/bán hàng hóa vào kho để giá vốn
+                  và lợi nhuận chính xác tuyệt đối.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate({ view: 'tax-invoices' })}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-900 bg-white border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap"
+              >
+                Mở Hóa đơn thuế (GDT)
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* 4-Column Flat Executive KPI Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <div className="text-xs font-medium text-slate-500">Doanh thu thuần [10] · {periodCaption}</div>
+              <div className="mt-2 text-2xl font-semibold text-slate-900 num">
+                {formatVND(pnlReport.netRevenue)}
+                <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
+              </div>
+              <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                <span className="num text-slate-700 font-medium">{pnlReport.saleInvoiceCount}</span>
+                <span>HĐ bán ra</span>
+                <span aria-hidden="true">·</span>
+                <span>Giảm trừ:</span>
+                <span className="num text-slate-700">{formatVND(pnlReport.revenueDeductions)}</span>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <div className="text-xs font-medium text-slate-500">Lợi nhuận gộp [20]</div>
+              <div
+                className={`mt-2 text-2xl font-semibold num ${
+                  D(pnlReport.grossProfit).isNegative() ? 'text-red-600' : 'text-slate-900'
+                }`}
+              >
+                {formatVND(pnlReport.grossProfit)}
+                <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
+              </div>
+              <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                <span>Giá vốn [11]:</span>
+                <span className="num text-slate-800">{formatVND(pnlReport.cogs)}</span>
+                <span aria-hidden="true">·</span>
+                <span>Biên gộp:</span>
+                <span className="num font-medium text-slate-800">{formatPercent(pnlReport.grossMarginPercent)}</span>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <div className="text-xs font-medium text-slate-500">Chi phí hoạt động [25/26]</div>
+              <div className="mt-2 text-2xl font-semibold text-amber-800 num">
+                {formatVND(pnlReport.operatingExpenses)}
+                <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
+              </div>
+              <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                <span className="num text-slate-700 font-medium">{pnlReport.purchaseExpenseInvoiceCount}</span>
+                <span>HĐ chi phí</span>
+                <span aria-hidden="true">·</span>
+                <span>VAT đầu vào:</span>
+                <span className="num text-slate-700">{formatVND(pnlReport.operatingExpenseVat)}</span>
+              </div>
+            </div>
+
+            <div
+              className={`border rounded-lg p-4 ${
+                D(pnlReport.netProfit).isNegative()
+                  ? 'bg-red-50/60 border-red-200'
+                  : D(pnlReport.netProfit).isPositive()
+                  ? 'bg-emerald-50/60 border-emerald-200'
+                  : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="text-xs font-medium text-slate-600">Lợi nhuận sau thuế [60]</div>
+              <div
+                className={`mt-2 text-2xl font-bold num ${
+                  D(pnlReport.netProfit).isNegative()
+                    ? 'text-red-700'
+                    : D(pnlReport.netProfit).isPositive()
+                    ? 'text-emerald-700'
+                    : 'text-slate-900'
+                }`}
+              >
+                {formatVND(pnlReport.netProfit)}
+                <span className="text-xs font-normal text-slate-500 ml-1">đ</span>
+              </div>
+              <div className="mt-2 text-xs text-slate-600 flex items-center gap-1.5 flex-wrap">
+                <span>Thuế TNDN ({pnlReport.citRatePercent}%):</span>
+                <span className="num font-medium text-slate-800">{formatVND(pnlReport.estimatedCit)}</span>
+                <span aria-hidden="true">·</span>
+                <span>Biên ròng:</span>
+                <span className="num font-semibold text-slate-900">{formatPercent(pnlReport.netMarginPercent)}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Table: Standard Vietnamese Income Statement (Mẫu B02-DNN) */}
+          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Báo cáo Kết quả Hoạt động Kinh doanh (Mẫu B02-DNN)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Kỳ {periodCaption} ({formatDisplayDate(fromDate)} – {formatDisplayDate(toDate)}) ·{' '}
+                  {pnlReport.source === 'LEDGER'
+                    ? 'Số liệu chính thức từ sổ chứng từ đã ghi sổ'
+                    : 'Số liệu tạm tính trực tiếp từ Hóa đơn thuế (GDT)'}
+                </p>
+              </div>
+              <span className="text-xs text-slate-500">Đơn vị tính: VND</span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="text-center font-medium px-4 py-2.5 w-20 whitespace-nowrap">Mã số</th>
+                    <th className="text-left font-medium px-4 py-2.5">Chỉ tiêu</th>
+                    <th className="text-right font-medium px-4 py-2.5 w-48 whitespace-nowrap">
+                      Số tiền kỳ này (VND)
+                    </th>
+                    <th className="text-right font-medium px-4 py-2.5 w-36 whitespace-nowrap">
+                      % Doanh thu thuần
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(() => {
+                    const netRevPos = D(pnlReport.netRevenue).isPositive();
+                    const pct = (v: string) =>
+                      netRevPos ? formatPercent(mul(div(v, pnlReport.netRevenue), 100)) : '—';
+                    return (
+                      <>
+                        <tr className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 text-center num font-medium text-slate-600">01</td>
+                          <td className="px-4 py-2.5 font-medium text-slate-900">
+                            Doanh thu bán hàng và cung cấp dịch vụ
+                          </td>
+                          <td className="px-4 py-2.5 text-right num font-medium text-slate-900">
+                            {formatVND(pnlReport.grossRevenue)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-600">{pct(pnlReport.grossRevenue)}</td>
+                        </tr>
+                        <tr className="bg-slate-50/30 text-slate-600">
+                          <td className="px-4 py-2 text-center num text-[11px] text-slate-400">01a</td>
+                          <td className="px-4 py-2 pl-8">Trong đó: Doanh thu bán hàng hóa</td>
+                          <td className="px-4 py-2 text-right num">{formatVND(pnlReport.goodsRevenue)}</td>
+                          <td className="px-4 py-2 text-right num text-slate-500">{pct(pnlReport.goodsRevenue)}</td>
+                        </tr>
+                        <tr className="bg-slate-50/30 text-slate-600">
+                          <td className="px-4 py-2 text-center num text-[11px] text-slate-400">01b</td>
+                          <td className="px-4 py-2 pl-8">Trong đó: Doanh thu cung cấp dịch vụ</td>
+                          <td className="px-4 py-2 text-right num">{formatVND(pnlReport.serviceRevenue)}</td>
+                          <td className="px-4 py-2 text-right num text-slate-500">{pct(pnlReport.serviceRevenue)}</td>
+                        </tr>
+                        <tr className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 text-center num font-medium text-slate-600">02</td>
+                          <td className="px-4 py-2.5 text-slate-700">
+                            Các khoản giảm trừ doanh thu (Chiết khấu thương mại)
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-700">
+                            {formatVND(pnlReport.revenueDeductions)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-500">
+                            {pct(pnlReport.revenueDeductions)}
+                          </td>
+                        </tr>
+                        <tr className="bg-slate-50/80 font-semibold text-slate-900">
+                          <td className="px-4 py-2.5 text-center num">10</td>
+                          <td className="px-4 py-2.5">
+                            Doanh thu thuần về bán hàng và cung cấp dịch vụ (10 = 01 - 02)
+                          </td>
+                          <td className="px-4 py-2.5 text-right num">{formatVND(pnlReport.netRevenue)}</td>
+                          <td className="px-4 py-2.5 text-right num">{netRevPos ? '100,00%' : '—'}</td>
+                        </tr>
+                        <tr className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 text-center num font-medium text-slate-600">11</td>
+                          <td className="px-4 py-2.5 text-slate-800">
+                            Giá vốn hàng bán (theo phương pháp{' '}
+                            {dataset.company.costingMethod === 'FIFO'
+                              ? 'FIFO'
+                              : dataset.company.costingMethod === 'WEIGHTED_MOVING'
+                              ? 'Bình quân di động'
+                              : 'Bình quân cuối tháng'}
+                            )
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-800">{formatVND(pnlReport.cogs)}</td>
+                          <td className="px-4 py-2.5 text-right num text-slate-600">{pct(pnlReport.cogs)}</td>
+                        </tr>
+                        <tr className="bg-blue-50/40 font-semibold text-slate-900">
+                          <td className="px-4 py-2.5 text-center num text-blue-800">20</td>
+                          <td className="px-4 py-2.5">
+                            Lợi nhuận gộp về bán hàng và cung cấp dịch vụ (20 = 10 - 11)
+                          </td>
+                          <td
+                            className={`px-4 py-2.5 text-right num ${
+                              D(pnlReport.grossProfit).isNegative() ? 'text-red-700' : 'text-blue-950'
+                            }`}
+                          >
+                            {formatVND(pnlReport.grossProfit)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-blue-900">
+                            {formatPercent(pnlReport.grossMarginPercent)}
+                          </td>
+                        </tr>
+                        <tr className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 text-center num font-medium text-slate-600">25/26</td>
+                          <td className="px-4 py-2.5 text-slate-800">
+                            Chi phí hoạt động (Hóa đơn chi phí &amp; dịch vụ mua vào ·{' '}
+                            <span className="num">{pnlReport.purchaseExpenseInvoiceCount}</span> HĐ)
+                          </td>
+                          <td className="px-4 py-2.5 text-right num font-medium text-amber-800">
+                            {formatVND(pnlReport.operatingExpenses)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-600">
+                            {pct(pnlReport.operatingExpenses)}
+                          </td>
+                        </tr>
+                        <tr className="bg-slate-50/80 font-semibold text-slate-900">
+                          <td className="px-4 py-2.5 text-center num">30</td>
+                          <td className="px-4 py-2.5">
+                            Lợi nhuận thuần từ hoạt động kinh doanh / Trước thuế (30 = 20 - 25/26)
+                          </td>
+                          <td
+                            className={`px-4 py-2.5 text-right num ${
+                              D(pnlReport.profitBeforeTax).isNegative() ? 'text-red-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {formatVND(pnlReport.profitBeforeTax)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num">{pct(pnlReport.profitBeforeTax)}</td>
+                        </tr>
+                        <tr className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 text-center num font-medium text-slate-600">51</td>
+                          <td className="px-4 py-2.5 text-slate-700">
+                            Chi phí thuế thu nhập doanh nghiệp ước tính ({pnlReport.citRatePercent}% trên lãi trước thuế)
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-700">
+                            {formatVND(pnlReport.estimatedCit)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-500">{pct(pnlReport.estimatedCit)}</td>
+                        </tr>
+                        <tr
+                          className={`font-bold border-t-2 border-slate-200 ${
+                            D(pnlReport.netProfit).isNegative()
+                              ? 'bg-red-50/50 text-red-800'
+                              : 'bg-emerald-50/50 text-emerald-900'
+                          }`}
+                        >
+                          <td className="px-4 py-3 text-center num">60</td>
+                          <td className="px-4 py-3 text-sm">
+                            Lợi nhuận sau thuế thu nhập doanh nghiệp (60 = 30 - 51)
+                          </td>
+                          <td className="px-4 py-3 text-right num text-sm">{formatVND(pnlReport.netProfit)}</td>
+                          <td className="px-4 py-3 text-right num">{formatPercent(pnlReport.netMarginPercent)}</td>
+                        </tr>
+                      </>
+                    );
+                  })()}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Hàng hóa mua nhập kho trong kỳ ({pnlReport.purchaseInventoryInvoiceCount} HĐ):{' '}
+                <strong className="num text-slate-900">{formatVND(pnlReport.goodsPurchasedInPeriod)} đ</strong> — ghi
+                tăng Tồn kho, chỉ kết chuyển sang Giá vốn [11] khi xuất bán.
+              </span>
+              <span className="text-slate-500">
+                Thuế GTGT: {dataset.company.vatMethod === 'DIRECT' ? 'Trực tiếp (gộp VAT vào chi phí)' : 'Khấu trừ (giá chưa thuế)'}
+              </span>
+            </div>
+          </section>
+
+          {/* Secondary Breakdown Card: Monthly Trend | Auditable Expense Lines | Expenses by Supplier */}
+          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setPnlSubTab('monthly')}
+                  className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                    pnlSubTab === 'monthly' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Diễn biến theo tháng ({pnlReport.monthlyBreakdown.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPnlSubTab('expenses')}
+                  className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                    pnlSubTab === 'expenses' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Chi tiết chứng từ chi phí ({filteredPnlExpenses.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPnlSubTab('partners')}
+                  className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                    pnlSubTab === 'partners' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Chi phí theo nhà cung cấp ({filteredPnlExpensePartners.length})
+                </button>
+              </div>
+              <span className="text-xs text-slate-500">Đối chiếu từng chứng từ hình thành kết quả kinh doanh</span>
+            </div>
+
+            {pnlSubTab === 'monthly' && (
+              pnlReport.monthlyBreakdown.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Chưa có phát sinh doanh thu hoặc chi phí trong kỳ {periodCaption}.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="text-left font-medium px-4 py-2.5 whitespace-nowrap">Tháng</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">HĐ Bán / CP</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Doanh thu thuần</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Giá vốn</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Lợi nhuận gộp</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Chi phí hoạt động</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Lãi trước thuế</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Thuế TNDN</th>
+                        <th className="text-right font-semibold px-4 py-2.5 whitespace-nowrap">Lãi sau thuế</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pnlReport.monthlyBreakdown.map((m) => (
+                        <tr key={m.periodKey} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 font-semibold num text-slate-900 whitespace-nowrap">{m.label}</td>
+                          <td className="px-3 py-2.5 text-right num text-slate-500 whitespace-nowrap">
+                            {m.saleInvoiceCount} / {m.expenseInvoiceCount}
+                          </td>
+                          <td className="px-3 py-2.5 text-right num font-medium text-slate-900">
+                            {formatVND(m.netRevenue)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right num text-slate-700">{formatVND(m.cogs)}</td>
+                          <td className="px-3 py-2.5 text-right num font-medium text-slate-900">
+                            {formatVND(m.grossProfit)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right num text-amber-800">
+                            {formatVND(m.operatingExpenses)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right num text-slate-800">
+                            {formatVND(m.profitBeforeTax)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right num text-slate-600">{formatVND(m.estimatedCit)}</td>
+                          <td
+                            className={`px-4 py-2.5 text-right num font-semibold ${
+                              D(m.netProfit).isNegative() ? 'text-red-600' : 'text-emerald-700'
+                            }`}
+                          >
+                            {formatVND(m.netProfit)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            )}
+
+            {pnlSubTab === 'expenses' && (
+              filteredPnlExpenses.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Không có dòng chi phí hoạt động nào trong kỳ {periodCaption}.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="text-left font-medium px-4 py-2.5 whitespace-nowrap">Ngày HĐ</th>
+                        <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Số hóa đơn</th>
+                        <th className="text-left font-medium px-3 py-2.5">Nhà cung cấp</th>
+                        <th className="text-left font-medium px-3 py-2.5">Nội dung chi phí</th>
+                        <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Nhóm</th>
+                        <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Chi phí tính KQKD</th>
+                        <th className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Thuế GTGT</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredPnlExpenses.map((e) => (
+                        <tr key={e.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 num text-slate-700 whitespace-nowrap">
+                            {formatDisplayDate(e.date)}
+                          </td>
+                          <td className="px-3 py-2.5 num font-medium text-slate-900 whitespace-nowrap">
+                            {e.serialNo ? `${e.serialNo}-${e.invoiceNo}` : e.invoiceNo}
+                          </td>
+                          <td className="px-3 py-2.5 max-w-[220px]">
+                            <div className="font-medium text-slate-900 truncate" title={e.partnerName}>
+                              {e.partnerName}
+                            </div>
+                            <div className="text-[11px] text-slate-500 num">{e.partnerMst}</div>
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-800 max-w-[280px]">{e.itemName}</td>
+                          <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
+                            {e.lineType === 'SERVICE' ? 'Dịch vụ' : 'Chi phí'}
+                          </td>
+                          <td className="px-3 py-2.5 text-right num font-medium text-amber-800 whitespace-nowrap">
+                            {formatVND(e.amount)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-600 whitespace-nowrap">
+                            {formatVND(e.taxAmount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            )}
+
+            {pnlSubTab === 'partners' && (
+              filteredPnlExpensePartners.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Chưa có nhà cung cấp chi phí trong kỳ {periodCaption}.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="text-left font-medium px-4 py-2.5 whitespace-nowrap">MST</th>
+                        <th className="text-left font-medium px-4 py-2.5">Nhà cung cấp chi phí</th>
+                        <th className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Số HĐ</th>
+                        <th className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Số dòng</th>
+                        <th className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Tổng chi phí</th>
+                        <th className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Thuế GTGT</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredPnlExpensePartners.map((p, idx) => (
+                        <tr key={`${p.partnerMst}_${idx}`} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 num text-slate-700 whitespace-nowrap">{p.partnerMst}</td>
+                          <td className="px-4 py-2.5 font-medium text-slate-900">{p.partnerName}</td>
+                          <td className="px-4 py-2.5 text-right num text-slate-700">{p.invoiceCount}</td>
+                          <td className="px-4 py-2.5 text-right num text-slate-600">{p.lineCount}</td>
+                          <td className="px-4 py-2.5 text-right num font-semibold text-amber-800">
+                            {formatVND(p.expenseAmount)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-600">{formatVND(p.taxAmount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            )}
+          </section>
+        </div>
+      )}
 
       {/* REPORT 1: NXT */}
       {tab === 'nxt' && (
