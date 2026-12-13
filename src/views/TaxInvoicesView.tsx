@@ -84,7 +84,9 @@ type FetchScope = 'PURCHASE' | 'SALE' | 'BOTH';
 type FetchPeriodMode = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
 type TablePeriodMode = 'ALL' | 'MONTH' | 'QUARTER' | 'YEAR';
 type TableViewTab = 'SUMMARY' | 'DETAILS';
-type DetailPurposeFilter = 'ALL' | 'INVENTORY' | 'EXPENSE' | 'SALE' | 'UNRECORDED';
+type DetailPurposeFilter = 'ALL' | 'INVENTORY' | 'MIXED' | 'EXPENSE' | 'SALE' | 'UNRECORDED';
+
+const makeTaxLineKey = (invoiceId: string, lineIdx: number) => `${invoiceId}::${lineIdx}`;
 
 export const TaxInvoicesView: React.FC = () => {
   const {
@@ -207,7 +209,9 @@ export const TaxInvoicesView: React.FC = () => {
   const [showCancelledRows, setShowCancelledRows] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedLineKeys, setSelectedLineKeys] = useState<Set<string>>(new Set());
   const [recordingExpenses, setRecordingExpenses] = useState<boolean>(false);
+  const [batchClassifyingLines, setBatchClassifyingLines] = useState<boolean>(false);
 
   // Presentation modal & single-item actions
   const [viewingInvoiceId, setViewingInvoiceId] = useState<string | null>(null);
@@ -479,6 +483,7 @@ export const TaxInvoicesView: React.FC = () => {
   const detailTabStats = useMemo(() => {
     let totalLines = 0;
     let inventoryInvCount = 0;
+    let mixedInvCount = 0;
     let expenseInvCount = 0;
     let saleInvCount = 0;
     let unrecordedCount = 0;
@@ -503,12 +508,14 @@ export const TaxInvoicesView: React.FC = () => {
         saleInvCount++;
         saleAmt = add(saleAmt, inv.totalAmount);
         if (isUnrecorded) unrecordedSaleInvoices.push(inv);
-      } else if (cls.purpose === 'INVENTORY' || cls.purpose === 'MIXED') {
+      } else if (cls.purpose === 'MIXED') {
+        mixedInvCount++;
+        inventoryAmt = add(inventoryAmt, cls.inventoryAmount);
+        expenseAmt = add(expenseAmt, cls.expenseAmount);
+        if (isUnrecorded) unrecordedInventoryInvoices.push(inv);
+      } else if (cls.purpose === 'INVENTORY') {
         inventoryInvCount++;
         inventoryAmt = add(inventoryAmt, cls.inventoryAmount);
-        if (cls.purpose === 'MIXED') {
-          expenseAmt = add(expenseAmt, cls.expenseAmount);
-        }
         if (isUnrecorded) unrecordedInventoryInvoices.push(inv);
       } else {
         expenseInvCount++;
@@ -520,6 +527,7 @@ export const TaxInvoicesView: React.FC = () => {
     return {
       totalLines,
       inventoryInvCount,
+      mixedInvCount,
       expenseInvCount,
       saleInvCount,
       unrecordedCount,
@@ -539,10 +547,13 @@ export const TaxInvoicesView: React.FC = () => {
       const cls = classificationMap.get(item.taxInvoice.id);
       if (!cls) return false;
       if (detailPurposeFilter === 'INVENTORY') {
-        return cls.purpose === 'INVENTORY' || cls.purpose === 'MIXED';
+        return cls.purpose === 'INVENTORY';
+      }
+      if (detailPurposeFilter === 'MIXED') {
+        return cls.purpose === 'MIXED';
       }
       if (detailPurposeFilter === 'EXPENSE') {
-        return cls.purpose === 'EXPENSE' || cls.purpose === 'MIXED';
+        return cls.purpose === 'EXPENSE';
       }
       if (detailPurposeFilter === 'SALE') {
         return cls.purpose === 'SALE';
@@ -553,6 +564,45 @@ export const TaxInvoicesView: React.FC = () => {
       return true;
     });
   }, [filteredItems, classificationMap, detailPurposeFilter]);
+
+  // Visible selectable line keys in Detailed Tab (non-cancelled invoices)
+  const visibleSelectableLineKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const item of detailFilteredItems) {
+      const inv = item.taxInvoice;
+      if (inv.gdtStatus === 'CANCELLED') continue;
+      const cls = classificationMap.get(inv.id);
+      if (!cls) continue;
+      cls.resolvedLines.forEach((_, idx) => {
+        keys.push(makeTaxLineKey(inv.id, idx));
+      });
+    }
+    return keys;
+  }, [detailFilteredItems, classificationMap]);
+
+  const allVisibleLinesSelected = useMemo(
+    () =>
+      visibleSelectableLineKeys.length > 0 &&
+      visibleSelectableLineKeys.every((k) => selectedLineKeys.has(k)),
+    [visibleSelectableLineKeys, selectedLineKeys]
+  );
+
+  // Selected line count & affected invoice count
+  const selectedLineStats = useMemo(() => {
+    const invIds = new Set<string>();
+    const validTaxMap = new Map(taxInvoices.map((t) => [t.id, t]));
+    let count = 0;
+    selectedLineKeys.forEach((key) => {
+      const sep = key.lastIndexOf('::');
+      if (sep <= 0) return;
+      const invId = key.slice(0, sep);
+      const inv = validTaxMap.get(invId);
+      if (!inv || inv.gdtStatus === 'CANCELLED') return;
+      invIds.add(invId);
+      count++;
+    });
+    return { lineCount: count, invoiceCount: invIds.size, invoiceIds: invIds };
+  }, [selectedLineKeys, taxInvoices]);
 
   if (!dataset) return null;
 
@@ -1493,6 +1543,158 @@ export const TaxInvoicesView: React.FC = () => {
         nextClass === 'INVENTORY' ? 'Hàng hóa nhập kho' : 'Hóa đơn chi phí'
       }".`
     );
+  };
+
+  // Toggle selection for an individual invoice line in the Detailed Tab
+  const toggleLineSelection = (invId: string, lineIdx: number) => {
+    const key = makeTaxLineKey(invId, lineIdx);
+    setSelectedLineKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  // Toggle all lines of one invoice in sync with its invoice selection checkbox
+  const toggleInvoiceWithLines = (inv: TaxInvoiceRecord, lineCount: number) => {
+    const lineKeys = Array.from({ length: lineCount }, (_, idx) => makeTaxLineKey(inv.id, idx));
+    const allLinesChecked = lineKeys.length > 0 && lineKeys.every((k) => selectedLineKeys.has(k));
+
+    setSelectedLineKeys((prev) => {
+      const next = new Set(prev);
+      if (allLinesChecked) {
+        lineKeys.forEach((k) => next.delete(k));
+      } else {
+        lineKeys.forEach((k) => next.add(k));
+      }
+      return next;
+    });
+
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allLinesChecked) next.delete(inv.id);
+      else next.add(inv.id);
+      return next;
+    });
+  };
+
+  // Select or deselect ALL currently visible lines in Detailed Tab
+  const toggleSelectAllVisibleLines = () => {
+    if (allVisibleLinesSelected) {
+      setSelectedLineKeys((prev) => {
+        const next = new Set(prev);
+        visibleSelectableLineKeys.forEach((k) => next.delete(k));
+        return next;
+      });
+    } else {
+      setSelectedLineKeys((prev) => {
+        const next = new Set(prev);
+        visibleSelectableLineKeys.forEach((k) => next.add(k));
+        return next;
+      });
+    }
+  };
+
+  // Quick-select visible lines matching a specific criteria (current classification or search keyword)
+  const handleQuickSelectLines = (mode: 'MATCH_SEARCH' | 'ONLY_INVENTORY' | 'ONLY_EXPENSE_SERVICE') => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchedKeys: string[] = [];
+
+    for (const item of detailFilteredItems) {
+      const inv = item.taxInvoice;
+      if (inv.gdtStatus === 'CANCELLED') continue;
+      const cls = classificationMap.get(inv.id);
+      if (!cls) continue;
+
+      cls.resolvedLines.forEach((rl, idx) => {
+        if (mode === 'MATCH_SEARCH') {
+          if (!q) return;
+          const text = `${rl.line.itemCode} ${rl.line.itemName} ${rl.line.nature}`.toLowerCase();
+          if (text.includes(q)) matchedKeys.push(makeTaxLineKey(inv.id, idx));
+        } else if (mode === 'ONLY_INVENTORY') {
+          if (rl.lineType === 'INVENTORY') matchedKeys.push(makeTaxLineKey(inv.id, idx));
+        } else if (mode === 'ONLY_EXPENSE_SERVICE') {
+          if (rl.lineType === 'EXPENSE' || rl.lineType === 'SERVICE') {
+            matchedKeys.push(makeTaxLineKey(inv.id, idx));
+          }
+        }
+      });
+    }
+
+    if (matchedKeys.length === 0) {
+      notify('Không có dòng nào khớp tiêu chí chọn nhanh hiện tại.', 'info');
+      return;
+    }
+
+    setSelectedLineKeys(new Set(matchedKeys));
+    notify(`Đã tích chọn ${matchedKeys.length} dòng để xử lý hàng loạt.`);
+  };
+
+  // Batch-update accountingClass for ALL checked lines across multiple invoices in 1 atomic save
+  const handleBatchClassifySelectedLines = async (nextClass: LineType) => {
+    if (selectedLineKeys.size === 0) return;
+
+    // Group selected line indices by invoiceId
+    const indicesByInv = new Map<string, Set<number>>();
+    selectedLineKeys.forEach((key) => {
+      const sep = key.lastIndexOf('::');
+      if (sep <= 0) return;
+      const invId = key.slice(0, sep);
+      const idx = Number(key.slice(sep + 2));
+      if (!Number.isInteger(idx) || idx < 0) return;
+      const set = indicesByInv.get(invId) ?? new Set<number>();
+      set.add(idx);
+      indicesByInv.set(invId, set);
+    });
+
+    const invMap = new Map(taxInvoices.map((t) => [t.id, t]));
+    const updatedRecords: TaxInvoiceRecord[] = [];
+    let updatedLineCount = 0;
+
+    indicesByInv.forEach((idxSet, invId) => {
+      const inv = invMap.get(invId);
+      if (!inv || inv.gdtStatus === 'CANCELLED') return;
+      const cls = classificationMap.get(inv.id);
+      const baseLines =
+        inv.lines.length > 0
+          ? inv.lines.map((l) => ({ ...l }))
+          : (cls?.resolvedLines ?? []).map((r) => ({ ...r.line }));
+
+      let changed = false;
+      idxSet.forEach((idx) => {
+        if (baseLines[idx]) {
+          baseLines[idx] = { ...baseLines[idx], accountingClass: nextClass };
+          updatedLineCount++;
+          changed = true;
+        }
+      });
+
+      if (changed) {
+        updatedRecords.push({ ...inv, lines: baseLines });
+      }
+    });
+
+    if (updatedRecords.length === 0) return;
+
+    setBatchClassifyingLines(true);
+    try {
+      await upsertTaxInvoices(updatedRecords, true);
+      const label =
+        nextClass === 'INVENTORY'
+          ? 'Hàng nhập kho'
+          : nextClass === 'EXPENSE'
+          ? 'Chi phí hoạt động'
+          : nextClass === 'SERVICE'
+          ? 'Dịch vụ / CP khác'
+          : 'Ghi chú / Bỏ qua';
+      notify(
+        `Đã chuyển hàng loạt ${updatedLineCount} dòng (thuộc ${updatedRecords.length} hóa đơn) sang "${label}".`
+      );
+      setSelectedLineKeys(new Set());
+    } finally {
+      setBatchClassifyingLines(false);
+    }
   };
 
   // Record Purchase Expense invoices directly into accounting ledger (without creating inventory stock)
@@ -3235,9 +3437,10 @@ export const TaxInvoicesView: React.FC = () => {
                   {(
                     [
                       ['ALL', `Tất cả (${filteredItems.length})`],
-                      ['INVENTORY', `Hàng hóa nhập kho (${detailTabStats.inventoryInvCount})`],
-                      ['EXPENSE', `Hóa đơn chi phí (${detailTabStats.expenseInvCount})`],
-                      ['SALE', `Hóa đơn bán ra (${detailTabStats.saleInvCount})`],
+                      ['INVENTORY', `Chỉ nhập kho (${detailTabStats.inventoryInvCount})`],
+                      ['MIXED', `Hỗn hợp Kho + CP (${detailTabStats.mixedInvCount})`],
+                      ['EXPENSE', `Chỉ chi phí (${detailTabStats.expenseInvCount})`],
+                      ['SALE', `Bán ra (${detailTabStats.saleInvCount})`],
                       ['UNRECORDED', `Chưa ghi sổ (${detailTabStats.unrecordedCount})`],
                     ] as const
                   ).map(([id, label]) => (
@@ -3265,8 +3468,10 @@ export const TaxInvoicesView: React.FC = () => {
                       detailTabStats.unrecordedExpenseInvoices.length === 0
                     }
                     onClick={() => {
+                      const activeInvIds =
+                        selectedLineStats.invoiceIds.size > 0 ? selectedLineStats.invoiceIds : selectedIds;
                       const selectedExp = detailTabStats.unrecordedExpenseInvoices.filter((r) =>
-                        selectedIds.has(r.id)
+                        activeInvIds.has(r.id)
                       );
                       void handleRecordExpenseInvoices(
                         selectedExp.length > 0 ? selectedExp : detailTabStats.unrecordedExpenseInvoices
@@ -3278,10 +3483,17 @@ export const TaxInvoicesView: React.FC = () => {
                     {recordingExpenses
                       ? 'Đang ghi nhận chi phí...'
                       : `Ghi nhận HĐ chi phí (${
-                          selectedIds.size > 0
-                            ? detailTabStats.unrecordedExpenseInvoices.filter((r) => selectedIds.has(r.id))
+                          (() => {
+                            const activeInvIds =
+                              selectedLineStats.invoiceIds.size > 0
+                                ? selectedLineStats.invoiceIds
+                                : selectedIds;
+                            if (activeInvIds.size === 0) return detailTabStats.unrecordedExpenseInvoices.length;
+                            return (
+                              detailTabStats.unrecordedExpenseInvoices.filter((r) => activeInvIds.has(r.id))
                                 .length || detailTabStats.unrecordedExpenseInvoices.length
-                            : detailTabStats.unrecordedExpenseInvoices.length
+                            );
+                          })()
                         })`}
                   </button>
 
@@ -3289,18 +3501,21 @@ export const TaxInvoicesView: React.FC = () => {
                     type="button"
                     disabled={busyAction || detailTabStats.unrecordedInventoryInvoices.length === 0}
                     onClick={() => {
+                      const activeInvIds =
+                        selectedLineStats.invoiceIds.size > 0 ? selectedLineStats.invoiceIds : selectedIds;
                       const selectedInv = detailTabStats.unrecordedInventoryInvoices.filter((r) =>
-                        selectedIds.has(r.id)
+                        activeInvIds.has(r.id)
                       );
                       handlePushSpecificToWarehouse(
                         selectedInv.length > 0 ? selectedInv : detailTabStats.unrecordedInventoryInvoices,
                         'PURCHASE'
                       );
                     }}
+                    title="Hóa đơn hỗn hợp sẽ giữ nguyên từng dòng: dòng Hàng nhập kho sẽ nhập tồn kho, dòng Chi phí đi thẳng vào KQKD."
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap"
                   >
                     <Package className="w-3.5 h-3.5" />
-                    Đẩy HĐ hàng hóa vào Nhập kho ({detailTabStats.unrecordedInventoryInvoices.length})
+                    Đẩy HĐ nhập kho / hỗn hợp ({detailTabStats.unrecordedInventoryInvoices.length})
                   </button>
 
                   {detailTabStats.unrecordedSaleInvoices.length > 0 && (
@@ -3308,8 +3523,10 @@ export const TaxInvoicesView: React.FC = () => {
                       type="button"
                       disabled={busyAction}
                       onClick={() => {
+                        const activeInvIds =
+                          selectedLineStats.invoiceIds.size > 0 ? selectedLineStats.invoiceIds : selectedIds;
                         const selectedSales = detailTabStats.unrecordedSaleInvoices.filter((r) =>
-                          selectedIds.has(r.id)
+                          activeInvIds.has(r.id)
                         );
                         handlePushSpecificToWarehouse(
                           selectedSales.length > 0 ? selectedSales : detailTabStats.unrecordedSaleInvoices,
@@ -3325,34 +3542,120 @@ export const TaxInvoicesView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Quiet unboxed financial breakdown of visible invoices */}
-              <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span>
-                  Hàng hóa nhập kho:{' '}
-                  <strong className="num text-blue-700">{formatVND(detailTabStats.inventoryAmt)} đ</strong>
-                </span>
-                <span aria-hidden="true" className="text-slate-300">
-                  ·
-                </span>
-                <span>
-                  Chi phí hoạt động:{' '}
-                  <strong className="num text-amber-700">{formatVND(detailTabStats.expenseAmt)} đ</strong>
-                </span>
-                <span aria-hidden="true" className="text-slate-300">
-                  ·
-                </span>
-                <span>
-                  Doanh thu bán ra:{' '}
-                  <strong className="num text-emerald-700">{formatVND(detailTabStats.saleAmt)} đ</strong>
-                </span>
-                <span aria-hidden="true" className="text-slate-300">
-                  ·
-                </span>
-                <span className="text-slate-500">
-                  Bạn có thể đổi phân loại từng dòng hoặc cả hóa đơn ngay bên dưới; lựa chọn được lưu tự động.
-                </span>
+              {/* Quiet unboxed financial breakdown + Quick line selection helpers */}
+              <div className="text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    Hàng hóa nhập kho:{' '}
+                    <strong className="num text-blue-700">{formatVND(detailTabStats.inventoryAmt)} đ</strong>
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span>
+                    Chi phí hoạt động:{' '}
+                    <strong className="num text-amber-700">{formatVND(detailTabStats.expenseAmt)} đ</strong>
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span>
+                    Doanh thu bán ra:{' '}
+                    <strong className="num text-emerald-700">{formatVND(detailTabStats.saleAmt)} đ</strong>
+                  </span>
+                </div>
+
+                {/* Quick multi-line selection shortcuts */}
+                {detailFilteredItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-slate-500">Chọn nhanh dòng:</span>
+                    {searchQuery.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => handleQuickSelectLines('MATCH_SEARCH')}
+                        className="px-2 py-0.5 font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 whitespace-nowrap"
+                      >
+                        Dòng khớp "{searchQuery.trim()}"
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSelectLines('ONLY_INVENTORY')}
+                      className="px-2 py-0.5 font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 whitespace-nowrap"
+                    >
+                      Dòng đang là Nhập kho
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSelectLines('ONLY_EXPENSE_SERVICE')}
+                      className="px-2 py-0.5 font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 whitespace-nowrap"
+                    >
+                      Dòng đang là Chi phí / DV
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
+
+            {/* Bulk Line Classification Action Bar (visible whenever user checks 1+ lines) */}
+            {selectedLineStats.lineCount > 0 && (
+              <div className="px-5 py-2.5 border-b border-blue-200 bg-blue-50/70 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex items-center gap-2 text-blue-950">
+                  <span className="font-semibold">
+                    Đã tích chọn <span className="num">{selectedLineStats.lineCount}</span> dòng
+                  </span>
+                  <span className="text-blue-700 num">
+                    (thuộc {selectedLineStats.invoiceCount} hóa đơn)
+                  </span>
+                  <span aria-hidden="true" className="text-blue-300">
+                    ·
+                  </span>
+                  <span className="text-blue-800">Chuyển hàng loạt sang:</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={batchClassifyingLines}
+                    onClick={() => void handleBatchClassifySelectedLines('INVENTORY')}
+                    className="px-2.5 py-1 text-xs font-medium text-blue-800 bg-white border border-blue-300 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Hàng nhập kho
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchClassifyingLines}
+                    onClick={() => void handleBatchClassifySelectedLines('EXPENSE')}
+                    className="px-2.5 py-1 text-xs font-medium text-amber-900 bg-white border border-amber-300 rounded-md hover:bg-amber-50 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Chi phí hoạt động
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchClassifyingLines}
+                    onClick={() => void handleBatchClassifySelectedLines('SERVICE')}
+                    className="px-2.5 py-1 text-xs font-medium text-indigo-800 bg-white border border-indigo-300 rounded-md hover:bg-indigo-50 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Dịch vụ / CP khác
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchClassifyingLines}
+                    onClick={() => void handleBatchClassifySelectedLines('NOTE')}
+                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Ghi chú / Bỏ qua
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLineKeys(new Set())}
+                    className="px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    Bỏ chọn
+                  </button>
+                </div>
+              </div>
+            )}
 
             {detailFilteredItems.length === 0 ? (
               <div className="p-12 text-center space-y-2">
@@ -3369,7 +3672,18 @@ export const TaxInvoicesView: React.FC = () => {
                 <table className="w-full text-xs">
                   <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                     <tr>
-                      <th className="px-3.5 py-2.5 text-center w-10">STT</th>
+                      <th className="px-3.5 py-2.5 text-center w-16 whitespace-nowrap">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer" title="Chọn / bỏ chọn tất cả dòng đang hiển thị">
+                          <input
+                            type="checkbox"
+                            aria-label="Chọn tất cả các dòng hóa đơn đang hiển thị"
+                            checked={allVisibleLinesSelected}
+                            onChange={toggleSelectAllVisibleLines}
+                            className="rounded border-slate-300"
+                          />
+                          <span>STT</span>
+                        </label>
+                      </th>
                       <th className="text-left font-medium px-3 py-2.5 min-w-[260px]">
                         Tên hàng hóa / Nội dung chi phí
                       </th>
@@ -3378,7 +3692,7 @@ export const TaxInvoicesView: React.FC = () => {
                       <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Đơn giá</th>
                       <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Thành tiền</th>
                       <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Thuế GTGT</th>
-                      <th className="text-left font-medium px-3.5 py-2.5 whitespace-nowrap w-44">
+                      <th className="text-left font-medium px-3.5 py-2.5 whitespace-nowrap min-w-[178px]">
                         Phân loại hạch toán
                       </th>
                     </tr>
@@ -3389,7 +3703,13 @@ export const TaxInvoicesView: React.FC = () => {
                       const cls = classificationMap.get(inv.id);
                       if (!cls) return null;
                       const isCancelled = inv.gdtStatus === 'CANCELLED';
-                      const checked = selectedIds.has(inv.id);
+                      const invLineCount = cls.resolvedLines.length;
+                      const checkedLineCount = cls.resolvedLines.reduce(
+                        (acc, _, idx) => acc + (selectedLineKeys.has(makeTaxLineKey(inv.id, idx)) ? 1 : 0),
+                        0
+                      );
+                      const allInvLinesChecked = invLineCount > 0 && checkedLineCount === invLineCount;
+                      const someInvLinesChecked = checkedLineCount > 0 && checkedLineCount < invLineCount;
 
                       return (
                         <React.Fragment key={inv.id}>
@@ -3402,8 +3722,13 @@ export const TaxInvoicesView: React.FC = () => {
                             <td className="px-3.5 py-2.5 text-center align-middle">
                               <input
                                 type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleSelect(inv.id)}
+                                disabled={isCancelled}
+                                checked={allInvLinesChecked}
+                                ref={(el) => {
+                                  if (el) el.indeterminate = someInvLinesChecked;
+                                }}
+                                onChange={() => toggleInvoiceWithLines(inv, invLineCount)}
+                                title="Chọn / bỏ chọn toàn bộ các dòng của hóa đơn này"
                                 className="rounded border-slate-300"
                               />
                             </td>
@@ -3525,9 +3850,14 @@ export const TaxInvoicesView: React.FC = () => {
                                         type="button"
                                         disabled={busyAction}
                                         onClick={() => handlePushSpecificToWarehouse([inv], 'PURCHASE')}
+                                        title={
+                                          cls.purpose === 'MIXED'
+                                            ? 'Dòng Hàng nhập kho sẽ vào tồn kho, dòng Chi phí trên cùng hóa đơn sẽ tự động ghi nhận vào chi phí KQKD'
+                                            : 'Đẩy hóa đơn sang bước nhập kho'
+                                        }
                                         className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-blue-700 rounded hover:bg-blue-800 whitespace-nowrap"
                                       >
-                                        Đẩy nhập kho
+                                        {cls.purpose === 'MIXED' ? 'Nhập kho + Chi phí' : 'Đẩy nhập kho'}
                                         <ArrowRight className="w-3 h-3" />
                                       </button>
                                     )
@@ -3559,79 +3889,102 @@ export const TaxInvoicesView: React.FC = () => {
                             </td>
                           </tr>
 
-                          {/* Itemized Lines inside this Invoice */}
-                          {cls.resolvedLines.map((rl, idx) => (
-                            <tr
-                              key={`${inv.id}_ln_${idx}`}
-                              className={isCancelled ? 'bg-red-50/15 text-slate-400' : 'bg-white hover:bg-slate-50/60'}
-                            >
-                              <td className="px-3.5 py-2 text-center num text-slate-400">{rl.line.lineNo || idx + 1}</td>
-                              <td className="px-3 py-2">
-                                <div className="font-medium text-slate-900 leading-snug">{rl.line.itemName}</div>
-                                <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
-                                  {rl.line.itemCode && <span className="num">Mã: {rl.line.itemCode}</span>}
-                                  {rl.line.nature && rl.line.nature !== 'Hàng hóa, dịch vụ' && (
-                                    <span>· {rl.line.nature}</span>
-                                  )}
-                                  {!inv.hasDetailLines && (
-                                    <span className="text-amber-700">
-                                      (Tóm tắt hóa đơn — chưa tải chi tiết dòng hàng)
+                          {/* Itemized Lines inside this Invoice (with individual line checkbox) */}
+                          {cls.resolvedLines.map((rl, idx) => {
+                            const lineChecked = selectedLineKeys.has(makeTaxLineKey(inv.id, idx));
+                            return (
+                              <tr
+                                key={`${inv.id}_ln_${idx}`}
+                                className={
+                                  isCancelled
+                                    ? 'bg-red-50/15 text-slate-400'
+                                    : lineChecked
+                                    ? 'bg-blue-50/45'
+                                    : 'bg-white hover:bg-slate-50/60'
+                                }
+                              >
+                                <td className="px-3.5 py-2 text-center whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <input
+                                      type="checkbox"
+                                      disabled={isCancelled}
+                                      checked={lineChecked}
+                                      aria-label={`Chọn dòng ${idx + 1} của hóa đơn ${inv.invoiceNo}`}
+                                      onChange={() => toggleLineSelection(inv.id, idx)}
+                                      className="rounded border-slate-300"
+                                    />
+                                    <span className="num text-slate-400 w-4 text-right">
+                                      {rl.line.lineNo || idx + 1}
                                     </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
-                                {rl.line.unit || '—'}
-                              </td>
-                              <td className="px-3 py-2 text-right num text-slate-700 whitespace-nowrap">
-                                {formatQty(rl.line.quantity)}
-                              </td>
-                              <td className="px-3 py-2 text-right num text-slate-700 whitespace-nowrap">
-                                {formatVND(rl.line.unitPrice)}
-                              </td>
-                              <td className="px-3 py-2 text-right num font-medium text-slate-900 whitespace-nowrap">
-                                {formatVND(rl.line.amount)}
-                              </td>
-                              <td className="px-3 py-2 text-right num text-slate-600 whitespace-nowrap">
-                                {formatVND(rl.line.taxAmount)}
-                              </td>
-                              <td className="px-3.5 py-2 whitespace-nowrap">
-                                <select
-                                  aria-label={`Phân loại dòng ${idx + 1} hóa đơn ${inv.invoiceNo}`}
-                                  disabled={isCancelled}
-                                  value={rl.lineType}
-                                  onChange={(e) =>
-                                    void handleChangeTaxLineClass(inv, idx, e.target.value as LineType)
-                                  }
-                                  className={`w-full text-xs border rounded-md px-2 py-1 bg-white font-medium disabled:opacity-50 ${
-                                    rl.lineType === 'INVENTORY'
-                                      ? 'border-blue-300 text-blue-800'
-                                      : rl.lineType === 'EXPENSE'
-                                      ? 'border-amber-300 text-amber-800'
-                                      : rl.lineType === 'SERVICE'
-                                      ? 'border-indigo-300 text-indigo-800'
-                                      : 'border-slate-200 text-slate-500'
-                                  }`}
-                                >
-                                  {inv.type === 'PURCHASE' ? (
-                                    <>
-                                      <option value="INVENTORY">Hàng nhập kho</option>
-                                      <option value="EXPENSE">Chi phí hoạt động</option>
-                                      <option value="SERVICE">Dịch vụ / Chi phí khác</option>
-                                      <option value="NOTE">Ghi chú / Bỏ qua</option>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <option value="INVENTORY">Hàng xuất bán</option>
-                                      <option value="SERVICE">Doanh thu dịch vụ</option>
-                                      <option value="EXPENSE">Chiết khấu / Khác</option>
-                                      <option value="NOTE">Ghi chú / Bỏ qua</option>
-                                    </>
-                                  )}
-                                </select>
-                              </td>
-                            </tr>
-                          ))}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2">
+                                  <div className="font-medium text-slate-900 leading-snug">{rl.line.itemName}</div>
+                                  <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
+                                    {rl.line.itemCode && <span className="num">Mã: {rl.line.itemCode}</span>}
+                                    {rl.line.nature && rl.line.nature !== 'Hàng hóa, dịch vụ' && (
+                                      <span>· {rl.line.nature}</span>
+                                    )}
+                                    {!inv.hasDetailLines && (
+                                      <span className="text-amber-700">
+                                        (Tóm tắt hóa đơn — chưa tải chi tiết dòng hàng)
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
+                                  {rl.line.unit || '—'}
+                                </td>
+                                <td className="px-3 py-2 text-right num text-slate-700 whitespace-nowrap">
+                                  {formatQty(rl.line.quantity)}
+                                </td>
+                                <td className="px-3 py-2 text-right num text-slate-700 whitespace-nowrap">
+                                  {formatVND(rl.line.unitPrice)}
+                                </td>
+                                <td className="px-3 py-2 text-right num font-medium text-slate-900 whitespace-nowrap">
+                                  {formatVND(rl.line.amount)}
+                                </td>
+                                <td className="px-3 py-2 text-right num text-slate-600 whitespace-nowrap">
+                                  {formatVND(rl.line.taxAmount)}
+                                </td>
+                                <td className="px-3.5 py-2 whitespace-nowrap">
+                                  <select
+                                    aria-label={`Phân loại dòng ${idx + 1} hóa đơn ${inv.invoiceNo}`}
+                                    disabled={isCancelled}
+                                    value={rl.lineType}
+                                    onChange={(e) =>
+                                      void handleChangeTaxLineClass(inv, idx, e.target.value as LineType)
+                                    }
+                                    className={`w-full text-xs border rounded-md px-2 py-1 bg-white font-medium disabled:opacity-50 ${
+                                      rl.lineType === 'INVENTORY'
+                                        ? 'border-blue-300 text-blue-800'
+                                        : rl.lineType === 'EXPENSE'
+                                        ? 'border-amber-300 text-amber-800'
+                                        : rl.lineType === 'SERVICE'
+                                        ? 'border-indigo-300 text-indigo-800'
+                                        : 'border-slate-200 text-slate-500'
+                                    }`}
+                                  >
+                                    {inv.type === 'PURCHASE' ? (
+                                      <>
+                                        <option value="INVENTORY">Hàng nhập kho</option>
+                                        <option value="EXPENSE">Chi phí hoạt động</option>
+                                        <option value="SERVICE">Dịch vụ / CP khác</option>
+                                        <option value="NOTE">Ghi chú / Bỏ qua</option>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <option value="INVENTORY">Hàng xuất bán</option>
+                                        <option value="SERVICE">Doanh thu dịch vụ</option>
+                                        <option value="EXPENSE">Chiết khấu / Khác</option>
+                                        <option value="NOTE">Ghi chú / Bỏ qua</option>
+                                      </>
+                                    )}
+                                  </select>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </React.Fragment>
                       );
                     })}
