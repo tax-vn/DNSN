@@ -12,6 +12,7 @@ import { createId, makeInvoiceUniqueKey, normalizeSpaces } from './normalize';
 export interface GdtCaptchaResponse {
   key: string;
   imageDataUrl: string;
+  rawSvg?: string;
 }
 
 export interface GdtDateChunk {
@@ -31,9 +32,9 @@ export interface GdtFetchProgress {
   detailTotal: number;
 }
 
-export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn)
-// Hướng dẫn: Tạo Worker miễn phí tại dash.cloudflare.com -> Dán mã này -> Deploy -> Dán URL vào app.
-const GDT_BASE = 'https://hoadondientu.gdt.gov.vn:30000';
+export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v2 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
+// Hướng dẫn: Tạo hoặc mở Worker tại dash.cloudflare.com -> Dán mã v2 này -> Deploy -> Dán URL vào app.
+const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
 
 function corsHeaders(origin) {
   return {
@@ -46,9 +47,10 @@ function corsHeaders(origin) {
 function gdtHeaders(auth, extra = {}) {
   const h = {
     Accept: 'application/json, text/plain, */*',
+    'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
     Origin: 'https://hoadondientu.gdt.gov.vn',
     Referer: 'https://hoadondientu.gdt.gov.vn/',
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     ...extra,
   };
   if (auth && auth.startsWith('Bearer ')) h.Authorization = auth;
@@ -68,7 +70,7 @@ export default {
 
     try {
       if (p === '/health' || p === '/') {
-        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY' }), {
+        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 2, target: GDT_BASE }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
         });
       }
@@ -336,7 +338,9 @@ function encodeBase64Utf8(str: string): string {
   return btoa(binary);
 }
 
-export async function checkGdtProxyHealth(config: GdtProxyConfig): Promise<{ ok: boolean; message: string }> {
+export async function checkGdtProxyHealth(
+  config: GdtProxyConfig
+): Promise<{ ok: boolean; outdatedWorker?: boolean; message: string }> {
   try {
     const base = getProxyBaseUrl(config);
     const res = await fetch(`${base}/health`, { method: 'GET' });
@@ -349,9 +353,17 @@ export async function checkGdtProxyHealth(config: GdtProxyConfig): Promise<{ ok:
             : `Proxy phản hồi mã lỗi HTTP ${res.status}.`,
       };
     }
-    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; version?: number } | null;
     if (data?.ok) {
-      return { ok: true, message: 'Kết nối cổng trung chuyển sẵn sàng.' };
+      if (config.mode === 'CUSTOM_PROXY' && (!data.version || data.version < 2)) {
+        return {
+          ok: false,
+          outdatedWorker: true,
+          message:
+            'Cloudflare Worker của bạn đang chạy phiên bản cũ (cổng :30000 bị Cloudflare chặn). Hãy nhấn "Cấu hình Proxy / Worker", sao chép lại mã Worker v2 (dùng hoadondientu.gdt.gov.vn/api) và nhấn Deploy lại trên Cloudflare!',
+        };
+      }
+      return { ok: true, message: 'Kết nối cổng trung chuyển v2 sẵn sàng (hoadondientu.gdt.gov.vn/api).' };
     }
     return { ok: false, message: 'Cổng trung chuyển trả về phản hồi không hợp lệ.' };
   } catch (err) {
@@ -368,32 +380,46 @@ export async function checkGdtProxyHealth(config: GdtProxyConfig): Promise<{ ok:
 export async function fetchGdtCaptcha(config: GdtProxyConfig): Promise<GdtCaptchaResponse> {
   const base = getProxyBaseUrl(config);
   const res = await fetch(`${base}/captcha`, { method: 'GET' });
-  const data = (await res.json().catch(() => ({}))) as {
+  const rawText = await res.text();
+  let data: {
     key?: string;
     content?: string;
     error?: string;
     message?: string;
-  };
+  } = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    // Non-JSON response (often HTML 404 when an outdated Cloudflare Worker still targets :30000)
+  }
+
   if (!res.ok || !data.key || !data.content) {
+    if (res.status === 404 && config.mode === 'CUSTOM_PROXY') {
+      throw new Error(
+        'Worker của bạn đang chạy mã phiên bản cũ (cổng :30000 trả về 404). Vui lòng nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v2 mới (hoadondientu.gdt.gov.vn/api) và Deploy lại trên Cloudflare!'
+      );
+    }
     throw new Error(
       data.error ||
         data.message ||
-        'Không lấy được ảnh Captcha từ Tổng cục Thuế. Kiểm tra cấu hình Proxy hoặc thử lại sau.'
+        `Không lấy được ảnh Captcha từ Tổng cục Thuế (HTTP ${res.status}). Hãy kiểm tra mã Cloudflare Worker v2 hoặc thử lại sau.`
     );
   }
 
   // Safely wrap SVG or base64 content into a data URL rendered inside <img> (XSS-safe)
   const content = data.content.trim();
   let imageDataUrl: string;
+  let rawSvg: string | undefined;
   if (content.startsWith('<svg') || content.startsWith('<?xml')) {
     imageDataUrl = `data:image/svg+xml;base64,${encodeBase64Utf8(content)}`;
+    rawSvg = content;
   } else if (content.startsWith('data:image/')) {
     imageDataUrl = content;
   } else {
     imageDataUrl = `data:image/png;base64,${content}`;
   }
 
-  return { key: data.key, imageDataUrl };
+  return { key: data.key, imageDataUrl, rawSvg };
 }
 
 export async function authenticateGdt(
@@ -648,10 +674,11 @@ export async function fetchGdtInvoicesRange(params: {
   fromDate: string;
   toDate: string;
   includeDetails: boolean;
+  includeStandard?: boolean;
   includeSco?: boolean;
   signal?: AbortSignal;
   onProgress?: (p: GdtFetchProgress) => void;
-}): Promise<{ records: TaxInvoiceRecord[]; chunkCount: number; aborted: boolean }> {
+}): Promise<{ records: TaxInvoiceRecord[]; chunkCount: number; aborted: boolean; scoSkippedChunks: number }> {
   const {
     config,
     token,
@@ -660,7 +687,8 @@ export async function fetchGdtInvoicesRange(params: {
     fromDate,
     toDate,
     includeDetails,
-    includeSco = true,
+    includeStandard = true,
+    includeSco = false,
     signal,
     onProgress,
   } = params;
@@ -671,11 +699,18 @@ export async function fetchGdtInvoicesRange(params: {
     throw new Error('Khoảng ngày tải hóa đơn không hợp lệ.');
   }
 
+  const scoModes: boolean[] = [];
+  if (includeStandard) scoModes.push(false);
+  if (includeSco) scoModes.push(true);
+  if (scoModes.length === 0) {
+    throw new Error('Vui lòng chọn ít nhất một nguồn hóa đơn (Hóa đơn thông thường hoặc Máy tính tiền).');
+  }
+
   const byKey = new Map<string, { record: TaxInvoiceRecord; isSco: boolean }>();
   const apiType = type === 'PURCHASE' ? 'purchase' : 'sold';
-  const scoModes = includeSco ? [false, true] : [false];
 
   let aborted = false;
+  let scoSkippedChunks = 0;
 
   for (let i = 0; i < chunks.length; i++) {
     if (signal?.aborted) {
@@ -691,6 +726,7 @@ export async function fetchGdtInvoicesRange(params: {
         break;
       }
 
+      const modeTag = isSco ? ' [Máy tính tiền]' : '';
       let stateCursor: string | null = null;
       let pageGuard = 0;
 
@@ -705,7 +741,7 @@ export async function fetchGdtInvoicesRange(params: {
           phase: 'LIST',
           chunkIndex: i + 1,
           totalChunks: chunks.length,
-          currentRangeLabel: rangeLabel,
+          currentRangeLabel: `${rangeLabel}${modeTag}`,
           fetchedInvoices: byKey.size,
           detailCurrent: 0,
           detailTotal: 0,
@@ -720,24 +756,42 @@ export async function fetchGdtInvoicesRange(params: {
           ...(stateCursor ? { state: stateCursor } : {}),
         });
 
-        const res = await fetch(`${base}/invoices?${qs.toString()}`, {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
-          signal,
-        });
+        let res: Response;
+        try {
+          res = await fetch(`${base}/invoices?${qs.toString()}`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+            signal,
+          });
+        } catch (err) {
+          if (signal?.aborted || (err as Error)?.name === 'AbortError') {
+            aborted = true;
+            break;
+          }
+          // POS (/sco-query) endpoint on GDT is often slow/intermittent: skip chunk if Standard is also selected
+          if (isSco && includeStandard) {
+            scoSkippedChunks++;
+            break;
+          }
+          throw err;
+        }
 
         if (res.status === 401) {
           throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
         }
 
         if (!res.ok) {
-          // If sco-query is unavailable on an endpoint, skip silently instead of failing standard query
-          if (isSco && (res.status === 404 || res.status === 400)) {
-            break;
+          if (isSco && (res.status === 404 || res.status === 400 || res.status === 502 || res.status === 504)) {
+            if (includeStandard) {
+              scoSkippedChunks++;
+              break;
+            }
           }
           const errBody = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
           throw new Error(
-            errBody.message || errBody.error || `Lỗi tải danh sách hóa đơn kỳ ${rangeLabel} (HTTP ${res.status}).`
+            errBody.message ||
+              errBody.error ||
+              `Lỗi tải danh sách hóa đơn kỳ ${rangeLabel}${modeTag} (HTTP ${res.status}).`
           );
         }
 
@@ -814,5 +868,6 @@ export async function fetchGdtInvoicesRange(params: {
     records: collected.map((c) => c.record),
     chunkCount: chunks.length,
     aborted,
+    scoSkippedChunks,
   };
 }

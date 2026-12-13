@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Calendar,
   Check,
   CheckCircle2,
   Copy,
@@ -20,6 +21,7 @@ import {
   Search,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   Unlock,
@@ -58,10 +60,13 @@ import {
   splitDateRangeIntoChunks,
   validateCustomProxyUrl,
 } from '../utils/gdtClient';
+import { solveGdtCaptcha } from '../utils/gdtCaptchaSolver';
 import { formatDisplayDate, getMonthDateRange, getQuarterDateRange, todayIso } from '../utils/normalize';
 
 type SourceTab = 'GDT_ONLINE' | 'XML_OFFLINE';
 type FetchScope = 'PURCHASE' | 'SALE' | 'BOTH';
+type FetchPeriodMode = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
+type TablePeriodMode = 'ALL' | 'MONTH' | 'QUARTER' | 'YEAR';
 
 export const TaxInvoicesView: React.FC = () => {
   const {
@@ -83,9 +88,15 @@ export const TaxInvoicesView: React.FC = () => {
   const [sourceTab, setSourceTab] = useState<SourceTab>('GDT_ONLINE');
   const [showProxyModal, setShowProxyModal] = useState(false);
   const [proxyDraft, setProxyDraft] = useState<GdtProxyConfig>(gdtProxyConfig);
-  const [proxyStatus, setProxyStatus] = useState<{ checked: boolean; ok: boolean; message: string }>({
+  const [proxyStatus, setProxyStatus] = useState<{
+    checked: boolean;
+    ok: boolean;
+    outdatedWorker?: boolean;
+    message: string;
+  }>({
     checked: false,
     ok: false,
+    outdatedWorker: false,
     message: '',
   });
   const [testingProxy, setTestingProxy] = useState(false);
@@ -100,6 +111,9 @@ export const TaxInvoicesView: React.FC = () => {
   const [captcha, setCaptcha] = useState<GdtCaptchaResponse | null>(null);
   const [captchaInput, setCaptchaInput] = useState<string>('');
   const [loadingCaptcha, setLoadingCaptcha] = useState(false);
+  const [autoSolveCaptcha, setAutoSolveCaptcha] = useState<boolean>(true);
+  const [solvingCaptcha, setSolvingCaptcha] = useState<boolean>(false);
+  const [autoSolveStatus, setAutoSolveStatus] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -116,16 +130,24 @@ export const TaxInvoicesView: React.FC = () => {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [confirmRemoveSavedCred, setConfirmRemoveSavedCred] = useState<boolean>(false);
 
-  // Online fetch filters
-  const defaultRange = useMemo(() => {
+  // Online fetch filters (Month / Quarter / Year / Custom + Standard vs POS checkboxes)
+  const nowInfo = useMemo(() => {
     const today = todayIso();
-    return getMonthDateRange(today.slice(0, 7));
+    const y = Number(today.slice(0, 4)) || new Date().getFullYear();
+    const m = Number(today.slice(5, 7)) || new Date().getMonth() + 1;
+    const q = Math.ceil(m / 3);
+    return { y, m, q, range: getMonthDateRange(today.slice(0, 7)) };
   }, []);
   const [fetchScope, setFetchScope] = useState<FetchScope>('BOTH');
-  const [fromDate, setFromDate] = useState<string>(defaultRange.from);
-  const [toDate, setToDate] = useState<string>(defaultRange.to);
+  const [fetchPeriodMode, setFetchPeriodMode] = useState<FetchPeriodMode>('MONTH');
+  const [fetchYear, setFetchYear] = useState<number>(nowInfo.y);
+  const [fetchMonth, setFetchMonth] = useState<number>(nowInfo.m);
+  const [fetchQuarter, setFetchQuarter] = useState<number>(nowInfo.q);
+  const [fromDate, setFromDate] = useState<string>(nowInfo.range.from);
+  const [toDate, setToDate] = useState<string>(nowInfo.range.to);
   const [includeDetails, setIncludeDetails] = useState<boolean>(true);
-  const [includeSco, setIncludeSco] = useState<boolean>(true);
+  const [includeStandard, setIncludeStandard] = useState<boolean>(true);
+  const [includeSco, setIncludeSco] = useState<boolean>(false); // POS is slow on GDT — unchecked by default so users can fetch later
   const [fetching, setFetching] = useState<boolean>(false);
   const [progress, setProgress] = useState<GdtFetchProgress | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -136,7 +158,11 @@ export const TaxInvoicesView: React.FC = () => {
   const [parsingXml, setParsingXml] = useState(false);
   const [xmlErrors, setXmlErrors] = useState<{ fileName: string; message: string }[]>([]);
 
-  // Table filters & selection
+  // Table filters & selection (with Month / Quarter / Year period filter)
+  const [tablePeriodMode, setTablePeriodMode] = useState<TablePeriodMode>('ALL');
+  const [tableYear, setTableYear] = useState<number>(nowInfo.y);
+  const [tableMonth, setTableMonth] = useState<number>(nowInfo.m);
+  const [tableQuarter, setTableQuarter] = useState<number>(nowInfo.q);
   const [typeFilter, setTypeFilter] = useState<'ALL' | InvoiceType>('ALL');
   const [reconcileFilter, setReconcileFilter] = useState<'ALL' | TaxReconcileStatus>('ALL');
   const [gdtStatusFilter, setGdtStatusFilter] = useState<'ALL' | 'VALID' | 'WARNING' | 'CANCELLED'>('ALL');
@@ -211,7 +237,12 @@ export const TaxInvoicesView: React.FC = () => {
     const run = async () => {
       const res = await checkGdtProxyHealth(gdtProxyConfig);
       if (!active) return;
-      setProxyStatus({ checked: true, ok: res.ok, message: res.message });
+      setProxyStatus({
+        checked: true,
+        ok: res.ok,
+        outdatedWorker: res.outdatedWorker,
+        message: res.message,
+      });
     };
     void run();
     return () => {
@@ -221,10 +252,42 @@ export const TaxInvoicesView: React.FC = () => {
 
   const taxInvoices = useMemo(() => dataset?.taxInvoices ?? [], [dataset?.taxInvoices]);
 
+  const availableYears = useMemo(() => {
+    const years = new Set<number>();
+    const curY = nowInfo.y;
+    for (let y = curY; y >= curY - 5; y--) years.add(y);
+    for (const inv of taxInvoices) {
+      const y = Number(inv.invoiceDate?.slice(0, 4));
+      if (y >= 2018 && y <= 2100) years.add(y);
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [nowInfo.y, taxInvoices]);
+
   const reconciledItems = useMemo(() => {
     if (!dataset) return [];
     return reconcileTaxInvoicesWithLedger(taxInvoices, dataset);
   }, [dataset, taxInvoices]);
+
+  // Period-filtered reconciled items for the table & KPI cards
+  const tablePeriodRange = useMemo(() => {
+    if (tablePeriodMode === 'ALL') return null;
+    if (tablePeriodMode === 'MONTH') {
+      return getMonthDateRange(`${tableYear}-${String(tableMonth).padStart(2, '0')}`);
+    }
+    if (tablePeriodMode === 'QUARTER') {
+      return getQuarterDateRange(tableYear, tableQuarter);
+    }
+    return { from: `${tableYear}-01-01`, to: `${tableYear}-12-31` };
+  }, [tablePeriodMode, tableYear, tableMonth, tableQuarter]);
+
+  const periodReconciledItems = useMemo(() => {
+    if (!tablePeriodRange) return reconciledItems;
+    return reconciledItems.filter((item) => {
+      const dt = item.taxInvoice.invoiceDate;
+      if (!dt) return false;
+      return dt >= tablePeriodRange.from && dt <= tablePeriodRange.to;
+    });
+  }, [reconciledItems, tablePeriodRange]);
 
   const viewingInvoice = useMemo(
     () => taxInvoices.find((t) => t.id === viewingInvoiceId) ?? null,
@@ -247,7 +310,7 @@ export const TaxInvoicesView: React.FC = () => {
     let mismatchCount = 0;
     let cancelledInWarehouseCount = 0;
 
-    for (const item of reconciledItems) {
+    for (const item of periodReconciledItems) {
       const inv = item.taxInvoice;
       if (inv.gdtStatus === 'CANCELLED') {
         cancelledCount++;
@@ -289,12 +352,12 @@ export const TaxInvoicesView: React.FC = () => {
       mismatchCount,
       cancelledInWarehouseCount,
     };
-  }, [reconciledItems]);
+  }, [periodReconciledItems]);
 
   // Filtered table items
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return reconciledItems.filter((item) => {
+    return periodReconciledItems.filter((item) => {
       const inv = item.taxInvoice;
       if (typeFilter !== 'ALL' && inv.type !== typeFilter) return false;
 
@@ -329,9 +392,29 @@ export const TaxInvoicesView: React.FC = () => {
 
       return true;
     });
-  }, [reconciledItems, typeFilter, reconcileFilter, gdtStatusFilter, showCancelledRows, searchQuery]);
+  }, [periodReconciledItems, typeFilter, reconcileFilter, gdtStatusFilter, showCancelledRows, searchQuery]);
 
   if (!dataset) return null;
+
+  // Apply Fetch Period selector (Month / Quarter / Year / Custom)
+  const syncFetchDatesForPeriod = (mode: FetchPeriodMode, y: number, m: number, q: number) => {
+    setFetchPeriodMode(mode);
+    setFetchYear(y);
+    setFetchMonth(m);
+    setFetchQuarter(q);
+    if (mode === 'MONTH') {
+      const r = getMonthDateRange(`${y}-${String(m).padStart(2, '0')}`);
+      setFromDate(r.from);
+      setToDate(r.to);
+    } else if (mode === 'QUARTER') {
+      const r = getQuarterDateRange(y, q);
+      setFromDate(r.from);
+      setToDate(r.to);
+    } else if (mode === 'YEAR') {
+      setFromDate(`${y}-01-01`);
+      setToDate(`${y}-12-31`);
+    }
+  };
 
   // Quick period helpers
   const applyPeriodPreset = (preset: 'THIS_MONTH' | 'LAST_MONTH' | 'THIS_QUARTER' | 'LAST_QUARTER' | 'THIS_YEAR') => {
@@ -339,44 +422,62 @@ export const TaxInvoicesView: React.FC = () => {
     const y = now.getFullYear();
     const m = now.getMonth() + 1;
     if (preset === 'THIS_MONTH') {
-      const r = getMonthDateRange(`${y}-${String(m).padStart(2, '0')}`);
-      setFromDate(r.from);
-      setToDate(r.to);
+      syncFetchDatesForPeriod('MONTH', y, m, Math.ceil(m / 3));
     } else if (preset === 'LAST_MONTH') {
       const prev = new Date(y, m - 2, 1);
-      const r = getMonthDateRange(`${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`);
-      setFromDate(r.from);
-      setToDate(r.to);
+      syncFetchDatesForPeriod('MONTH', prev.getFullYear(), prev.getMonth() + 1, Math.ceil((prev.getMonth() + 1) / 3));
     } else if (preset === 'THIS_QUARTER') {
-      const q = Math.ceil(m / 3);
-      const r = getQuarterDateRange(y, q);
-      setFromDate(r.from);
-      setToDate(r.to);
+      syncFetchDatesForPeriod('QUARTER', y, m, Math.ceil(m / 3));
     } else if (preset === 'LAST_QUARTER') {
       const curQ = Math.ceil(m / 3);
       const prevQ = curQ === 1 ? 4 : curQ - 1;
       const prevY = curQ === 1 ? y - 1 : y;
-      const r = getQuarterDateRange(prevY, prevQ);
-      setFromDate(r.from);
-      setToDate(r.to);
+      syncFetchDatesForPeriod('QUARTER', prevY, m, prevQ);
     } else {
-      setFromDate(`${y}-01-01`);
-      setToDate(`${y}-12-31`);
+      syncFetchDatesForPeriod('YEAR', y, m, Math.ceil(m / 3));
     }
   };
 
-  // GDT Captcha & Login handlers
-  const handleLoadCaptcha = async () => {
+  // GDT Captcha & Auto-OCR solver handlers
+  const handleLoadCaptcha = async (
+    shouldAutoSolve = autoSolveCaptcha
+  ): Promise<{ captcha: GdtCaptchaResponse; solvedCode: string } | null> => {
     setLoadingCaptcha(true);
     setAuthError(null);
+    setAutoSolveStatus(null);
     try {
       const res = await fetchGdtCaptcha(gdtProxyConfig);
       setCaptcha(res);
       setCaptchaInput('');
+      setLoadingCaptcha(false);
+
+      if (shouldAutoSolve) {
+        setSolvingCaptcha(true);
+        setAutoSolveStatus('Đang tự đọc Captcha...');
+        try {
+          const solved = await solveGdtCaptcha({
+            rawSvg: res.rawSvg,
+            imageDataUrl: res.imageDataUrl,
+          });
+          if (solved.code) {
+            setCaptchaInput(solved.code);
+            setAutoSolveStatus(
+              `Đã tự điền: ${solved.code}${solved.confidence > 0 ? ` (${solved.confidence}%)` : ''}`
+            );
+            return { captcha: res, solvedCode: solved.code };
+          }
+          setAutoSolveStatus('Chưa đọc rõ — vui lòng kiểm tra hoặc đổi mã khác.');
+        } catch {
+          setAutoSolveStatus('Không tự nhận diện được — bạn có thể nhập tay.');
+        } finally {
+          setSolvingCaptcha(false);
+        }
+      }
+      return { captcha: res, solvedCode: '' };
     } catch (err) {
       setAuthError((err as Error).message);
-    } finally {
       setLoadingCaptcha(false);
+      return null;
     }
   };
 
@@ -451,12 +552,12 @@ export const TaxInvoicesView: React.FC = () => {
 
   const handleLoginGdt = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!captcha) {
-      setAuthError('Vui lòng nhấn "Lấy Captcha" trước khi đăng nhập.');
+    if (!username.trim() || !password) {
+      setAuthError('Vui lòng nhập đầy đủ Mã số thuế và Mật khẩu cổng Thuế.');
       return;
     }
-    if (!username.trim() || !password || !captchaInput.trim()) {
-      setAuthError('Vui lòng nhập đầy đủ Mã số thuế, Mật khẩu và Mã Captcha.');
+    if (!autoSolveCaptcha && (!captcha || !captchaInput.trim())) {
+      setAuthError('Vui lòng nhấn "Lấy Captcha" và nhập mã Captcha trước khi đăng nhập.');
       return;
     }
     const shouldPersistCred = (credStatus === 'NONE' || editingSavedCred) && saveCredentials;
@@ -469,14 +570,64 @@ export const TaxInvoicesView: React.FC = () => {
 
     setLoggingIn(true);
     setAuthError(null);
+    const cleanUser = username.trim();
+
     try {
-      const cleanUser = username.trim();
-      const { token } = await authenticateGdt(gdtProxyConfig, {
-        username: cleanUser,
-        password,
-        ckey: captcha.key,
-        cvalue: captchaInput.trim(),
-      });
+      const maxAttempts = autoSolveCaptcha ? 3 : 1;
+      let activeCaptcha = captcha;
+      let activeCode = captchaInput.trim();
+      let token = '';
+      let lastError: Error | null = null;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        // Fetch & auto-solve a fresh captcha if missing or on retry attempt
+        if (!activeCaptcha || !activeCode || attempt > 1) {
+          setAutoSolveStatus(
+            attempt === 1
+              ? 'Đang lấy & tự nhận diện Captcha...'
+              : `Mã Captcha chưa khớp, đang tự thử lại lần ${attempt}/${maxAttempts}...`
+          );
+          const fresh = await handleLoadCaptcha(true);
+          if (!fresh) {
+            throw new Error('Không lấy được ảnh Captcha từ Tổng cục Thuế.');
+          }
+          activeCaptcha = fresh.captcha;
+          activeCode = fresh.solvedCode.trim();
+          if (!activeCode) {
+            lastError = new Error('Không tự nhận diện được mã Captcha. Vui lòng nhập mã thủ công rồi nhấn Đăng nhập.');
+            break;
+          }
+        }
+
+        try {
+          const authRes = await authenticateGdt(gdtProxyConfig, {
+            username: cleanUser,
+            password,
+            ckey: activeCaptcha.key,
+            cvalue: activeCode,
+          });
+          token = authRes.token;
+          lastError = null;
+          break;
+        } catch (err) {
+          const errObj = err as Error;
+          lastError = errObj;
+          const lowerMsg = errObj.message.toLowerCase();
+          const isCaptchaMismatch =
+            lowerMsg.includes('captcha') ||
+            lowerMsg.includes('mã xác thực') ||
+            lowerMsg.includes('mã bảo mật') ||
+            lowerMsg.includes('cvalue');
+          // NEVER auto-retry when MST or password is wrong (protects taxpayer account from lockout)
+          if (!autoSolveCaptcha || !isCaptchaMismatch || attempt >= maxAttempts) {
+            break;
+          }
+        }
+      }
+
+      if (!token) {
+        throw lastError || new Error('Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin.');
+      }
 
       if (shouldPersistCred) {
         await saveCompanyGdtAccount({
@@ -500,6 +651,7 @@ export const TaxInvoicesView: React.FC = () => {
       setLoggedInMst(cleanUser);
       setCaptcha(null);
       setCaptchaInput('');
+      setAutoSolveStatus(null);
       notify(
         shouldPersistCred
           ? `Đã đăng nhập cổng Thuế (${cleanUser}) và lưu tài khoản đã mã hóa để sử dụng lâu dài.`
@@ -507,8 +659,8 @@ export const TaxInvoicesView: React.FC = () => {
       );
     } catch (err) {
       setAuthError((err as Error).message);
-      // Automatically refresh captcha after failed login
-      void handleLoadCaptcha();
+      // Automatically refresh captcha after failed login so user can verify/edit immediately
+      void handleLoadCaptcha(autoSolveCaptcha);
     } finally {
       setLoggingIn(false);
     }
@@ -519,6 +671,7 @@ export const TaxInvoicesView: React.FC = () => {
     setGdtToken('');
     setLoggedInMst('');
     setCaptcha(null);
+    setAutoSolveStatus(null);
     const localCred = await loadSavedCompanyGdtPassword();
     if (localCred && savedGdtAccount) {
       setUsername(localCred.username || savedGdtAccount.username);
@@ -536,6 +689,10 @@ export const TaxInvoicesView: React.FC = () => {
       notify('Vui lòng đăng nhập tài khoản Tổng cục Thuế trước.', 'error');
       return;
     }
+    if (!includeStandard && !includeSco) {
+      notify('Vui lòng tích chọn ít nhất 1 nguồn hóa đơn (Thông thường hoặc Máy tính tiền).', 'error');
+      return;
+    }
     if (plannedChunks.length === 0) {
       notify('Khoảng ngày không hợp lệ (Từ ngày phải nhỏ hơn hoặc bằng Đến ngày).', 'error');
       return;
@@ -551,6 +708,7 @@ export const TaxInvoicesView: React.FC = () => {
 
     const allFetched: TaxInvoiceRecord[] = [];
     let aborted = false;
+    let totalScoSkipped = 0;
 
     try {
       for (const invType of typesToFetch) {
@@ -566,23 +724,35 @@ export const TaxInvoicesView: React.FC = () => {
           fromDate,
           toDate,
           includeDetails,
+          includeStandard,
           includeSco,
           signal: controller.signal,
           onProgress: (p) => setProgress(p),
         });
         allFetched.push(...res.records);
+        totalScoSkipped += res.scoSkippedChunks;
         if (res.aborted) aborted = true;
       }
 
       if (allFetched.length > 0) {
         await upsertTaxInvoices(allFetched, true);
         const cancelledInBatch = allFetched.filter((r) => r.gdtStatus === 'CANCELLED').length;
+        const scoNote =
+          totalScoSkipped > 0
+            ? ` (Lưu ý: ${totalScoSkipped} đợt hóa đơn Máy tính tiền bị chậm/quá giờ — bạn có thể bỏ chọn HĐ thường và tích riêng HĐ Máy tính tiền để tải lại sau).`
+            : '.';
         notify(
           `${aborted ? 'Đã dừng sớm — lưu tạm ' : 'Đã tải thành công '}${allFetched.length} hóa đơn từ Tổng cục Thuế` +
-            (cancelledInBatch > 0 ? ` (phát hiện ${cancelledInBatch} hóa đơn đã hủy được đánh dấu lọc bỏ).` : '.')
+            (cancelledInBatch > 0 ? ` (lọc bỏ ${cancelledInBatch} HĐ đã hủy)` : '') +
+            scoNote
         );
       } else {
-        notify('Không tìm thấy hóa đơn nào trong khoảng thời gian đã chọn.', 'info');
+        notify(
+          totalScoSkipped > 0
+            ? 'Không có hóa đơn thường và cổng Máy tính tiền phản hồi quá chậm — hãy thử tải riêng Hóa đơn máy tính tiền sau.'
+            : 'Không tìm thấy hóa đơn nào trong khoảng thời gian đã chọn.',
+          'info'
+        );
       }
     } catch (err) {
       const msg = (err as Error).message;
@@ -633,7 +803,12 @@ export const TaxInvoicesView: React.FC = () => {
         validateCustomProxyUrl(proxyDraft.customProxyUrl);
       }
       const res = await checkGdtProxyHealth(proxyDraft);
-      setProxyStatus({ checked: true, ok: res.ok, message: res.message });
+      setProxyStatus({
+        checked: true,
+        ok: res.ok,
+        outdatedWorker: res.outdatedWorker,
+        message: res.message,
+      });
       notify(res.message, res.ok ? 'success' : 'error');
     } catch (err) {
       const msg = (err as Error).message;
@@ -988,7 +1163,7 @@ export const TaxInvoicesView: React.FC = () => {
         {/* Tab 1: Direct GDT Portal Connection */}
         {sourceTab === 'GDT_ONLINE' ? (
           <div className="p-5 space-y-4">
-            {/* Proxy guidance banner if unavailable (e.g., static GitHub Pages without Worker configured yet) */}
+            {/* Proxy guidance banner if unavailable or running outdated v1 Worker */}
             {proxyStatus.checked && !proxyStatus.ok && (
               <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="text-xs text-amber-900 leading-relaxed flex items-start gap-2">
@@ -1001,7 +1176,7 @@ export const TaxInvoicesView: React.FC = () => {
                     onClick={() => setShowProxyModal(true)}
                     className="px-3 py-1.5 text-xs font-medium text-amber-950 bg-white border border-amber-300 rounded-md hover:bg-amber-100 whitespace-nowrap"
                   >
-                    Cài link Worker (2 phút)
+                    {proxyStatus.outdatedWorker ? 'Cập nhật mã Worker v2' : 'Cài link Worker (2 phút)'}
                   </button>
                   <button
                     type="button"
@@ -1176,7 +1351,19 @@ export const TaxInvoicesView: React.FC = () => {
                     </div>
                   </div>
                   <div className="md:col-span-4">
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Mã Captcha từ Tổng cục Thuế</label>
+                    <div className="flex items-center justify-between mb-1 gap-2">
+                      <label className="text-xs font-medium text-slate-700">Mã Captcha từ Tổng cục Thuế</label>
+                      <label className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoSolveCaptcha}
+                          onChange={(e) => setAutoSolveCaptcha(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <Sparkles className="w-3 h-3" />
+                        Tự nhập Captcha
+                      </label>
+                    </div>
                     <div className="flex items-center gap-2">
                       {captcha ? (
                         <img
@@ -1187,7 +1374,7 @@ export const TaxInvoicesView: React.FC = () => {
                       ) : (
                         <button
                           type="button"
-                          disabled={loadingCaptcha}
+                          disabled={loadingCaptcha || solvingCaptcha}
                           onClick={() => void handleLoadCaptcha()}
                           className="h-9 px-3 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 whitespace-nowrap shrink-0"
                         >
@@ -1197,27 +1384,33 @@ export const TaxInvoicesView: React.FC = () => {
                       {captcha && (
                         <button
                           type="button"
-                          disabled={loadingCaptcha}
+                          disabled={loadingCaptcha || solvingCaptcha}
                           onClick={() => void handleLoadCaptcha()}
-                          title="Đổi mã Captcha khác"
+                          title="Đổi & tự giải mã Captcha khác"
                           className="h-9 px-2 text-slate-600 bg-white border border-slate-300 rounded-md hover:bg-slate-50 shrink-0"
                         >
-                          <RefreshCw className={`w-3.5 h-3.5 ${loadingCaptcha ? 'animate-spin' : ''}`} />
+                          <RefreshCw className={`w-3.5 h-3.5 ${loadingCaptcha || solvingCaptcha ? 'animate-spin' : ''}`} />
                         </button>
                       )}
                       <input
                         type="text"
                         value={captchaInput}
                         onChange={(e) => setCaptchaInput(e.target.value)}
-                        placeholder="Nhập mã..."
+                        placeholder={solvingCaptcha ? 'Đang tự đọc...' : 'Nhập hoặc để tự đọc...'}
                         className="w-full min-w-[90px] text-xs num uppercase border border-slate-300 rounded-md px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                       />
                     </div>
+                    {autoSolveStatus && (
+                      <div className="text-[11px] text-blue-700 mt-1 flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>{autoSolveStatus}</span>
+                      </div>
+                    )}
                   </div>
                   <div className="md:col-span-2">
                     <button
                       type="submit"
-                      disabled={loggingIn || !captcha}
+                      disabled={loggingIn || solvingCaptcha || (!autoSolveCaptcha && !captcha)}
                       className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
@@ -1315,40 +1508,117 @@ export const TaxInvoicesView: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Quick date period presets */}
+                {/* Period Mode & Month / Quarter / Year Picker */}
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-slate-500 font-medium">Chọn nhanh kỳ:</span>
-                  {[
-                    { id: 'THIS_MONTH', label: 'Tháng này' },
-                    { id: 'LAST_MONTH', label: 'Tháng trước' },
-                    { id: 'THIS_QUARTER', label: 'Quý này' },
-                    { id: 'LAST_QUARTER', label: 'Quý trước' },
-                    { id: 'THIS_YEAR', label: 'Cả năm nay' },
-                  ].map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      disabled={fetching}
-                      onClick={() =>
-                        applyPeriodPreset(
-                          p.id as 'THIS_MONTH' | 'LAST_MONTH' | 'THIS_QUARTER' | 'LAST_QUARTER' | 'THIS_YEAR'
-                        )
-                      }
-                      className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded hover:bg-slate-200 transition-colors"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                  {plannedChunks.length > 1 && (
-                    <span className="text-blue-700 font-medium ml-auto">
-                      Tự động tách thành <span className="num">{plannedChunks.length}</span> đợt (≤ 31 ngày/đợt)
-                    </span>
+                  <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                    Kỳ tải hóa đơn:
+                  </span>
+                  <div className="inline-flex items-center bg-slate-100 rounded-md p-0.5">
+                    {(
+                      [
+                        { id: 'MONTH', label: 'Theo Tháng' },
+                        { id: 'QUARTER', label: 'Theo Quý' },
+                        { id: 'YEAR', label: 'Theo Năm' },
+                        { id: 'CUSTOM', label: 'Tùy chọn ngày' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={fetching}
+                        onClick={() => syncFetchDatesForPeriod(m.id, fetchYear, fetchMonth, fetchQuarter)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                          fetchPeriodMode === m.id
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {fetchPeriodMode !== 'CUSTOM' && (
+                    <div className="inline-flex items-center gap-2">
+                      {fetchPeriodMode === 'MONTH' && (
+                        <select
+                          aria-label="Chọn tháng tải hóa đơn"
+                          disabled={fetching}
+                          value={fetchMonth}
+                          onChange={(e) =>
+                            syncFetchDatesForPeriod('MONTH', fetchYear, Number(e.target.value), fetchQuarter)
+                          }
+                          className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white num"
+                        >
+                          {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                            <option key={m} value={m}>
+                              Tháng {String(m).padStart(2, '0')}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {fetchPeriodMode === 'QUARTER' && (
+                        <select
+                          aria-label="Chọn quý tải hóa đơn"
+                          disabled={fetching}
+                          value={fetchQuarter}
+                          onChange={(e) =>
+                            syncFetchDatesForPeriod('QUARTER', fetchYear, fetchMonth, Number(e.target.value))
+                          }
+                          className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white"
+                        >
+                          <option value={1}>Quý I (T1–T3)</option>
+                          <option value={2}>Quý II (T4–T6)</option>
+                          <option value={3}>Quý III (T7–T9)</option>
+                          <option value={4}>Quý IV (T10–T12)</option>
+                        </select>
+                      )}
+                      <select
+                        aria-label="Chọn năm tải hóa đơn"
+                        disabled={fetching}
+                        value={fetchYear}
+                        onChange={(e) =>
+                          syncFetchDatesForPeriod(fetchPeriodMode, Number(e.target.value), fetchMonth, fetchQuarter)
+                        }
+                        className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white num"
+                      >
+                        {availableYears.map((y) => (
+                          <option key={y} value={y}>
+                            Năm {y}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   )}
+
+                  <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                    {[
+                      { id: 'THIS_MONTH', label: 'Tháng này' },
+                      { id: 'LAST_MONTH', label: 'Tháng trước' },
+                      { id: 'THIS_QUARTER', label: 'Quý này' },
+                      { id: 'THIS_YEAR', label: 'Năm nay' },
+                    ].map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={fetching}
+                        onClick={() =>
+                          applyPeriodPreset(
+                            p.id as 'THIS_MONTH' | 'LAST_MONTH' | 'THIS_QUARTER' | 'LAST_QUARTER' | 'THIS_YEAR'
+                          )
+                        }
+                        className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 rounded hover:bg-slate-200 transition-colors"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
                   <div className="md:col-span-3">
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Loại hóa đơn tải về</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Chiều hóa đơn tải về</label>
                     <select
                       value={fetchScope}
                       disabled={fetching}
@@ -1366,7 +1636,10 @@ export const TaxInvoicesView: React.FC = () => {
                       type="date"
                       value={fromDate}
                       disabled={fetching}
-                      onChange={(e) => setFromDate(e.target.value)}
+                      onChange={(e) => {
+                        setFetchPeriodMode('CUSTOM');
+                        setFromDate(e.target.value);
+                      }}
                       className="w-full text-xs num border border-slate-300 rounded-md px-2.5 py-2"
                     />
                   </div>
@@ -1376,7 +1649,10 @@ export const TaxInvoicesView: React.FC = () => {
                       type="date"
                       value={toDate}
                       disabled={fetching}
-                      onChange={(e) => setToDate(e.target.value)}
+                      onChange={(e) => {
+                        setFetchPeriodMode('CUSTOM');
+                        setToDate(e.target.value);
+                      }}
                       className="w-full text-xs num border border-slate-300 rounded-md px-2.5 py-2"
                     />
                   </div>
@@ -1384,8 +1660,9 @@ export const TaxInvoicesView: React.FC = () => {
                     {!fetching ? (
                       <button
                         type="button"
+                        disabled={!includeStandard && !includeSco}
                         onClick={() => void handleFetchFromGdt()}
-                        className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap"
+                        className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" />
                         Tải hóa đơn từ Thuế
@@ -1403,27 +1680,50 @@ export const TaxInvoicesView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-5 text-xs text-slate-600">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeDetails}
-                      disabled={fetching}
-                      onChange={(e) => setIncludeDetails(e.target.checked)}
-                      className="rounded border-slate-300"
-                    />
-                    Tự động tải chi tiết từng dòng hàng hóa (cần thiết để xuất Bangke &amp; đẩy kho)
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeSco}
-                      disabled={fetching}
-                      onChange={(e) => setIncludeSco(e.target.checked)}
-                      className="rounded border-slate-300"
-                    />
-                    Bao gồm hóa đơn khởi tạo từ máy tính tiền (POS)
-                  </label>
+                {/* Invoice Source Type Checkboxes (Standard vs slow POS Machine) + Details */}
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={includeStandard}
+                        disabled={fetching}
+                        onChange={(e) => setIncludeStandard(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Hóa đơn điện tử thông thường
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={includeSco}
+                        disabled={fetching}
+                        onChange={(e) => setIncludeSco(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      <span>
+                        Hóa đơn khởi tạo từ máy tính tiền (POS){' '}
+                        <span className="text-[11px] text-amber-700">
+                          — thường chậm, có thể bỏ chọn để tải riêng sau
+                        </span>
+                      </span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={includeDetails}
+                        disabled={fetching}
+                        onChange={(e) => setIncludeDetails(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Tải chi tiết từng dòng hàng
+                    </label>
+                  </div>
+                  {plannedChunks.length > 1 && (
+                    <span className="text-[11px] text-blue-700 font-medium whitespace-nowrap">
+                      Tự tách <span className="num">{plannedChunks.length}</span> đợt (≤ 31 ngày/đợt)
+                    </span>
+                  )}
                 </div>
 
                 {/* Live fetch progress bar */}
@@ -1608,6 +1908,100 @@ export const TaxInvoicesView: React.FC = () => {
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         {/* Filter & Batch Action Bar */}
         <div className="px-5 py-3.5 border-b border-slate-200 space-y-3">
+          {/* Time Filter Strip (Month / Quarter / Year) */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-slate-100">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                Lọc hóa đơn theo thời gian:
+              </span>
+              <div className="inline-flex items-center bg-slate-100 rounded-md p-0.5">
+                {(
+                  [
+                    { id: 'ALL', label: 'Tất cả' },
+                    { id: 'MONTH', label: 'Tháng' },
+                    { id: 'QUARTER', label: 'Quý' },
+                    { id: 'YEAR', label: 'Năm' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setTablePeriodMode(mode.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                      tablePeriodMode === mode.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              {tablePeriodMode === 'MONTH' && (
+                <select
+                  aria-label="Lọc theo tháng"
+                  value={tableMonth}
+                  onChange={(e) => setTableMonth(Number(e.target.value))}
+                  className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white num"
+                >
+                  {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                    <option key={m} value={m}>
+                      Tháng {String(m).padStart(2, '0')}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {tablePeriodMode === 'QUARTER' && (
+                <select
+                  aria-label="Lọc theo quý"
+                  value={tableQuarter}
+                  onChange={(e) => setTableQuarter(Number(e.target.value))}
+                  className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white"
+                >
+                  <option value={1}>Quý I (T1–T3)</option>
+                  <option value={2}>Quý II (T4–T6)</option>
+                  <option value={3}>Quý III (T7–T9)</option>
+                  <option value={4}>Quý IV (T10–T12)</option>
+                </select>
+              )}
+
+              {tablePeriodMode !== 'ALL' && (
+                <>
+                  <select
+                    aria-label="Lọc theo năm"
+                    value={tableYear}
+                    onChange={(e) => setTableYear(Number(e.target.value))}
+                    className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white num"
+                  >
+                    {availableYears.map((y) => (
+                      <option key={y} value={y}>
+                        Năm {y}
+                      </option>
+                    ))}
+                  </select>
+                  {tablePeriodRange && (
+                    <span className="text-[11px] text-slate-500 num">
+                      ({formatDisplayDate(tablePeriodRange.from)} – {formatDisplayDate(tablePeriodRange.to)})
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+
+            {taxInvoices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                className="text-xs font-medium text-slate-500 hover:text-red-600 whitespace-nowrap"
+              >
+                Xóa toàn bộ danh sách ({taxInvoices.length})
+              </button>
+            )}
+          </div>
+
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
@@ -1667,16 +2061,6 @@ export const TaxInvoicesView: React.FC = () => {
                 Hiện HĐ đã hủy ({summary.cancelledCount})
               </label>
             </div>
-
-            {taxInvoices.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setConfirmClearAll(true)}
-                className="text-xs font-medium text-slate-500 hover:text-red-600 whitespace-nowrap self-start lg:self-auto"
-              >
-                Xóa toàn bộ danh sách ({taxInvoices.length})
-              </button>
-            )}
           </div>
 
           {/* Batch operations toolbar */}
@@ -1992,7 +2376,7 @@ export const TaxInvoicesView: React.FC = () => {
                   <div className="border border-slate-200 rounded-lg overflow-hidden">
                     <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                       <span className="font-semibold text-slate-800">
-                        Mã nguồn Cloudflare Worker mẫu (chỉ trỏ tới hoadondientu.gdt.gov.vn)
+                        Mã nguồn Cloudflare Worker v2 (dùng cổng chuẩn hoadondientu.gdt.gov.vn/api)
                       </span>
                       <button
                         type="button"

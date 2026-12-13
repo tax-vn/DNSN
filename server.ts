@@ -7,7 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const GDT_BASE = 'https://hoadondientu.gdt.gov.vn:30000';
+const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
 const GDT_TIMEOUT_MS = 25000;
 
 const DATE_DMY_RE = /^\d{2}\/\d{2}\/\d{4}$/;
@@ -16,6 +16,7 @@ const SAFE_CODE_RE = /^[A-Za-z0-9._\-\/]{1,40}$/;
 function buildGdtHeaders(authHeader?: string, extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json, text/plain, */*',
+    'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
     'User-Agent':
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     Origin: 'https://hoadondientu.gdt.gov.vn',
@@ -77,7 +78,12 @@ async function startServer() {
 
   // 1. Health check for frontend proxy auto-detection
   app.get('/api/gdt/health', (_req, res) => {
-    res.json({ ok: true, mode: 'BUILTIN_PROXY', target: 'hoadondientu.gdt.gov.vn' });
+    res.json({
+      ok: true,
+      mode: 'BUILTIN_PROXY',
+      version: 2,
+      target: 'https://hoadondientu.gdt.gov.vn/api',
+    });
   });
 
   // 2. Fetch live captcha from GDT
