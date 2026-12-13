@@ -13,7 +13,10 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  FileDown,
   FileSpreadsheet,
+  FileText,
+  FileWarning,
   FolderArchive,
   FolderOpen,
   KeyRound,
@@ -42,6 +45,9 @@ import {
   buildImportPreviewFromTaxInvoices,
   buildTaxInvoiceXmlFileName,
   classifyTaxInvoiceSummary,
+  downloadBlobFile,
+  downloadInvoicePdfsZip,
+  downloadNotice04BundleZip,
   downloadSingleInvoiceXml,
   downloadTaxInvoicesXmlZip,
   exportTaxInvoicesToBangkeExcel,
@@ -56,6 +62,7 @@ import {
   InvoiceType,
   LineType,
   TaxInvoiceGdtStatus,
+  TaxInvoiceProviderInfo,
   TaxInvoiceRecord,
   TaxReconcileStatus,
 } from '../types/inventory';
@@ -69,6 +76,8 @@ import {
   fetchGdtInvoiceDetail,
   fetchGdtInvoicesRange,
   fetchGdtInvoiceXml,
+  fetchGdtNotice04,
+  fetchProviderPdfViaProxy,
   GdtAuthErrorCategory,
   GdtCaptchaResponse,
   GdtFetchProgress,
@@ -76,6 +85,20 @@ import {
   splitDateRangeIntoChunks,
   validateCustomProxyUrl,
 } from '../utils/gdtClient';
+import {
+  buildNotice04FileName,
+  buildTaxInvoicePdfFileName,
+  extractProviderInfoFromXmlDoc,
+  generateBatchIndividualInvoicesA4Pdfs,
+  generateInvoicePresentationPdfBlob,
+  generateMergedInvoicesA4PdfBlob,
+  generateNotice04PdfBlob,
+  generateNotice04Xml,
+  getTaxInvoicePdfSubFolder,
+  hasOrNeedsNotice04,
+  InvoiceA4PdfOptions,
+  mergeProviderInfo,
+} from '../utils/invoiceProviderAndNotice';
 import { solveGdtCaptcha } from '../utils/gdtCaptchaSolver';
 import { formatDisplayDate, getMonthDateRange, getQuarterDateRange, todayIso } from '../utils/normalize';
 
@@ -85,6 +108,16 @@ type FetchPeriodMode = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
 type TablePeriodMode = 'ALL' | 'MONTH' | 'QUARTER' | 'YEAR';
 type TableViewTab = 'SUMMARY' | 'DETAILS';
 type DetailPurposeFilter = 'ALL' | 'INVENTORY' | 'MIXED' | 'EXPENSE' | 'SALE' | 'UNRECORDED';
+
+function extractProviderFromRawXml(rawXml: string, sellerMst?: string): TaxInvoiceProviderInfo | undefined {
+  try {
+    const doc = new DOMParser().parseFromString(rawXml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) return undefined;
+    return extractProviderInfoFromXmlDoc(doc, sellerMst);
+  } catch {
+    return undefined;
+  }
+}
 
 const makeTaxLineKey = (invoiceId: string, lineIdx: number) => `${invoiceId}::${lineIdx}`;
 
@@ -184,6 +217,9 @@ export const TaxInvoicesView: React.FC = () => {
   const [toDate, setToDate] = useState<string>(nowInfo.range.to);
   const [includeDetails, setIncludeDetails] = useState<boolean>(true);
   const [includeXmlOnFetch, setIncludeXmlOnFetch] = useState<boolean>(false);
+  const [includeNotice04OnFetch, setIncludeNotice04OnFetch] = useState<boolean>(false);
+  const [includePdfOnFetch, setIncludePdfOnFetch] = useState<boolean>(false);
+  const [includeA4PdfOnFetch, setIncludeA4PdfOnFetch] = useState<boolean>(false);
   const [includeStandard, setIncludeStandard] = useState<boolean>(true);
   const [includeSco, setIncludeSco] = useState<boolean>(false); // POS is slow on GDT — unchecked by default so users can fetch later
   const [fetching, setFetching] = useState<boolean>(false);
@@ -218,6 +254,18 @@ export const TaxInvoicesView: React.FC = () => {
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [busyActionLabel, setBusyActionLabel] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
+
+  // Batch Vietnamese A4 PDF (with Valid Digital Signature graphic) modal state
+  const [showBatchA4PdfModal, setShowBatchA4PdfModal] = useState<boolean>(false);
+  const [a4ExportMode, setA4ExportMode] = useState<'SEPARATE' | 'MERGED' | 'BOTH'>('SEPARATE');
+  const [a4SkipCancelled, setA4SkipCancelled] = useState<boolean>(true);
+  const [a4ShowSignature, setA4ShowSignature] = useState<boolean>(true);
+  const [a4ShowCqtStamp, setA4ShowCqtStamp] = useState<boolean>(true);
+  const [a4ShowAmountInWords, setA4ShowAmountInWords] = useState<boolean>(true);
+  const [a4FetchMissingDetails, setA4FetchMissingDetails] = useState<boolean>(false);
+  const [a4Exporting, setA4Exporting] = useState<boolean>(false);
+  const [a4Progress, setA4Progress] = useState<{ current: number; total: number; label: string } | null>(null);
+  const a4AbortRef = useRef<AbortController | null>(null);
 
   const savedGdtAccount = dataset?.company.gdtSavedAccount;
   const activeCompanyId = dataset?.company.id;
@@ -1063,11 +1111,16 @@ export const TaxInvoicesView: React.FC = () => {
 
       if (allFetched.length > 0) {
         let fetchedXmlCount = 0;
+        let fetchedNotice04Count = 0;
+        let directPdfCount = 0;
+        let generatedPdfCount = 0;
         let savedXmlToFolderCount = 0;
+        let savedNotice04ToFolderCount = 0;
+        let savedPdfToFolderCount = 0;
         let savedExcelToFolderCount = 0;
         let savedFolderDisplay = '';
 
-        // Optional: download raw XML files for newly fetched invoices & save to <BackupFolder>/<MST_DN>/XML_MuaVao|XML_BanRa
+        // Optional: download raw XML files for newly fetched invoices & enrich provider info
         if (includeXmlOnFetch && !aborted && !controller.signal.aborted) {
           const xmlFetchedRecords: TaxInvoiceRecord[] = [];
           for (let xIdx = 0; xIdx < allFetched.length; xIdx++) {
@@ -1088,7 +1141,12 @@ export const TaxInvoicesView: React.FC = () => {
             });
             try {
               const xml = await fetchGdtInvoiceXml(gdtProxyConfig, activeToken, inv, false, controller.signal);
-              const withXml: TaxInvoiceRecord = { ...inv, rawXml: xml };
+              const xmlProvider = extractProviderFromRawXml(xml, inv.sellerMst);
+              const withXml: TaxInvoiceRecord = {
+                ...inv,
+                rawXml: xml,
+                providerInfo: mergeProviderInfo(inv.providerInfo, xmlProvider),
+              };
               allFetched[xIdx] = withXml;
               xmlFetchedRecords.push(withXml);
               fetchedXmlCount++;
@@ -1114,8 +1172,116 @@ export const TaxInvoicesView: React.FC = () => {
           }
         }
 
-        // Auto-archive XML & Detailed Bangke Excel into <BackupFolder>/<MST_DN>/ if backup folder permission is already granted
-        if (backupFolderName && backupPermissionState === 'granted') {
+        // Optional: query GDT for Form 04/SS-HĐĐT error notices on affected invoices
+        const notice04Targets: TaxInvoiceRecord[] = [];
+        if (includeNotice04OnFetch && !aborted && !controller.signal.aborted) {
+          const affectedIndices: number[] = [];
+          allFetched.forEach((inv, idx) => {
+            if (hasOrNeedsNotice04(inv)) affectedIndices.push(idx);
+          });
+          const noticeUpdated: TaxInvoiceRecord[] = [];
+          for (let nIdx = 0; nIdx < affectedIndices.length; nIdx++) {
+            if (controller.signal.aborted) {
+              aborted = true;
+              break;
+            }
+            const origIdx = affectedIndices[nIdx];
+            const inv = allFetched[origIdx];
+            setProgress({
+              phase: 'DETAILS',
+              chunkIndex: plannedChunks.length,
+              totalChunks: plannedChunks.length,
+              currentRangeLabel: `${inv.serialNo}-${inv.invoiceNo}`,
+              fetchedInvoices: allFetched.length,
+              detailCurrent: nIdx + 1,
+              detailTotal: affectedIndices.length,
+              statusNote: `Đang tra cứu Mẫu 04/SS-HĐĐT (${nIdx + 1}/${affectedIndices.length}): ${inv.serialNo}-${inv.invoiceNo}`,
+            });
+            try {
+              const res04 = await fetchGdtNotice04(gdtProxyConfig, activeToken, inv, false, controller.signal);
+              const enriched: TaxInvoiceRecord = {
+                ...inv,
+                notice04: res04.notice04,
+                providerInfo: mergeProviderInfo(inv.providerInfo, res04.providerInfo),
+              };
+              allFetched[origIdx] = enriched;
+              noticeUpdated.push(enriched);
+              notice04Targets.push(enriched);
+              fetchedNotice04Count++;
+            } catch {
+              notice04Targets.push(inv);
+            }
+            if (!controller.signal.aborted && nIdx < affectedIndices.length - 1) {
+              await new Promise<void>((resolve) => {
+                const tm = window.setTimeout(resolve, 350);
+                controller.signal.addEventListener(
+                  'abort',
+                  () => {
+                    window.clearTimeout(tm);
+                    resolve();
+                  },
+                  { once: true }
+                );
+              });
+            }
+          }
+          if (noticeUpdated.length > 0) {
+            await upsertTaxInvoices(noticeUpdated, true);
+          }
+        }
+
+        // Optional: download supplier PDFs or batch-generate crisp Vietnamese A4 PDFs (with valid digital signature)
+        const preparedPdfs: { record: TaxInvoiceRecord; pdfBlob: Blob }[] = [];
+        if ((includePdfOnFetch || includeA4PdfOnFetch) && !aborted && !controller.signal.aborted) {
+          for (let pIdx = 0; pIdx < allFetched.length; pIdx++) {
+            if (controller.signal.aborted) {
+              aborted = true;
+              break;
+            }
+            const inv = allFetched[pIdx];
+            setProgress({
+              phase: 'DETAILS',
+              chunkIndex: plannedChunks.length,
+              totalChunks: plannedChunks.length,
+              currentRangeLabel: `${inv.serialNo}-${inv.invoiceNo}`,
+              fetchedInvoices: allFetched.length,
+              detailCurrent: pIdx + 1,
+              detailTotal: allFetched.length,
+              statusNote: includePdfOnFetch
+                ? `Đang tải bản PDF thể hiện (${pIdx + 1}/${allFetched.length}): ${buildTaxInvoicePdfFileName(inv)}`
+                : `Đang xuất bản PDF A4 chữ ký số (${pIdx + 1}/${allFetched.length}): ${buildTaxInvoicePdfFileName(inv)}`,
+            });
+
+            let pdfBlob: Blob | null = null;
+            if (includePdfOnFetch && inv.providerInfo?.directPdfUrl) {
+              pdfBlob = await fetchProviderPdfViaProxy(
+                gdtProxyConfig,
+                inv.providerInfo.directPdfUrl,
+                controller.signal
+              );
+            }
+            if (pdfBlob) {
+              directPdfCount++;
+            } else {
+              pdfBlob = generateInvoicePresentationPdfBlob(inv, {
+                showDigitalSignature: true,
+                showCqtStamp: true,
+                showAmountInWords: true,
+              });
+              generatedPdfCount++;
+            }
+            preparedPdfs.push({ record: inv, pdfBlob });
+
+            // Yield briefly so progress bar stays fluid during large batch A4 PDF generation
+            if (pIdx < allFetched.length - 1) {
+              await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+            }
+          }
+        }
+
+        // Auto-archive XML, Mẫu 04/SS, PDF & Detailed Bangke Excel into <BackupFolder>/<MST_DN>/ if backup folder granted
+        const hasGrantedBackupFolder = Boolean(backupFolderName && backupPermissionState === 'granted');
+        if (hasGrantedBackupFolder) {
           const validFetched = allFetched.filter((r) => r.gdtStatus !== 'CANCELLED');
           const filesToArchive: { subFolder: string; fileName: string; data: Blob }[] = [];
 
@@ -1130,7 +1296,71 @@ export const TaxInvoicesView: React.FC = () => {
             }
           }
 
-          // 2. Auto-archive detailed Bangke Excel (.xlsx) for valid fetched invoices (local generation, zero GDT network calls)
+          // 2. Archive Form 04/SS-HĐĐT XML + PDF files into Mau04_TBSS/
+          if (notice04Targets.length > 0) {
+            for (const rec of notice04Targets) {
+              const xmlStr =
+                rec.notice04?.rawNoticeXml ||
+                generateNotice04Xml({
+                  invoices: [rec],
+                  taxpayerName: rec.sellerName || dataset.company.name,
+                  taxpayerMst: rec.sellerMst || dataset.company.mst,
+                });
+              const pdfBlob = generateNotice04PdfBlob({
+                invoices: [rec],
+                taxpayerName: rec.sellerName || dataset.company.name,
+                taxpayerMst: rec.sellerMst || dataset.company.mst,
+              });
+              filesToArchive.push({
+                subFolder: 'Mau04_TBSS',
+                fileName: buildNotice04FileName(rec, 'xml'),
+                data: new Blob([xmlStr], { type: 'application/xml;charset=utf-8' }),
+              });
+              filesToArchive.push({
+                subFolder: 'Mau04_TBSS',
+                fileName: buildNotice04FileName(rec, 'pdf'),
+                data: pdfBlob,
+              });
+            }
+            if (notice04Targets.length > 1) {
+              const stamp = todayIso();
+              const safeMst = sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name);
+              filesToArchive.push({
+                subFolder: 'Mau04_TBSS',
+                fileName: `04SS_TongHop_${safeMst}_${stamp}.xml`,
+                data: new Blob(
+                  [
+                    generateNotice04Xml({
+                      invoices: notice04Targets,
+                      taxpayerName: dataset.company.name,
+                      taxpayerMst: dataset.company.mst,
+                    }),
+                  ],
+                  { type: 'application/xml;charset=utf-8' }
+                ),
+              });
+              filesToArchive.push({
+                subFolder: 'Mau04_TBSS',
+                fileName: `04SS_TongHop_${safeMst}_${stamp}.pdf`,
+                data: generateNotice04PdfBlob({
+                  invoices: notice04Targets,
+                  taxpayerName: dataset.company.name,
+                  taxpayerMst: dataset.company.mst,
+                }),
+              });
+            }
+          }
+
+          // 3. Archive supplier / generated PDF files into PDF_MuaVao/ and PDF_BanRa/
+          for (const { record, pdfBlob } of preparedPdfs) {
+            filesToArchive.push({
+              subFolder: getTaxInvoicePdfSubFolder(record.type),
+              fileName: buildTaxInvoicePdfFileName(record),
+              data: pdfBlob,
+            });
+          }
+
+          // 4. Auto-archive detailed Bangke Excel (.xlsx) for valid fetched invoices
           const periodLabel = `${formatDisplayDate(fromDate)} – ${formatDisplayDate(toDate)}`;
           const filePrefix = `BangKe_ChiTiet_GDT_${dataset.company.mst || 'DN'}_${fromDate}_den_${toDate}`;
           const exportOpts = {
@@ -1161,26 +1391,59 @@ export const TaxInvoicesView: React.FC = () => {
             });
             if (archRes.ok) {
               savedXmlToFolderCount = allFetched.filter((r) => Boolean(r.rawXml)).length;
+              savedNotice04ToFolderCount = notice04Targets.length;
+              savedPdfToFolderCount = preparedPdfs.length;
               savedFolderDisplay = `${archRes.rootFolderName}/${archRes.companyFolderName}`;
             } else {
               savedExcelToFolderCount = 0;
             }
+          }
+        } else {
+          // No backup folder granted: download requested Form 04/SS & PDF bundles directly to browser
+          if (notice04Targets.length > 0) {
+            await downloadNotice04BundleZip({
+              invoices: notice04Targets,
+              taxpayerName: dataset.company.name,
+              taxpayerMst: dataset.company.mst,
+            });
+          }
+          if (preparedPdfs.length === 1) {
+            downloadBlobFile(preparedPdfs[0].pdfBlob, buildTaxInvoicePdfFileName(preparedPdfs[0].record));
+          } else if (preparedPdfs.length > 1) {
+            await downloadInvoicePdfsZip({
+              items: preparedPdfs,
+              companyMst: dataset.company.mst,
+            });
           }
         }
 
         const cancelledInBatch = allFetched.filter((r) => r.gdtStatus === 'CANCELLED').length;
         const archiveParts: string[] = [];
         if (savedFolderDisplay) {
-          if (savedXmlToFolderCount > 0) archiveParts.push(`${savedXmlToFolderCount} file XML`);
-          if (savedExcelToFolderCount > 0) archiveParts.push(`${savedExcelToFolderCount} file Excel bảng kê`);
-        } else if (fetchedXmlCount > 0) {
-          archiveParts.push(`${fetchedXmlCount} XML trong bộ nhớ`);
+          if (savedXmlToFolderCount > 0) archiveParts.push(`${savedXmlToFolderCount} XML`);
+          if (savedPdfToFolderCount > 0) archiveParts.push(`${savedPdfToFolderCount} PDF`);
+          if (savedNotice04ToFolderCount > 0) archiveParts.push(`${savedNotice04ToFolderCount} Mẫu 04/SS`);
+          if (savedExcelToFolderCount > 0) archiveParts.push(`${savedExcelToFolderCount} Excel bảng kê`);
+        } else {
+          if (fetchedXmlCount > 0) archiveParts.push(`${fetchedXmlCount} XML`);
+          if (preparedPdfs.length > 0) {
+            archiveParts.push(
+              directPdfCount > 0
+                ? `${preparedPdfs.length} PDF (${directPdfCount} từ NCC, ${generatedPdfCount} xuất A4)`
+                : `${preparedPdfs.length} PDF`
+            );
+          }
+          if (notice04Targets.length > 0) archiveParts.push(`${notice04Targets.length} Mẫu 04/SS`);
+          else if (includeNotice04OnFetch && fetchedNotice04Count === 0) {
+            archiveParts.push('0 HĐ sai sót cần Mẫu 04/SS');
+          }
         }
-        const archiveNote = savedFolderDisplay && archiveParts.length > 0
-          ? ` · Đã tự lưu ${archiveParts.join(' & ')} vào thư mục "${savedFolderDisplay}/"`
-          : archiveParts.length > 0
-          ? ` · Đã tải kèm ${archiveParts.join(', ')}`
-          : '';
+        const archiveNote =
+          savedFolderDisplay && archiveParts.length > 0
+            ? ` · Đã tự lưu ${archiveParts.join(' · ')} vào thư mục "${savedFolderDisplay}/"`
+            : archiveParts.length > 0
+            ? ` · Kèm ${archiveParts.join(' · ')}`
+            : '';
         const scoNote =
           totalScoSkipped > 0
             ? ` (Lưu ý: ${totalScoSkipped} đợt hóa đơn Máy tính tiền bị chậm/quá giờ — bạn có thể bỏ chọn HĐ thường và tích riêng HĐ Máy tính tiền để tải lại sau).`
@@ -1356,6 +1619,8 @@ export const TaxInvoicesView: React.FC = () => {
               sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
               buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
               gdtNote: detail.gdtNote ?? inv.gdtNote,
+              providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
+              notice04: detail.notice04 ?? inv.notice04,
             });
           } catch {
             // Keep existing record if single detail fetch fails
@@ -1768,6 +2033,8 @@ export const TaxInvoicesView: React.FC = () => {
             sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
             buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
             gdtNote: detail.gdtNote ?? inv.gdtNote,
+            providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
+            notice04: detail.notice04 ?? inv.notice04,
           });
         } catch {
           // Continue remaining invoices
@@ -1807,7 +2074,12 @@ export const TaxInvoicesView: React.FC = () => {
           setBusyActionLabel(`Đang tải XML ${fetchIndex}/${needFetchCount}...`);
           try {
             const xml = await fetchGdtInvoiceXml(gdtProxyConfig, gdtToken, inv);
-            const enriched: TaxInvoiceRecord = { ...inv, rawXml: xml };
+            const xmlProvider = extractProviderFromRawXml(xml, inv.sellerMst);
+            const enriched: TaxInvoiceRecord = {
+              ...inv,
+              rawXml: xml,
+              providerInfo: mergeProviderInfo(inv.providerInfo, xmlProvider),
+            };
             prepared.push(enriched);
             fetchedToSave.push(enriched);
           } catch {
@@ -1891,6 +2163,8 @@ export const TaxInvoicesView: React.FC = () => {
             sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
             buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
             gdtNote: detail.gdtNote ?? inv.gdtNote,
+            providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
+            notice04: detail.notice04 ?? inv.notice04,
           },
         ],
         true
@@ -1936,13 +2210,543 @@ export const TaxInvoicesView: React.FC = () => {
     setBusyAction(true);
     try {
       const xml = await fetchGdtInvoiceXml(gdtProxyConfig, gdtToken, inv);
-      const updated: TaxInvoiceRecord = { ...inv, rawXml: xml };
+      const xmlProvider = extractProviderFromRawXml(xml, inv.sellerMst);
+      const updated: TaxInvoiceRecord = {
+        ...inv,
+        rawXml: xml,
+        providerInfo: mergeProviderInfo(inv.providerInfo, xmlProvider),
+      };
       await upsertTaxInvoices([updated], true);
       await handleSaveOrDownloadSingleXml(updated);
     } catch (err) {
       notify((err as Error).message, 'error');
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  // Batch / Single Action: Query GDT & download Form 04/SS-HĐĐT (Thông báo sai sót — XML + PDF)
+  const handleDownloadNotice04Batch = async (specificInvoices?: TaxInvoiceRecord[]) => {
+    let targets: TaxInvoiceRecord[];
+    if (specificInvoices && specificInvoices.length > 0) {
+      targets = specificInvoices;
+    } else if (selectedIds.size > 0) {
+      targets = taxInvoices.filter((t) => selectedIds.has(t.id));
+    } else {
+      const allFiltered = filteredItems.map((it) => it.taxInvoice);
+      const flagged = allFiltered.filter((inv) => hasOrNeedsNotice04(inv));
+      if (flagged.length > 0) {
+        targets = flagged;
+      } else {
+        notify(
+          'Không có hóa đơn bị hủy / điều chỉnh / thay thế nào trong bộ lọc hiện tại. Hãy tích chọn hóa đơn cụ thể nếu muốn xuất Mẫu 04/SS-HĐĐT giải trình.',
+          'info'
+        );
+        return;
+      }
+    }
+
+    if (targets.length === 0) {
+      notify('Chưa có hóa đơn nào để tải Mẫu 04/SS-HĐĐT.', 'error');
+      return;
+    }
+
+    setBusyAction(true);
+    setBusyActionLabel(`Đang xử lý Mẫu 04/SS (0/${targets.length})...`);
+    try {
+      const enrichedList: TaxInvoiceRecord[] = [];
+      const toPersist: TaxInvoiceRecord[] = [];
+
+      for (let i = 0; i < targets.length; i++) {
+        let inv = targets[i];
+        setBusyActionLabel(`Đang tra cứu Mẫu 04/SS (${i + 1}/${targets.length})...`);
+        if (gdtToken && !inv.notice04?.fetchedAt) {
+          try {
+            const res04 = await fetchGdtNotice04(gdtProxyConfig, gdtToken, inv);
+            inv = {
+              ...inv,
+              notice04: res04.notice04,
+              providerInfo: mergeProviderInfo(inv.providerInfo, res04.providerInfo),
+            };
+            toPersist.push(inv);
+          } catch {
+            // Continue with local invoice status metadata
+          }
+          if (i < targets.length - 1) {
+            await new Promise((r) => window.setTimeout(r, 320));
+          }
+        }
+        enrichedList.push(inv);
+      }
+
+      if (toPersist.length > 0) {
+        await upsertTaxInvoices(toPersist, true);
+      }
+
+      // If backup folder is linked, write both XML & PDF into <BackupFolder>/<MST_DN>/Mau04_TBSS/
+      if (backupFolderName) {
+        setBusyActionLabel('Đang lưu Mẫu 04/SS vào thư mục sao lưu...');
+        const files: { subFolder: string; fileName: string; data: Blob }[] = [];
+        for (const rec of enrichedList) {
+          const xmlStr =
+            rec.notice04?.rawNoticeXml ||
+            generateNotice04Xml({
+              invoices: [rec],
+              taxpayerName: rec.sellerName || dataset.company.name,
+              taxpayerMst: rec.sellerMst || dataset.company.mst,
+            });
+          const pdfBlob = generateNotice04PdfBlob({
+            invoices: [rec],
+            taxpayerName: rec.sellerName || dataset.company.name,
+            taxpayerMst: rec.sellerMst || dataset.company.mst,
+          });
+          files.push({
+            subFolder: 'Mau04_TBSS',
+            fileName: buildNotice04FileName(rec, 'xml'),
+            data: new Blob([xmlStr], { type: 'application/xml;charset=utf-8' }),
+          });
+          files.push({
+            subFolder: 'Mau04_TBSS',
+            fileName: buildNotice04FileName(rec, 'pdf'),
+            data: pdfBlob,
+          });
+        }
+        if (enrichedList.length > 1) {
+          const stamp = todayIso();
+          const safeMst = sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name);
+          files.push({
+            subFolder: 'Mau04_TBSS',
+            fileName: `04SS_TongHop_${safeMst}_${stamp}.xml`,
+            data: new Blob(
+              [
+                generateNotice04Xml({
+                  invoices: enrichedList,
+                  taxpayerName: dataset.company.name,
+                  taxpayerMst: dataset.company.mst,
+                }),
+              ],
+              { type: 'application/xml;charset=utf-8' }
+            ),
+          });
+          files.push({
+            subFolder: 'Mau04_TBSS',
+            fileName: `04SS_TongHop_${safeMst}_${stamp}.pdf`,
+            data: generateNotice04PdfBlob({
+              invoices: enrichedList,
+              taxpayerName: dataset.company.name,
+              taxpayerMst: dataset.company.mst,
+            }),
+          });
+        }
+
+        const archRes = await saveCompanyBackupFiles({
+          companyMst: dataset.company.mst,
+          companyName: dataset.company.name,
+          files,
+          requestPermissionIfNeeded: true,
+        });
+        if (archRes.ok) {
+          notify(
+            `Đã lưu Mẫu 04/SS-HĐĐT (XML + PDF) cho ${enrichedList.length} hóa đơn vào "${archRes.rootFolderName}/${archRes.companyFolderName}/Mau04_TBSS/".`
+          );
+          return;
+        }
+      }
+
+      // Single invoice without backup folder: download PDF + XML directly
+      if (enrichedList.length === 1) {
+        const rec = enrichedList[0];
+        const xmlStr =
+          rec.notice04?.rawNoticeXml ||
+          generateNotice04Xml({
+            invoices: [rec],
+            taxpayerName: rec.sellerName || dataset.company.name,
+            taxpayerMst: rec.sellerMst || dataset.company.mst,
+          });
+        const pdfBlob = generateNotice04PdfBlob({
+          invoices: [rec],
+          taxpayerName: rec.sellerName || dataset.company.name,
+          taxpayerMst: rec.sellerMst || dataset.company.mst,
+        });
+        downloadBlobFile(pdfBlob, buildNotice04FileName(rec, 'pdf'));
+        downloadBlobFile(
+          new Blob([xmlStr], { type: 'application/xml;charset=utf-8' }),
+          buildNotice04FileName(rec, 'xml')
+        );
+        notify(`Đã tải Mẫu 04/SS-HĐĐT (PDF + XML) cho HĐ ${rec.serialNo}-${rec.invoiceNo}.`);
+        return;
+      }
+
+      // Multiple invoices without backup folder: download organized ZIP
+      const count = await downloadNotice04BundleZip({
+        invoices: enrichedList,
+        taxpayerName: dataset.company.name,
+        taxpayerMst: dataset.company.mst,
+      });
+      notify(`Đã tải gói Mẫu 04/SS-HĐĐT (XML + PDF) cho ${count} hóa đơn (.zip).`);
+    } catch (err) {
+      notify((err as Error).message || 'Không thể tải Mẫu 04/SS-HĐĐT.', 'error');
+    } finally {
+      setBusyAction(false);
+      setBusyActionLabel(null);
+    }
+  };
+
+  // Batch / Single Action: Download Supplier PDF representation (direct from provider when possible, crisp A4 fallback)
+  const handleDownloadProviderPdfBatch = async (specificInvoices?: TaxInvoiceRecord[]) => {
+    const targets =
+      specificInvoices && specificInvoices.length > 0 ? specificInvoices : getTargetRecords(false);
+    if (targets.length === 0) {
+      notify('Chưa có hóa đơn nào để tải bản PDF thể hiện.', 'error');
+      return;
+    }
+
+    setBusyAction(true);
+    setBusyActionLabel(`Đang tải PDF (0/${targets.length})...`);
+    try {
+      const prepared: { record: TaxInvoiceRecord; pdfBlob: Blob }[] = [];
+      const enrichedToSave: TaxInvoiceRecord[] = [];
+      let directSupplierCount = 0;
+      let generatedA4Count = 0;
+
+      for (let i = 0; i < targets.length; i++) {
+        let inv = targets[i];
+        setBusyActionLabel(`Đang tải PDF ${i + 1}/${targets.length}...`);
+
+        // If connected to GDT and missing detail lines or provider metadata, enrich first
+        if (gdtToken && (!inv.hasDetailLines || !inv.providerInfo)) {
+          try {
+            const detail = await fetchGdtInvoiceDetail(gdtProxyConfig, gdtToken, inv);
+            inv = {
+              ...inv,
+              lines: detail.lines.length > 0 ? detail.lines : inv.lines,
+              hasDetailLines: inv.hasDetailLines || detail.lines.length > 0,
+              sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
+              buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
+              gdtNote: detail.gdtNote ?? inv.gdtNote,
+              providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
+              notice04: detail.notice04 ?? inv.notice04,
+            };
+            enrichedToSave.push(inv);
+          } catch {
+            // Continue with existing data
+          }
+        }
+
+        // 1. Try direct PDF download from e-invoice provider via SSRF-protected proxy
+        let pdfBlob: Blob | null = null;
+        if (inv.providerInfo?.directPdfUrl) {
+          pdfBlob = await fetchProviderPdfViaProxy(gdtProxyConfig, inv.providerInfo.directPdfUrl);
+        }
+
+        if (pdfBlob) {
+          directSupplierCount++;
+        } else {
+          // 2. Fallback: generate authentic Unicode Vietnamese A4 presentation PDF with Valid Digital Signature graphic
+          pdfBlob = generateInvoicePresentationPdfBlob(inv);
+          generatedA4Count++;
+        }
+
+        prepared.push({ record: inv, pdfBlob });
+      }
+
+      if (enrichedToSave.length > 0) {
+        await upsertTaxInvoices(enrichedToSave, true);
+      }
+
+      const sourceBreakdown =
+        directSupplierCount > 0 && generatedA4Count > 0
+          ? ` (${directSupplierCount} tải trực tiếp từ NCC, ${generatedA4Count} tạo chuẩn A4 từ GDT/XML)`
+          : directSupplierCount > 0
+          ? ' (tải trực tiếp từ nhà cung cấp HĐĐT)'
+          : ' (xuất bản thể hiện A4 chuẩn có chữ ký số từ dữ liệu GDT/XML)';
+
+      // If backup folder is linked, save into <BackupFolder>/<MST_DN>/PDF_MuaVao & PDF_BanRa
+      if (backupFolderName) {
+        setBusyActionLabel('Đang lưu file PDF vào thư mục sao lưu...');
+        const pdfFiles = prepared.map(({ record, pdfBlob }) => ({
+          subFolder: getTaxInvoicePdfSubFolder(record.type),
+          fileName: buildTaxInvoicePdfFileName(record),
+          data: pdfBlob,
+        }));
+        const archRes = await saveCompanyBackupFiles({
+          companyMst: dataset.company.mst,
+          companyName: dataset.company.name,
+          files: pdfFiles,
+          requestPermissionIfNeeded: true,
+        });
+        if (archRes.ok) {
+          const buyCnt = prepared.filter((p) => p.record.type === 'PURCHASE').length;
+          const sellCnt = prepared.filter((p) => p.record.type === 'SALE').length;
+          const subParts: string[] = [];
+          if (buyCnt > 0) subParts.push(`PDF_MuaVao (${buyCnt})`);
+          if (sellCnt > 0) subParts.push(`PDF_BanRa (${sellCnt})`);
+          notify(
+            `Đã lưu ${archRes.savedCount} file PDF vào "${archRes.rootFolderName}/${archRes.companyFolderName}/" (${subParts.join(', ')})${sourceBreakdown}.`
+          );
+          return;
+        }
+      }
+
+      // Single invoice without backup folder: direct .pdf download
+      if (prepared.length === 1) {
+        const fileName = buildTaxInvoicePdfFileName(prepared[0].record);
+        downloadBlobFile(prepared[0].pdfBlob, fileName);
+        notify(`Đã tải bản PDF "${fileName}"${sourceBreakdown}.`);
+        return;
+      }
+
+      // Multiple invoices without backup folder: organized ZIP
+      const count = await downloadInvoicePdfsZip({
+        items: prepared,
+        companyMst: dataset.company.mst,
+      });
+      notify(`Đã tải gói ${count} file PDF thể hiện (.zip)${sourceBreakdown}.`);
+    } catch (err) {
+      notify((err as Error).message || 'Không thể tải bản PDF thể hiện hóa đơn.', 'error');
+    } finally {
+      setBusyAction(false);
+      setBusyActionLabel(null);
+    }
+  };
+
+  // Single Invoice Action: Instant Vietnamese A4 PDF with Valid Digital Signature graphic
+  const handleExportSingleA4Pdf = async (inv: TaxInvoiceRecord) => {
+    setBusyAction(true);
+    setBusyActionLabel('Đang xuất PDF A4...');
+    try {
+      const pdfBlob = generateInvoicePresentationPdfBlob(inv, {
+        showDigitalSignature: true,
+        showCqtStamp: true,
+        showAmountInWords: true,
+      });
+      const fileName = buildTaxInvoicePdfFileName(inv);
+      const subFolder = getTaxInvoicePdfSubFolder(inv.type);
+
+      if (backupFolderName) {
+        const archRes = await saveCompanyBackupFiles({
+          companyMst: dataset.company.mst,
+          companyName: dataset.company.name,
+          files: [{ subFolder, fileName, data: pdfBlob }],
+          requestPermissionIfNeeded: true,
+        });
+        if (archRes.ok) {
+          notify(
+            `Đã xuất & lưu PDF A4 (Chữ ký số) vào "${archRes.rootFolderName}/${archRes.companyFolderName}/${subFolder}/${fileName}".`
+          );
+          return;
+        }
+      }
+
+      downloadBlobFile(pdfBlob, fileName);
+      notify(`Đã xuất bản PDF A4 chuẩn tiếng Việt có chữ ký số: "${fileName}".`);
+    } catch (err) {
+      notify((err as Error).message || 'Không thể xuất bản PDF A4.', 'error');
+    } finally {
+      setBusyAction(false);
+      setBusyActionLabel(null);
+    }
+  };
+
+  // Batch Action: Standard Vietnamese A4 PDF with Valid Digital Signature graphic (Separate / Merged / Both)
+  const batchA4CandidateInvoices = useMemo(() => {
+    const base =
+      selectedIds.size > 0
+        ? taxInvoices.filter((t) => selectedIds.has(t.id))
+        : filteredItems.map((it) => it.taxInvoice);
+    return a4SkipCancelled ? base.filter((t) => t.gdtStatus !== 'CANCELLED') : base;
+  }, [selectedIds, taxInvoices, filteredItems, a4SkipCancelled]);
+
+  const handleRunBatchA4PdfExport = async () => {
+    let targets = [...batchA4CandidateInvoices];
+    if (targets.length === 0) {
+      notify('Không có hóa đơn phù hợp nào để xuất bản PDF A4.', 'error');
+      return;
+    }
+
+    const controller = new AbortController();
+    a4AbortRef.current = controller;
+    setA4Exporting(true);
+    setA4Progress({ current: 0, total: targets.length, label: 'Đang chuẩn bị dữ liệu hóa đơn...' });
+
+    try {
+      // Optional: fetch missing itemized detail lines from GDT before rendering A4 sheets
+      if (a4FetchMissingDetails && gdtToken) {
+        const missing = targets.filter((t) => !t.hasDetailLines);
+        if (missing.length > 0) {
+          const enrichedMap = new Map<string, TaxInvoiceRecord>();
+          for (let i = 0; i < missing.length; i++) {
+            if (controller.signal.aborted) break;
+            const inv = missing[i];
+            setA4Progress({
+              current: i + 1,
+              total: missing.length,
+              label: `Đang tải chi tiết dòng hàng từ GDT (${i + 1}/${missing.length}): ${inv.serialNo}-${inv.invoiceNo}`,
+            });
+            try {
+              const detail = await fetchGdtInvoiceDetail(
+                gdtProxyConfig,
+                gdtToken,
+                inv,
+                false,
+                controller.signal
+              );
+              enrichedMap.set(inv.id, {
+                ...inv,
+                lines: detail.lines.length > 0 ? detail.lines : inv.lines,
+                hasDetailLines: detail.lines.length > 0,
+                sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
+                buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
+                gdtNote: detail.gdtNote ?? inv.gdtNote,
+                providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
+                notice04: detail.notice04 ?? inv.notice04,
+              });
+            } catch {
+              // Keep existing invoice summary if single fetch fails
+            }
+          }
+          if (enrichedMap.size > 0) {
+            await upsertTaxInvoices(Array.from(enrichedMap.values()), true);
+            targets = targets.map((t) => enrichedMap.get(t.id) ?? t);
+          }
+        }
+      }
+
+      if (controller.signal.aborted) {
+        notify('Đã dừng xuất bản PDF A4 hàng loạt.', 'info');
+        return;
+      }
+
+      const pdfOpts: InvoiceA4PdfOptions = {
+        showDigitalSignature: a4ShowSignature,
+        showCqtStamp: a4ShowCqtStamp,
+        showAmountInWords: a4ShowAmountInWords,
+      };
+      const safeMst = sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name);
+      const stamp = todayIso();
+      const summaryMessages: string[] = [];
+
+      // Mode A: Separate PDF file per invoice
+      if (a4ExportMode === 'SEPARATE' || a4ExportMode === 'BOTH') {
+        const indRes = await generateBatchIndividualInvoicesA4Pdfs({
+          invoices: targets,
+          options: pdfOpts,
+          signal: controller.signal,
+          onProgress: (cur, tot, inv) => {
+            setA4Progress({
+              current: cur,
+              total: tot,
+              label: `Đang tạo từng file PDF A4 có chữ ký số (${cur}/${tot}): ${inv.serialNo}-${inv.invoiceNo}`,
+            });
+          },
+        });
+
+        if (indRes.items.length > 0) {
+          let archivedIndividually = false;
+          if (backupFolderName) {
+            setA4Progress({
+              current: indRes.items.length,
+              total: targets.length,
+              label: `Đang lưu ${indRes.items.length} file PDF vào thư mục sao lưu...`,
+            });
+            const archRes = await saveCompanyBackupFiles({
+              companyMst: dataset.company.mst,
+              companyName: dataset.company.name,
+              files: indRes.items.map(({ record, pdfBlob }) => ({
+                subFolder: getTaxInvoicePdfSubFolder(record.type),
+                fileName: buildTaxInvoicePdfFileName(record),
+                data: pdfBlob,
+              })),
+              requestPermissionIfNeeded: true,
+            });
+            if (archRes.ok) {
+              archivedIndividually = true;
+              summaryMessages.push(
+                `lưu ${archRes.savedCount} file PDF riêng vào "${archRes.rootFolderName}/${archRes.companyFolderName}/PDF_MuaVao & PDF_BanRa"`
+              );
+            }
+          }
+
+          if (!archivedIndividually) {
+            if (indRes.items.length === 1) {
+              const fn = buildTaxInvoicePdfFileName(indRes.items[0].record);
+              downloadBlobFile(indRes.items[0].pdfBlob, fn);
+              summaryMessages.push(`tải file "${fn}"`);
+            } else {
+              await downloadInvoicePdfsZip({
+                items: indRes.items,
+                companyMst: dataset.company.mst,
+              });
+              summaryMessages.push(`tải gói .zip gồm ${indRes.items.length} file PDF A4 riêng lẻ`);
+            }
+          }
+        }
+
+        if (indRes.aborted) {
+          notify(
+            `Đã dừng sớm — hoàn tất ${indRes.items.length}/${targets.length} hóa đơn (${summaryMessages.join(', ')}).`,
+            'info'
+          );
+          setShowBatchA4PdfModal(false);
+          return;
+        }
+      }
+
+      // Mode B: Single merged multi-page A4 PDF for 1-click batch printing
+      if (a4ExportMode === 'MERGED' || a4ExportMode === 'BOTH') {
+        const mergedRes = await generateMergedInvoicesA4PdfBlob({
+          invoices: targets,
+          options: pdfOpts,
+          signal: controller.signal,
+          onProgress: (cur, tot, inv) => {
+            setA4Progress({
+              current: cur,
+              total: tot,
+              label: `Đang gộp file PDF A4 in hàng loạt (${cur}/${tot}): ${inv.serialNo}-${inv.invoiceNo}`,
+            });
+          },
+        });
+
+        if (mergedRes.invoiceCount > 0) {
+          const mergedFileName = `HoaDon_A4_Chukyso_${safeMst}_${stamp}_${mergedRes.invoiceCount}HD.pdf`;
+          let savedFolderNote = '';
+          if (backupFolderName) {
+            const archRes = await saveCompanyBackupFiles({
+              companyMst: dataset.company.mst,
+              companyName: dataset.company.name,
+              files: [{ subFolder: 'PDF_TongHop', fileName: mergedFileName, data: mergedRes.blob }],
+              requestPermissionIfNeeded: true,
+            });
+            if (archRes.ok) {
+              savedFolderNote = ` & lưu tại "${archRes.rootFolderName}/${archRes.companyFolderName}/PDF_TongHop/"`;
+            }
+          }
+          downloadBlobFile(mergedRes.blob, mergedFileName);
+          summaryMessages.push(
+            `tải file gộp "${mergedFileName}" (${mergedRes.invoiceCount} HĐ · ${mergedRes.pageCount} trang A4)${savedFolderNote}`
+          );
+        }
+
+        if (mergedRes.aborted) {
+          notify(
+            `Đã dừng sớm — đã xuất ${mergedRes.invoiceCount}/${targets.length} hóa đơn (${summaryMessages.join(' · ')}).`,
+            'info'
+          );
+          setShowBatchA4PdfModal(false);
+          return;
+        }
+      }
+
+      notify(
+        `Xuất bản PDF A4 chuẩn tiếng Việt có chữ ký số hoàn tất (${targets.length} hóa đơn): ${summaryMessages.join(' · ')}.`
+      );
+      setShowBatchA4PdfModal(false);
+    } catch (err) {
+      notify((err as Error).message || 'Lỗi khi xuất bản PDF A4 hàng loạt.', 'error');
+    } finally {
+      setA4Exporting(false);
+      setA4Progress(null);
+      a4AbortRef.current = null;
     }
   };
 
@@ -2720,6 +3524,45 @@ export const TaxInvoicesView: React.FC = () => {
                       />
                       Tải kèm file XML gốc
                     </label>
+                    <label
+                      className="inline-flex items-center gap-2 cursor-pointer text-slate-700"
+                      title="Tự động tra cứu & tải Mẫu số 04/SS-HĐĐT (XML + PDF) cho các hóa đơn bị hủy, thay thế, điều chỉnh hoặc có thông báo sai sót"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includeNotice04OnFetch}
+                        disabled={fetching}
+                        onChange={(e) => setIncludeNotice04OnFetch(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Tải kèm Mẫu 04/SS-HĐĐT (TB sai sót)
+                    </label>
+                    <label
+                      className="inline-flex items-center gap-2 cursor-pointer text-slate-700"
+                      title="Ưu tiên tải bản PDF thể hiện trực tiếp từ nhà cung cấp hóa đơn điện tử; tự động xuất bản PDF A4 chuẩn có chữ ký số nếu NCC yêu cầu Captcha"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includePdfOnFetch}
+                        disabled={fetching}
+                        onChange={(e) => setIncludePdfOnFetch(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Tải kèm bản PDF thể hiện (NCC)
+                    </label>
+                    <label
+                      className="inline-flex items-center gap-2 cursor-pointer text-indigo-800 font-medium"
+                      title="Tự động xuất bản hàng loạt file PDF khổ A4 chuẩn tiếng Việt có đầy đủ hình ảnh chữ ký số hợp lệ và số tiền viết bằng chữ ngay sau khi tải hóa đơn về"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includeA4PdfOnFetch}
+                        disabled={fetching}
+                        onChange={(e) => setIncludeA4PdfOnFetch(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Tự xuất PDF A4 (Chữ ký số)
+                    </label>
                   </div>
                   {plannedChunks.length > 1 && (
                     <span className="text-[11px] text-blue-700 font-medium whitespace-nowrap">
@@ -2745,12 +3588,12 @@ export const TaxInvoicesView: React.FC = () => {
                           {backupFolderName}/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
                         </span>
                         <span className="text-slate-500">
-                          (XML_MuaVao · XML_BanRa · BangKe_Excel)
+                          (XML_MuaVao · XML_BanRa · PDF_MuaVao · PDF_BanRa · Mau04_TBSS · BangKe_Excel)
                         </span>
                       </>
                     ) : (
                       <span>
-                        Chưa gắn thư mục sao lưu — file XML &amp; Excel bảng kê sẽ tự lưu vào{' '}
+                        Chưa gắn thư mục sao lưu — file XML, PDF, Mẫu 04/SS &amp; Excel bảng kê sẽ tự lưu vào{' '}
                         <span className="num font-medium text-slate-800">
                           &lt;Thư mục sao lưu&gt;/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
                         </span>{' '}
@@ -3214,12 +4057,60 @@ export const TaxInvoicesView: React.FC = () => {
 
               <button
                 type="button"
+                disabled={busyAction || a4Exporting || filteredItems.length === 0}
+                onClick={() => setShowBatchA4PdfModal(true)}
+                title="Xuất bản hàng loạt file PDF khổ A4 chuẩn tiếng Việt có hình ảnh chữ ký số hợp lệ (tách từng file hoặc gộp 1 file nhiều trang để in)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-40 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5 text-indigo-700" />
+                Xuất PDF A4 (Chữ ký số)
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction || a4Exporting || filteredItems.length === 0}
+                onClick={() => void handleDownloadProviderPdfBatch()}
+                title="Ưu tiên tải PDF trực tiếp từ nhà cung cấp HĐĐT; tự xuất bản PDF A4 chuẩn có chữ ký số nếu NCC yêu cầu Captcha"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap"
+              >
+                <FileDown className="w-3.5 h-3.5 text-blue-700" />
+                {busyAction && busyActionLabel?.includes('PDF')
+                  ? busyActionLabel
+                  : backupFolderName
+                  ? 'Lưu PDF (NCC)'
+                  : 'Tải PDF (NCC)'}
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction || filteredItems.length === 0}
+                onClick={() => void handleDownloadNotice04Batch()}
+                title="Tra cứu & tải Mẫu số 04/SS-HĐĐT (XML + PDF) cho các hóa đơn đang chọn hoặc các hóa đơn có sai sót / hủy / điều chỉnh / thay thế"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 disabled:opacity-40 whitespace-nowrap"
+              >
+                <FileWarning className="w-3.5 h-3.5 text-amber-700" />
+                {busyAction && busyActionLabel?.includes('04/SS')
+                  ? busyActionLabel
+                  : (() => {
+                      const flagged = filteredItems.filter((it) => hasOrNeedsNotice04(it.taxInvoice)).length;
+                      return flagged > 0 && selectedIds.size === 0
+                        ? `Tải Mẫu 04/SS (${flagged})`
+                        : 'Tải Mẫu 04/SS';
+                    })()}
+              </button>
+
+              <button
+                type="button"
                 disabled={busyAction || filteredItems.length === 0}
                 onClick={() => void handleExportExcel()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                {busyAction && busyActionLabel && !busyActionLabel.includes('XML')
+                {busyAction &&
+                busyActionLabel &&
+                !busyActionLabel.includes('XML') &&
+                !busyActionLabel.includes('PDF') &&
+                !busyActionLabel.includes('04/SS')
                   ? busyActionLabel
                   : 'Xuất Excel chi tiết (Bảng kê)'}
               </button>
@@ -3324,6 +4215,9 @@ export const TaxInvoicesView: React.FC = () => {
                           <div className="text-[11px] text-slate-500">
                             Mẫu {inv.templateCode || '1'} ·{' '}
                             <span className="num">{inv.lines.length}</span> dòng
+                            {inv.providerInfo?.providerName && (
+                              <span className="text-slate-400"> · {inv.providerInfo.providerName}</span>
+                            )}
                           </div>
                         </td>
                         <td className="px-3 py-2.5 whitespace-nowrap">
@@ -3386,7 +4280,7 @@ export const TaxInvoicesView: React.FC = () => {
                           )}
                         </td>
                         <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               onClick={() => setViewingInvoiceId(inv.id)}
@@ -3395,6 +4289,28 @@ export const TaxInvoicesView: React.FC = () => {
                             >
                               <Eye className="w-3.5 h-3.5" />
                               Xem
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void handleDownloadProviderPdfBatch([inv])}
+                              className="p-1 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded disabled:opacity-40"
+                              title={`Tải bản PDF thể hiện (NCC): ${buildTaxInvoicePdfFileName(inv)}`}
+                            >
+                              <FileDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void handleDownloadNotice04Batch([inv])}
+                              className={`p-1 rounded disabled:opacity-40 ${
+                                hasOrNeedsNotice04(inv)
+                                  ? 'text-amber-600 hover:text-amber-800 hover:bg-amber-50'
+                                  : 'text-slate-400 hover:text-amber-700 hover:bg-slate-100'
+                              }`}
+                              title="Tải Mẫu số 04/SS-HĐĐT Thông báo sai sót (XML + PDF)"
+                            >
+                              <FileWarning className="w-3.5 h-3.5" />
                             </button>
                             {inv.rawXml ? (
                               <button
@@ -3877,6 +4793,30 @@ export const TaxInvoicesView: React.FC = () => {
 
                                   <button
                                     type="button"
+                                    disabled={busyAction}
+                                    onClick={() => void handleDownloadProviderPdfBatch([inv])}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-white rounded whitespace-nowrap disabled:opacity-40"
+                                    title="Tải bản PDF thể hiện (NCC)"
+                                  >
+                                    <FileDown className="w-3.5 h-3.5" />
+                                    PDF
+                                  </button>
+
+                                  {hasOrNeedsNotice04(inv) && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => void handleDownloadNotice04Batch([inv])}
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-white rounded whitespace-nowrap disabled:opacity-40"
+                                      title="Tải Mẫu 04/SS-HĐĐT Thông báo sai sót (XML + PDF)"
+                                    >
+                                      <FileWarning className="w-3.5 h-3.5" />
+                                      04/SS
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
                                     onClick={() => setViewingInvoiceId(inv.id)}
                                     className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-blue-700 hover:bg-white rounded whitespace-nowrap"
                                     title="Xem bản thể hiện hóa đơn"
@@ -4001,6 +4941,9 @@ export const TaxInvoicesView: React.FC = () => {
         invoice={viewingInvoice}
         onClose={() => setViewingInvoiceId(null)}
         onDownloadXml={(inv) => void handleSaveOrDownloadSingleXml(inv)}
+        onDownloadPdf={(inv) => void handleDownloadProviderPdfBatch([inv])}
+        onExportA4Pdf={(inv) => void handleExportSingleA4Pdf(inv)}
+        onDownloadNotice04={(inv) => void handleDownloadNotice04Batch([inv])}
         onFetchDetailFromGdt={handleSingleFetchDetail}
         onFetchXmlFromGdt={handleSingleFetchXml}
         canUseGdtOnline={Boolean(gdtToken)}
@@ -4134,7 +5077,7 @@ export const TaxInvoicesView: React.FC = () => {
                         <span className="num font-bold text-blue-700 shrink-0 w-5">3.</span>
                         <div>
                           <div className="font-semibold text-slate-900">
-                            Dán mã nguồn Worker v4 vào Cloudflare và nhấn Deploy
+                            Dán mã nguồn Worker v5 vào Cloudflare và nhấn Deploy
                           </div>
                           <p className="text-[11px] text-slate-600 mt-0.5">
                             Ngay sau khi tạo xong, bấm nút <strong className="text-slate-800">Edit code</strong> ở góc
@@ -4160,10 +5103,11 @@ export const TaxInvoicesView: React.FC = () => {
                             </span>
                             . Mẹo kiểm tra nhanh: mở link đó trên tab trình duyệt mới, nếu hiện dòng{' '}
                             <span className="num text-emerald-700 font-medium">
-                              {"{\"ok\":true,\"workerVersion\":4,...}"}
+                              {"{\"ok\":true,\"workerVersion\":5,...}"}
                             </span>{' '}
-                            là Worker đã chạy chuẩn. Dán link vào ô <strong>URL Cloudflare Worker</strong> ở trên → bấm{' '}
-                            <strong>Kiểm tra kết nối</strong> → <strong>Lưu cấu hình</strong>.
+                            là Worker đã chạy chuẩn (hỗ trợ đầy đủ GDT, Mẫu 04/SS &amp; tải PDF NCC). Dán link vào ô{' '}
+                            <strong>URL Cloudflare Worker</strong> ở trên → bấm <strong>Kiểm tra kết nối</strong> →{' '}
+                            <strong>Lưu cấu hình</strong>.
                           </p>
                         </div>
                       </li>
@@ -4171,14 +5115,16 @@ export const TaxInvoicesView: React.FC = () => {
 
                     <div className="px-4 py-2.5 bg-white border-t border-slate-200 text-[11px] text-slate-600 space-y-1">
                       <div>
-                        <strong className="text-slate-800">Cập nhật Worker cũ:</strong> Nếu phần mềm báo phiên bản cũ,
-                        chỉ cần mở lại Worker đã tạo trên Cloudflare → <strong>Edit code</strong> → xóa toàn bộ mã cũ →
-                        dán lại mã v4 bên dưới → bấm <strong>Deploy</strong>.
+                        <strong className="text-slate-800">Cập nhật Worker cũ:</strong> Nếu phần mềm báo phiên bản cũ
+                        hoặc cần bổ sung tính năng tải Mẫu 04/SS và PDF nhà cung cấp, hãy mở Worker trên Cloudflare →{' '}
+                        <strong>Edit code</strong> → xóa toàn bộ mã cũ → dán lại mã v5 bên dưới → bấm{' '}
+                        <strong>Deploy</strong>.
                       </div>
                       <div>
                         <strong className="text-slate-800">Bảo mật:</strong> Worker thuộc tài khoản Cloudflare riêng của
                         bạn, chỉ chuyển tiếp dữ liệu giữa trình duyệt và{' '}
-                        <span className="num">hoadondientu.gdt.gov.vn</span>, hoàn toàn không lưu mật khẩu hay hóa đơn.
+                        <span className="num">hoadondientu.gdt.gov.vn</span> cùng danh sách nhà cung cấp HĐĐT hợp lệ,
+                        hoàn toàn không lưu mật khẩu hay hóa đơn.
                       </div>
                     </div>
                   </div>
@@ -4186,7 +5132,7 @@ export const TaxInvoicesView: React.FC = () => {
                   <div className="border border-slate-200 rounded-lg overflow-hidden">
                     <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-800">
-                        Mã nguồn Cloudflare Worker v4 (hoadondientu.gdt.gov.vn/api + chuẩn truy vấn GDT)
+                        Mã nguồn Cloudflare Worker v5 (GDT + Mẫu 04/SS-HĐĐT + tải PDF nhà cung cấp)
                       </span>
                       <button
                         type="button"
@@ -4242,6 +5188,222 @@ export const TaxInvoicesView: React.FC = () => {
                   Lưu cấu hình
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Vietnamese A4 PDF (Valid Digital Signature) Export Modal */}
+      {showBatchA4PdfModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Xuất bản PDF A4 chuẩn tiếng Việt có chữ ký số hàng loạt
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Xuất trực tiếp tại máy tính với đầy đủ dấu tiếng Việt, khung chữ ký số hợp lệ và số tiền viết bằng chữ.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={a4Exporting}
+                onClick={() => setShowBatchA4PdfModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-40"
+                aria-label="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {/* Target scope summary */}
+              <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-slate-700">
+                  Phạm vi xuất:{' '}
+                  <strong className="num text-slate-900">{batchA4CandidateInvoices.length}</strong> hóa đơn{' '}
+                  <span className="text-slate-500">
+                    ({selectedIds.size > 0 ? 'theo các dòng đã tích chọn' : 'toàn bộ danh sách đang lọc'})
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-600 num">
+                  Mua vào: {batchA4CandidateInvoices.filter((r) => r.type === 'PURCHASE').length} · Bán ra:{' '}
+                  {batchA4CandidateInvoices.filter((r) => r.type === 'SALE').length}
+                </div>
+              </div>
+
+              {/* Output Mode Selection */}
+              <div className="space-y-2">
+                <div className="font-semibold text-slate-800">Hình thức xuất tệp PDF A4</div>
+                <div className="grid grid-cols-1 gap-2">
+                  {(
+                    [
+                      {
+                        id: 'SEPARATE',
+                        title: 'Tách từng file PDF riêng cho mỗi hóa đơn',
+                        desc: backupFolderName
+                          ? `Tự lưu thẳng vào ${backupFolderName}/${sanitizeCompanyFolderName(
+                              dataset.company.mst,
+                              dataset.company.name
+                            )}/PDF_MuaVao & PDF_BanRa theo cú pháp Ngày_KýHiệu_SốHĐ_MST.pdf`
+                          : 'Đóng gói sẵn thành 1 tệp .zip phân loại rõ 2 thư mục PDF_MuaVao & PDF_BanRa theo cú pháp Ngày_KýHiệu_SốHĐ_MST.pdf',
+                      },
+                      {
+                        id: 'MERGED',
+                        title: 'Gộp thành 1 file PDF nhiều trang (Tiện in hàng loạt)',
+                        desc: 'Mỗi hóa đơn bắt đầu sạch sẽ ở một trang A4 mới — mở lên nhấn In (Ctrl+P) một lần cho toàn bộ danh sách.',
+                      },
+                      {
+                        id: 'BOTH',
+                        title: 'Xuất cả 2 (Từng file riêng để lưu trữ + 1 file gộp để in)',
+                        desc: 'Vừa lưu đầy đủ từng hóa đơn theo mã số thuế đối tác, vừa có sẵn bản gộp in nhanh.',
+                      },
+                    ] as const
+                  ).map((mode) => (
+                    <label
+                      key={mode.id}
+                      className={`p-3 rounded-lg border cursor-pointer flex items-start gap-2.5 transition-colors ${
+                        a4ExportMode === mode.id
+                          ? 'border-indigo-500 bg-indigo-50/40'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="a4ExportMode"
+                        disabled={a4Exporting}
+                        checked={a4ExportMode === mode.id}
+                        onChange={() => setA4ExportMode(mode.id)}
+                        className="mt-0.5"
+                      />
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-slate-900">{mode.title}</div>
+                        <div className="text-[11px] text-slate-500 leading-relaxed">{mode.desc}</div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Content & Verification Options */}
+              <div className="space-y-2 pt-1">
+                <div className="font-semibold text-slate-800">Tùy chọn hiển thị trên bản PDF A4</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={a4Exporting}
+                      checked={a4ShowSignature}
+                      onChange={(e) => setA4ShowSignature(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Hình ảnh chữ ký số hợp lệ (Signature Valid)
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={a4Exporting}
+                      checked={a4ShowCqtStamp}
+                      onChange={(e) => setA4ShowCqtStamp(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Dấu xác nhận Cơ quan thuế cấp mã
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={a4Exporting}
+                      checked={a4ShowAmountInWords}
+                      onChange={(e) => setA4ShowAmountInWords(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Số tiền viết bằng chữ tiếng Việt
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={a4Exporting}
+                      checked={a4SkipCancelled}
+                      onChange={(e) => setA4SkipCancelled(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Bỏ qua hóa đơn đã bị hủy
+                  </label>
+                </div>
+
+                {gdtToken && batchA4CandidateInvoices.some((r) => !r.hasDetailLines) && (
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-blue-800 pt-1">
+                    <input
+                      type="checkbox"
+                      disabled={a4Exporting}
+                      checked={a4FetchMissingDetails}
+                      onChange={(e) => setA4FetchMissingDetails(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Tự tải bổ sung chi tiết dòng hàng từ GDT trước khi xuất (
+                    <span className="num font-semibold">
+                      {batchA4CandidateInvoices.filter((r) => !r.hasDetailLines).length}
+                    </span>{' '}
+                    HĐ chưa có chi tiết)
+                  </label>
+                )}
+              </div>
+
+              {/* Live export progress bar */}
+              {a4Exporting && a4Progress && (
+                <div className="p-3 rounded-lg border border-indigo-200 bg-indigo-50/50 space-y-2">
+                  <div className="flex items-center justify-between text-indigo-950 font-medium gap-2">
+                    <span className="truncate">{a4Progress.label}</span>
+                    <span className="num shrink-0">
+                      {a4Progress.current}/{a4Progress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-indigo-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-600 transition-all duration-150"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(4, Math.round((a4Progress.current / Math.max(1, a4Progress.total)) * 100))
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              {a4Exporting ? (
+                <button
+                  type="button"
+                  onClick={() => a4AbortRef.current?.abort()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  Dừng xuất
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowBatchA4PdfModal(false)}
+                    className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchA4CandidateInvoices.length === 0}
+                    onClick={() => void handleRunBatchA4PdfExport()}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-indigo-700 rounded-md hover:bg-indigo-800 disabled:opacity-40"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Xuất PDF A4 ({batchA4CandidateInvoices.length} HĐ)
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

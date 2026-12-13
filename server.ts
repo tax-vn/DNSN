@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import express, { Request, Response } from 'express';
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -10,9 +11,77 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
 const GDT_TIMEOUT_MS = 25000;
+const PROVIDER_PDF_TIMEOUT_MS = 18000;
+const MAX_PROVIDER_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
 
 const DATE_DMY_RE = /^\d{2}\/\d{2}\/\d{4}$/;
 const SAFE_CODE_RE = /^[A-Za-z0-9._\-\/]{1,40}$/;
+
+// Strict allowlist of official Vietnamese e-invoice provider domains for server-side PDF proxying (SSRF protection)
+const ALLOWED_PROVIDER_PDF_DOMAINS = [
+  'meinvoice.vn',
+  'misa.vn',
+  'ehoadon.vn',
+  'bkav.com.vn',
+  'sinvoice.viettel.vn',
+  'vinvoice.viettel.vn',
+  'vnpt-invoice.com.vn',
+  'easyinvoice.vn',
+  'easyinvoice.com.vn',
+  'einvoice.vn',
+  'einvoice.com.vn',
+  'minvoice.vn',
+  'minvoice.com.vn',
+  'fpt.com.vn',
+  'cyberbill.vn',
+  'mobifoneinvoice.vn',
+  'matbao.in',
+  'matbao.net',
+  'hoadon.vn',
+  'hoadondientu.vn',
+  'efy.com.vn',
+  'ihoadon.vn',
+  'ts24.com.vn',
+  'smartvas.vn',
+  'vietinvoice.vn',
+  'hilo.com.vn',
+  'newinvoice.vn',
+  'fast.com.vn',
+  'bravo.com.vn',
+  'vin-hoadon.com',
+  'vinhoadon.com',
+  'xcyber.vn',
+  'cyberlotus.com',
+  'acman.vn',
+  'softdreams.vn',
+  'thaison.vn',
+];
+
+function isAllowedProviderPdfUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return null;
+    }
+    if (net.isIP(host) !== 0) {
+      return null;
+    }
+    const allowed = ALLOWED_PROVIDER_PDF_DOMAINS.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`)
+    );
+    if (!allowed) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isPdfBuffer(buf: Buffer): boolean {
+  return buf.length >= 5 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46 && buf[4] === 0x2d;
+}
 
 function buildGdtHeaders(authHeader?: string, extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
@@ -85,7 +154,7 @@ async function startServer() {
     res.json({
       ok: true,
       mode: 'BUILTIN_PROXY',
-      version: 4,
+      version: 5,
       target: 'https://hoadondientu.gdt.gov.vn/api',
     });
   });
@@ -177,7 +246,7 @@ async function startServer() {
     }
   });
 
-  // 5. Fetch single invoice detail (with line items hdhhdvu)
+  // 5. Fetch single invoice detail (with line items hdhhdvu, msttcgp, ttkhac, notice fields)
   app.get('/api/gdt/invoice-detail', async (req, res) => {
     const auth = extractBearer(req);
     if (!auth) {
@@ -254,6 +323,165 @@ async function startServer() {
       res.status(upstream.status).type(contentType).send(Buffer.from(arrayBuf));
     } catch (err) {
       handleUpstreamError(res, err);
+    }
+  });
+
+  // 7. Query Form 04/SS-HĐĐT error notices & related replacement/adjustment invoices from GDT
+  app.get('/api/gdt/notice-04', async (req, res) => {
+    const auth = extractBearer(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Thiếu mã phiên đăng nhập Tổng cục Thuế.' });
+      return;
+    }
+
+    const nbmst = typeof req.query.nbmst === 'string' ? req.query.nbmst.trim() : '';
+    const khhdon = typeof req.query.khhdon === 'string' ? req.query.khhdon.trim() : '';
+    const shdon = typeof req.query.shdon === 'string' ? req.query.shdon.trim() : '';
+    const khmshdon = typeof req.query.khmshdon === 'string' ? req.query.khmshdon.trim() : '';
+    const sco = req.query.sco === '1' || req.query.sco === 'true';
+
+    if (
+      !SAFE_CODE_RE.test(nbmst) ||
+      !SAFE_CODE_RE.test(khhdon) ||
+      !SAFE_CODE_RE.test(shdon) ||
+      !SAFE_CODE_RE.test(khmshdon)
+    ) {
+      res.status(400).json({ error: 'Thông tin định danh hóa đơn để tra cứu Mẫu 04/SS không hợp lệ.' });
+      return;
+    }
+
+    const params = new URLSearchParams({ nbmst, khhdon, shdon, khmshdon });
+    const detailPath = `${sco ? '/sco-query/invoices/detail' : '/query/invoices/detail'}?${params.toString()}`;
+    const relatedPath = `${sco ? '/sco-query/invoices/related-invoices' : '/query/invoices/related-invoices'}?${params.toString()}`;
+
+    try {
+      const [detailRes, relatedRes] = await Promise.all([
+        fetchGdt(detailPath, { method: 'GET', headers: buildGdtHeaders(auth) }),
+        fetchGdt(relatedPath, { method: 'GET', headers: buildGdtHeaders(auth) }).catch(() => null),
+      ]);
+
+      if (detailRes.status === 401 || relatedRes?.status === 401) {
+        res.status(401).json({ error: 'Phiên đăng nhập Tổng cục Thuế đã hết hạn.' });
+        return;
+      }
+
+      const detailJson = detailRes.ok ? await detailRes.json().catch(() => null) : null;
+      const relatedJson = relatedRes && relatedRes.ok ? await relatedRes.json().catch(() => null) : null;
+
+      res.json({
+        ok: true,
+        detail: detailJson,
+        related: relatedJson,
+      });
+    } catch (err) {
+      handleUpstreamError(res, err);
+    }
+  });
+
+  // 8. Fetch supplier's PDF representation via strict allowlisted HTTPS provider domains (SSRF-safe)
+  app.get('/api/gdt/provider-pdf', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    let currentUrl = isAllowedProviderPdfUrl(rawUrl);
+    if (!currentUrl) {
+      res.status(400).json({
+        error: 'Đường dẫn tải PDF không thuộc danh sách tên miền nhà cung cấp hóa đơn điện tử hợp lệ.',
+        requiresPortal: true,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PROVIDER_PDF_TIMEOUT_MS);
+
+    try {
+      let upstream: globalThis.Response | null = null;
+      for (let hops = 0; hops < 4; hops++) {
+        upstream = await fetch(currentUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            Accept: 'application/pdf, application/octet-stream, */*',
+            'Accept-Language': 'vi-VN,vi;q=0.9',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Referer: `${currentUrl.origin}/`,
+          },
+        });
+
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const location = upstream.headers.get('location');
+          if (!location) break;
+          let resolvedNext: URL;
+          try {
+            resolvedNext = new URL(location, currentUrl);
+          } catch {
+            res.status(422).json({ error: 'Chuyển hướng từ nhà cung cấp không hợp lệ.', requiresPortal: true });
+            return;
+          }
+          const validatedNext = isAllowedProviderPdfUrl(resolvedNext.toString());
+          if (!validatedNext) {
+            res.status(422).json({
+              error: 'Tên miền chuyển hướng không nằm trong danh sách nhà cung cấp hóa đơn hợp lệ.',
+              requiresPortal: true,
+            });
+            return;
+          }
+          currentUrl = validatedNext;
+          continue;
+        }
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        res.status(422).json({
+          error: `Cổng nhà cung cấp phản hồi HTTP ${upstream?.status ?? 502} (có thể yêu cầu nhập Captcha trực tiếp).`,
+          requiresPortal: true,
+        });
+        return;
+      }
+
+      const contentLen = Number(upstream.headers.get('content-length') || '0');
+      if (contentLen > MAX_PROVIDER_PDF_BYTES) {
+        res.status(413).json({ error: 'Tệp PDF vượt quá giới hạn kích thước 15 MB.', requiresPortal: true });
+        return;
+      }
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.length > MAX_PROVIDER_PDF_BYTES) {
+        res.status(413).json({ error: 'Tệp PDF vượt quá giới hạn kích thước 15 MB.', requiresPortal: true });
+        return;
+      }
+
+      if (!isPdfBuffer(buf)) {
+        res.status(422).json({
+          error: 'Cổng nhà cung cấp yêu cầu xác nhận Captcha hoặc trả về trang tra cứu thay vì file PDF trực tiếp.',
+          requiresPortal: true,
+        });
+        return;
+      }
+
+      res
+        .status(200)
+        .setHeader('Content-Type', 'application/pdf')
+        .setHeader('X-Content-Type-Options', 'nosniff')
+        .setHeader('X-PDF-Source', 'PROVIDER_DIRECT')
+        .send(buf);
+    } catch (err) {
+      const e = err as Error & { name?: string };
+      if (e?.name === 'AbortError') {
+        res.status(504).json({
+          error: 'Cổng nhà cung cấp hóa đơn phản hồi quá chậm khi tải PDF.',
+          requiresPortal: true,
+        });
+        return;
+      }
+      res.status(422).json({
+        error: 'Không thể tải trực tiếp PDF từ cổng nhà cung cấp (sẽ chuyển sang bản thể hiện TT78).',
+        requiresPortal: true,
+      });
+    } finally {
+      clearTimeout(timer);
     }
   });
 

@@ -19,6 +19,15 @@ import {
 import { add, D, isNeg, isPos, isZero, parseLocaleDecimal, roundVND, sub, toStr } from '../utils/decimal';
 import { extractReferenceTag, suggestLineClassification } from '../utils/industryPresets';
 import {
+  buildNotice04FileName,
+  buildTaxInvoicePdfFileName,
+  extractProviderInfoFromXmlDoc,
+  generateNotice04PdfBlob,
+  generateNotice04Xml,
+  getNotice04NatureLabel,
+  getTaxInvoicePdfSubFolder,
+} from '../utils/invoiceProviderAndNotice';
+import {
   createId,
   formatDisplayDate,
   makeInvoiceUniqueKey,
@@ -229,6 +238,10 @@ export function parseSingleInvoiceXml(
   }
 
   const mccqt = getFirstTagText(doc, ['MCCQT']);
+  const providerInfo = extractProviderInfoFromXmlDoc(doc, sellerMst);
+  const refSer = getFirstTagText(tthdlQuan, ['KHHDCLQuan']) || undefined;
+  const refNo = getFirstTagText(tthdlQuan, ['SHDCLQuan']) || undefined;
+  const refDate = parseXmlInvoiceDate(getFirstTagText(tthdlQuan, ['NLHDCLQuan'])) || undefined;
 
   return {
     id: createId('taxinv'),
@@ -257,6 +270,20 @@ export function parseSingleInvoiceXml(
     hasDetailLines: lines.length > 0,
     lines,
     rawXml: xmlText,
+    providerInfo,
+    notice04:
+      tchDon === 1 || tchDon === 2
+        ? {
+            hasNotice: true,
+            noticeDate: invoiceDate || new Date().toISOString().slice(0, 10),
+            natureCode: tchDon === 1 ? 3 : 2,
+            natureLabel: getNotice04NatureLabel(tchDon === 1 ? 3 : 2),
+            reason: gdtNote,
+            relatedSerialNo: refSer,
+            relatedInvoiceNo: refNo,
+            relatedInvoiceDate: refDate,
+          }
+        : undefined,
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -912,6 +939,117 @@ export async function downloadTaxInvoicesXmlZip(
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
   return withXml.length;
+}
+
+export function downloadBlobFile(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Package Form 04/SS-HĐĐT files (both XML & PDF per invoice plus a combined summary XML/PDF)
+ * into a single ZIP archive when no local backup folder is connected.
+ */
+export async function downloadNotice04BundleZip(params: {
+  invoices: TaxInvoiceRecord[];
+  taxpayerName: string;
+  taxpayerMst: string;
+}): Promise<number> {
+  const { invoices, taxpayerName, taxpayerMst } = params;
+  if (invoices.length === 0) return 0;
+
+  const zip = new JSZip();
+  const safeRootMst = (taxpayerMst || '').trim().replace(/[^A-Za-z0-9-]/g, '');
+  const dirPrefix = safeRootMst ? `${safeRootMst}/Mau04_TBSS` : 'Mau04_TBSS';
+  const used = new Set<string>();
+
+  for (const inv of invoices) {
+    const xmlStr =
+      inv.notice04?.rawNoticeXml ||
+      generateNotice04Xml({
+        invoices: [inv],
+        taxpayerName: inv.sellerName || taxpayerName,
+        taxpayerMst: inv.sellerMst || taxpayerMst,
+      });
+    const pdfBlob = generateNotice04PdfBlob({
+      invoices: [inv],
+      taxpayerName: inv.sellerName || taxpayerName,
+      taxpayerMst: inv.sellerMst || taxpayerMst,
+    });
+
+    const xmlName = buildNotice04FileName(inv, 'xml');
+    const pdfName = buildNotice04FileName(inv, 'pdf');
+    let xmlPath = `${dirPrefix}/${xmlName}`;
+    let pdfPath = `${dirPrefix}/${pdfName}`;
+    let dup = 2;
+    while (used.has(xmlPath)) {
+      xmlPath = `${dirPrefix}/${xmlName.replace(/\.xml$/i, '')}_${dup}.xml`;
+      pdfPath = `${dirPrefix}/${pdfName.replace(/\.pdf$/i, '')}_${dup}.pdf`;
+      dup++;
+    }
+    used.add(xmlPath);
+    zip.file(xmlPath, xmlStr);
+    zip.file(pdfPath, pdfBlob);
+  }
+
+  // Also include a combined Form 04/SS-HĐĐT summary XML & PDF if multiple invoices selected
+  if (invoices.length > 1) {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const combinedXml = generateNotice04Xml({ invoices, taxpayerName, taxpayerMst });
+    const combinedPdf = generateNotice04PdfBlob({ invoices, taxpayerName, taxpayerMst });
+    zip.file(`${dirPrefix}/04SS_TongHop_${safeRootMst || 'DN'}_${stamp}.xml`, combinedXml);
+    zip.file(`${dirPrefix}/04SS_TongHop_${safeRootMst || 'DN'}_${stamp}.pdf`, combinedPdf);
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const stamp = new Date().toISOString().slice(0, 10);
+  downloadBlobFile(
+    zipBlob,
+    safeRootMst ? `Mau04_TBSS_${safeRootMst}_${stamp}.zip` : `Mau04_TBSS_${stamp}.zip`
+  );
+  return invoices.length;
+}
+
+/**
+ * Package generated or supplier-fetched PDF invoice representations into a single organized ZIP.
+ */
+export async function downloadInvoicePdfsZip(params: {
+  items: { record: TaxInvoiceRecord; pdfBlob: Blob }[];
+  companyMst?: string;
+}): Promise<number> {
+  const { items, companyMst } = params;
+  if (items.length === 0) return 0;
+
+  const zip = new JSZip();
+  const safeRootMst = (companyMst || '').trim().replace(/[^A-Za-z0-9-]/g, '');
+  const used = new Set<string>();
+
+  for (const { record, pdfBlob } of items) {
+    const subFolder = getTaxInvoicePdfSubFolder(record.type);
+    const dirPrefix = safeRootMst ? `${safeRootMst}/${subFolder}` : subFolder;
+    const baseName = buildTaxInvoicePdfFileName(record);
+    let entryPath = `${dirPrefix}/${baseName}`;
+    let dup = 2;
+    while (used.has(entryPath)) {
+      entryPath = `${dirPrefix}/${baseName.replace(/\.pdf$/i, '')}_${dup++}.pdf`;
+    }
+    used.add(entryPath);
+    zip.file(entryPath, pdfBlob);
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const stamp = new Date().toISOString().slice(0, 10);
+  downloadBlobFile(
+    zipBlob,
+    safeRootMst ? `HoaDon_PDF_${safeRootMst}_${stamp}.zip` : `HoaDon_PDF_${stamp}.zip`
+  );
+  return items.length;
 }
 
 function detectNatureFromTaxLine(line: TaxInvoiceLineItem): NatureEffect {

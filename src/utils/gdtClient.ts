@@ -4,9 +4,17 @@ import {
   InvoiceType,
   TaxInvoiceGdtStatus,
   TaxInvoiceLineItem,
+  TaxInvoiceNotice04Info,
+  TaxInvoiceProviderInfo,
   TaxInvoiceRecord,
 } from '../types/inventory';
 import { add, D, parseLocaleDecimal, roundVND, toStr } from './decimal';
+import {
+  buildNotice04FromGdtResponse,
+  extractProviderInfoFromFields,
+  KeyValuePair,
+  mergeProviderInfo,
+} from './invoiceProviderAndNotice';
 import { createId, makeInvoiceUniqueKey, normalizeSpaces } from './normalize';
 
 export interface GdtCaptchaResponse {
@@ -33,9 +41,31 @@ export interface GdtFetchProgress {
   statusNote?: string;
 }
 
-export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v4 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
-// Hướng dẫn: Mở Worker tại dash.cloudflare.com -> Dán đè mã v4 này -> Deploy -> Dán URL vào app.
+export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v5 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
+// Hỗ trợ: Đăng nhập, tải Hóa đơn, XML gốc, Mẫu 04/SS-HĐĐT và tải trực tiếp PDF từ nhà cung cấp HĐĐT.
+// Hướng dẫn: Mở Worker tại dash.cloudflare.com -> Dán đè mã v5 này -> Deploy -> Dán URL vào app.
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
+const ALLOWED_PDF_DOMAINS = [
+  'meinvoice.vn','misa.vn','ehoadon.vn','bkav.com.vn','sinvoice.viettel.vn','vinvoice.viettel.vn',
+  'vnpt-invoice.com.vn','easyinvoice.vn','easyinvoice.com.vn','einvoice.vn','einvoice.com.vn',
+  'minvoice.vn','minvoice.com.vn','fpt.com.vn','cyberbill.vn','mobifoneinvoice.vn','matbao.in',
+  'matbao.net','hoadon.vn','hoadondientu.vn','efy.com.vn','ihoadon.vn','ts24.com.vn','smartvas.vn',
+  'vietinvoice.vn','hilo.com.vn','newinvoice.vn','fast.com.vn','bravo.com.vn','vin-hoadon.com',
+  'vinhoadon.com','xcyber.vn','cyberlotus.com','acman.vn','softdreams.vn','thaison.vn'
+];
+
+function isAllowedPdfUrl(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    const h = u.hostname.toLowerCase().replace(/\\.$/, '');
+    if (!h || h === 'localhost' || /^\\d+\\.\\d+\\.\\d+\\.\\d+$/.test(h) || h.includes(':')) return null;
+    if (!ALLOWED_PDF_DOMAINS.some((d) => h === d || h.endsWith('.' + d))) return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
 
 function corsHeaders(origin) {
   return {
@@ -74,7 +104,7 @@ export default {
 
     try {
       if (p === '/health' || p === '/') {
-        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 4, target: GDT_BASE }), {
+        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 5, target: GDT_BASE }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
         });
       }
@@ -152,6 +182,82 @@ export default {
             'Content-Type': r.headers.get('content-type') || 'application/octet-stream',
             ...corsHeaders(origin),
           },
+        });
+      }
+
+      if (p === '/notice-04' && request.method === 'GET') {
+        const sco = url.searchParams.get('sco') === '1';
+        const qs = new URLSearchParams({
+          nbmst: url.searchParams.get('nbmst') || '',
+          khhdon: url.searchParams.get('khhdon') || '',
+          shdon: url.searchParams.get('shdon') || '',
+          khmshdon: url.searchParams.get('khmshdon') || '',
+        });
+        const detailPath = (sco ? '/sco-query/invoices/detail?' : '/query/invoices/detail?') + qs.toString();
+        const relPath = (sco ? '/sco-query/invoices/related-invoices?' : '/query/invoices/related-invoices?') + qs.toString();
+        const [dRes, rRes] = await Promise.all([
+          fetch(GDT_BASE + detailPath, { headers: gdtHeaders(auth) }),
+          fetch(GDT_BASE + relPath, { headers: gdtHeaders(auth) }).catch(() => null),
+        ]);
+        if (dRes.status === 401 || rRes?.status === 401) {
+          return new Response(JSON.stringify({ error: 'Phiên đăng nhập Tổng cục Thuế đã hết hạn.' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+          });
+        }
+        const detail = dRes.ok ? await dRes.json().catch(() => null) : null;
+        const related = rRes && rRes.ok ? await rRes.json().catch(() => null) : null;
+        return new Response(JSON.stringify({ ok: true, detail, related }), {
+          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+        });
+      }
+
+      if (p === '/provider-pdf' && request.method === 'GET') {
+        let target = isAllowedPdfUrl(url.searchParams.get('url') || '');
+        if (!target) {
+          return new Response(JSON.stringify({ error: 'Tên miền nhà cung cấp không hợp lệ.', requiresPortal: true }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+          });
+        }
+        let upstream = null;
+        for (let hop = 0; hop < 4; hop++) {
+          upstream = await fetch(target.toString(), {
+            method: 'GET',
+            redirect: 'manual',
+            headers: { Accept: 'application/pdf, */*', Referer: target.origin + '/' },
+          });
+          if (upstream.status >= 300 && upstream.status < 400) {
+            const loc = upstream.headers.get('location');
+            if (!loc) break;
+            target = isAllowedPdfUrl(new URL(loc, target).toString());
+            if (!target) {
+              return new Response(JSON.stringify({ error: 'Chuyển hướng không hợp lệ.', requiresPortal: true }), {
+                status: 422,
+                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+              });
+            }
+            continue;
+          }
+          break;
+        }
+        if (!upstream || !upstream.ok) {
+          return new Response(JSON.stringify({ error: 'Nhà cung cấp yêu cầu Captcha hoặc không hỗ trợ tải PDF trực tiếp.', requiresPortal: true }), {
+            status: 422,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+          });
+        }
+        const ab = await upstream.arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        if (bytes.length < 5 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46 || bytes[4] !== 0x2d) {
+          return new Response(JSON.stringify({ error: 'Phản hồi không phải tệp PDF gốc.', requiresPortal: true }), {
+            status: 422,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+          });
+        }
+        return new Response(ab, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf', ...corsHeaders(origin) },
         });
       }
 
@@ -467,10 +573,14 @@ export async function checkGdtProxyHealth(
           ok: false,
           outdatedWorker: true,
           message:
-            'Cloudflare Worker của bạn đang chạy phiên bản cũ (gửi sắp xếp nhiều trường gây lỗi khi tải danh sách hóa đơn). Hãy nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v4 mới và nhấn Deploy lại trên Cloudflare!',
+            'Cloudflare Worker của bạn đang chạy phiên bản cũ. Hãy nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v5 mới và nhấn Deploy lại trên Cloudflare!',
         };
       }
-      return { ok: true, message: 'Kết nối cổng trung chuyển v4 sẵn sàng (hoadondientu.gdt.gov.vn/api).' };
+      const verLabel = data.version && data.version >= 5 ? 'v5' : `v${data.version || 4}`;
+      return {
+        ok: true,
+        message: `Kết nối cổng trung chuyển ${verLabel} sẵn sàng (hoadondientu.gdt.gov.vn/api).`,
+      };
     }
     return { ok: false, message: 'Cổng trung chuyển trả về phản hồi không hợp lệ.' };
   } catch (err) {
@@ -620,6 +730,12 @@ interface RawGdtLine {
   stckhau?: number | string;
 }
 
+interface RawGdtExtraItem {
+  ttruong?: string;
+  kdlieu?: string;
+  dlieu?: unknown;
+}
+
 interface RawGdtInvoice {
   nbmst?: string;
   nbten?: string;
@@ -638,7 +754,34 @@ interface RawGdtInvoice {
   ttxly?: number;
   mhdon?: string;
   gchu?: string;
+  msttcgp?: string;
+  ttkhac?: RawGdtExtraItem[];
+  nbttkhac?: RawGdtExtraItem[];
+  tctbao?: number;
+  ntbao?: string;
+  ldo?: string;
+  tencqt?: string;
+  mcqt?: string;
+  khhdclquan?: string;
+  shdclquan?: string;
+  tdhdclquan?: string;
   hdhhdvu?: RawGdtLine[];
+}
+
+function collectGdtExtraPairs(raw: RawGdtInvoice): KeyValuePair[] {
+  const pairs: KeyValuePair[] = [];
+  const pushArr = (arr?: RawGdtExtraItem[]) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue;
+      const k = String(item.ttruong ?? '').trim();
+      const v = item.dlieu !== null && item.dlieu !== undefined ? String(item.dlieu).trim() : '';
+      if (k || v) pairs.push({ key: k, value: v });
+    }
+  };
+  pushArr(raw.ttkhac);
+  pushArr(raw.nbttkhac);
+  return pairs;
 }
 
 export function mapGdtLines(rawLines?: RawGdtLine[]): TaxInvoiceLineItem[] {
@@ -705,7 +848,14 @@ export function mapRawGdtInvoiceToRecord(
     totalPayment = toStr(roundVND(add(totalAmount, totalTax)));
   }
 
-  return {
+  const providerInfo = extractProviderInfoFromFields({
+    providerMst: raw.msttcgp ? String(raw.msttcgp) : undefined,
+    sellerMst,
+    extraPairs: collectGdtExtraPairs(raw),
+    noteText: raw.gchu ? String(raw.gchu) : undefined,
+  });
+
+  const baseRecord: TaxInvoiceRecord = {
     id: createId('taxinv'),
     companyId,
     uniqueKey: makeInvoiceUniqueKey(companyId, type, partnerMst, serialNo, invoiceNo),
@@ -733,8 +883,26 @@ export function mapRawGdtInvoiceToRecord(
     gdtNote: raw.gchu ? normalizeSpaces(String(raw.gchu)) : undefined,
     hasDetailLines: lines.length > 0,
     lines,
+    providerInfo,
     fetchedAt: new Date().toISOString(),
   };
+
+  if (
+    raw.tctbao ||
+    raw.ntbao ||
+    raw.ldo ||
+    raw.shdclquan ||
+    baseRecord.gdtStatus === 'CANCELLED' ||
+    baseRecord.gdtStatus === 'REPLACED' ||
+    baseRecord.gdtStatus === 'ADJUSTED'
+  ) {
+    baseRecord.notice04 = buildNotice04FromGdtResponse(baseRecord, {
+      detail: raw as unknown as Record<string, unknown>,
+      related: null,
+    });
+  }
+
+  return baseRecord;
 }
 
 async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -805,7 +973,15 @@ export async function fetchGdtInvoiceDetail(
   sco = false,
   signal?: AbortSignal,
   onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void
-): Promise<{ lines: TaxInvoiceLineItem[]; sellerAddress?: string; buyerAddress?: string; gdtNote?: string }> {
+): Promise<{
+  lines: TaxInvoiceLineItem[];
+  sellerAddress?: string;
+  buyerAddress?: string;
+  gdtNote?: string;
+  providerInfo?: TaxInvoiceProviderInfo;
+  notice04?: TaxInvoiceNotice04Info;
+  rawDetail?: Record<string, unknown>;
+}> {
   const base = getProxyBaseUrl(config);
   const qs = new URLSearchParams({
     nbmst: inv.sellerMst,
@@ -834,12 +1010,137 @@ export async function fetchGdtInvoiceDetail(
     throw new Error(`Không tải được chi tiết hóa đơn ${inv.serialNo}-${inv.invoiceNo} (HTTP ${res.status}).`);
   }
   const data = (await res.json()) as RawGdtInvoice;
+  const providerInfo = extractProviderInfoFromFields({
+    providerMst: data.msttcgp ? String(data.msttcgp) : undefined,
+    sellerMst: inv.sellerMst,
+    extraPairs: collectGdtExtraPairs(data),
+    noteText: data.gchu ? String(data.gchu) : undefined,
+  });
+  const hasNoticeFields = Boolean(
+    data.tctbao || data.ntbao || data.ldo || data.shdclquan || data.khhdclquan
+  );
+  const notice04: TaxInvoiceNotice04Info | undefined = hasNoticeFields
+    ? {
+        hasNotice: true,
+        noticeDate: data.ntbao ? parseGdtIsoDate(String(data.ntbao)) || undefined : undefined,
+        natureCode: data.tctbao ? Number(data.tctbao) : undefined,
+        reason: data.ldo ? normalizeSpaces(String(data.ldo)) : undefined,
+        taxAuthorityName: data.tencqt ? normalizeSpaces(String(data.tencqt)) : undefined,
+        taxAuthorityCode: data.mcqt ? normalizeSpaces(String(data.mcqt)) : undefined,
+        relatedSerialNo: data.khhdclquan ? normalizeSpaces(String(data.khhdclquan)) : undefined,
+        relatedInvoiceNo: data.shdclquan ? normalizeSpaces(String(data.shdclquan)) : undefined,
+        relatedInvoiceDate: data.tdhdclquan ? parseGdtIsoDate(String(data.tdhdclquan)) || undefined : undefined,
+      }
+    : undefined;
   return {
     lines: mapGdtLines(data.hdhhdvu),
     sellerAddress: data.nbdchi ? normalizeSpaces(String(data.nbdchi)) : undefined,
     buyerAddress: data.nmdchi ? normalizeSpaces(String(data.nmdchi)) : undefined,
     gdtNote: data.gchu ? normalizeSpaces(String(data.gchu)) : undefined,
+    providerInfo,
+    notice04,
+    rawDetail: data as unknown as Record<string, unknown>,
   };
+}
+
+/**
+ * Query Form 04/SS-HĐĐT error notices & related replacement/adjustment invoices from GDT
+ * via `/notice-04` (falls back gracefully to `/invoice-detail` if an older Worker v4 is configured).
+ */
+export async function fetchGdtNotice04(
+  config: GdtProxyConfig,
+  token: string,
+  inv: TaxInvoiceRecord,
+  sco = false,
+  signal?: AbortSignal
+): Promise<{ notice04: TaxInvoiceNotice04Info; providerInfo?: TaxInvoiceProviderInfo }> {
+  const base = getProxyBaseUrl(config);
+  const qs = new URLSearchParams({
+    nbmst: inv.sellerMst,
+    khhdon: inv.serialNo,
+    shdon: inv.invoiceNo,
+    khmshdon: inv.templateCode || '1',
+    ...(sco ? { sco: '1' } : {}),
+  });
+
+  const res = await fetchGdtWithRetry(
+    `${base}/notice-04?${qs.toString()}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    { maxRetries: 2, signal }
+  );
+
+  if (res.status === 401) {
+    throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+
+  if (res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as {
+      detail?: RawGdtInvoice | null;
+      related?: unknown;
+    };
+    const detail = payload.detail ?? undefined;
+    const providerInfo = detail
+      ? extractProviderInfoFromFields({
+          providerMst: detail.msttcgp ? String(detail.msttcgp) : undefined,
+          sellerMst: inv.sellerMst,
+          extraPairs: collectGdtExtraPairs(detail),
+          noteText: detail.gchu ? String(detail.gchu) : undefined,
+        })
+      : undefined;
+    const notice04 = buildNotice04FromGdtResponse(inv, {
+      detail: (detail as unknown as Record<string, unknown>) ?? null,
+      related: payload.related ?? null,
+    });
+    return { notice04, providerInfo: mergeProviderInfo(inv.providerInfo, providerInfo) };
+  }
+
+  // Fallback for Worker v4 (without /notice-04 route): use /invoice-detail
+  const detailRes = await fetchGdtInvoiceDetail(config, token, inv, sco, signal);
+  const notice04 = buildNotice04FromGdtResponse(inv, {
+    detail: detailRes.rawDetail ?? null,
+    related: null,
+  });
+  return { notice04, providerInfo: mergeProviderInfo(inv.providerInfo, detailRes.providerInfo) };
+}
+
+/**
+ * Attempt to download the supplier's genuine PDF file via the SSRF-protected proxy endpoint.
+ * Returns a verified PDF Blob if successful, or null if the provider portal requires Captcha / manual download.
+ */
+export async function fetchProviderPdfViaProxy(
+  config: GdtProxyConfig,
+  directPdfUrl: string,
+  signal?: AbortSignal
+): Promise<Blob | null> {
+  if (!directPdfUrl || !directPdfUrl.startsWith('https://')) return null;
+  try {
+    const base = getProxyBaseUrl(config);
+    const res = await fetchWithTimeout(
+      `${base}/provider-pdf?url=${encodeURIComponent(directPdfUrl)}`,
+      { method: 'GET' },
+      18000,
+      signal
+    );
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (
+      bytes.length < 5 ||
+      bytes[0] !== 0x25 ||
+      bytes[1] !== 0x50 ||
+      bytes[2] !== 0x44 ||
+      bytes[3] !== 0x46 ||
+      bytes[4] !== 0x2d
+    ) {
+      return null;
+    }
+    return new Blob([buf], { type: 'application/pdf' });
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchGdtInvoiceXml(
@@ -1141,6 +1442,21 @@ export async function fetchGdtInvoicesRange(params: {
         if (detail.sellerAddress) target.record.sellerAddress = detail.sellerAddress;
         if (detail.buyerAddress) target.record.buyerAddress = detail.buyerAddress;
         if (detail.gdtNote) target.record.gdtNote = detail.gdtNote;
+        if (detail.providerInfo) {
+          target.record.providerInfo = mergeProviderInfo(target.record.providerInfo, detail.providerInfo);
+        }
+        if (
+          detail.rawDetail &&
+          (detail.rawDetail.tctbao ||
+            detail.rawDetail.ntbao ||
+            detail.rawDetail.ldo ||
+            detail.rawDetail.shdclquan)
+        ) {
+          target.record.notice04 = buildNotice04FromGdtResponse(target.record, {
+            detail: detail.rawDetail,
+            related: null,
+          });
+        }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError' || signal?.aborted) {
           aborted = true;

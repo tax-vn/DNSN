@@ -206,6 +206,31 @@ export interface TaxInvoiceLineItem {
   accountingClass?: LineType; // Người dùng phân loại: INVENTORY (Nhập kho) | EXPENSE (Chi phí) | SERVICE | NOTE
 }
 
+export interface TaxInvoiceNotice04Info {
+  hasNotice: boolean;
+  noticeNo?: string; // Số thông báo 04/SS-HĐĐT
+  noticeDate?: string; // YYYY-MM-DD (ntbao)
+  natureCode?: number; // 1: Hủy, 2: Điều chỉnh, 3: Thay thế, 4: Giải trình
+  natureLabel?: string;
+  reason?: string; // Lý do sai sót (ldo)
+  taxAuthorityName?: string;
+  taxAuthorityCode?: string;
+  cqtStatus?: string; // Trạng thái tiếp nhận từ CQT
+  relatedSerialNo?: string;
+  relatedInvoiceNo?: string;
+  relatedInvoiceDate?: string;
+  rawNoticeXml?: string;
+  fetchedAt?: string;
+}
+
+export interface TaxInvoiceProviderInfo {
+  providerMst?: string; // MST tổ chức cung cấp giải pháp HĐĐT (msttcgp / <MSTTCGP>)
+  providerName?: string; // Tên nhà cung cấp (MISA meInvoice, Viettel S-Invoice, VNPT-Invoice, ...)
+  lookupUrl?: string; // Link cổng tra cứu của nhà cung cấp (đã xác thực http/https)
+  lookupCode?: string; // Mã tra cứu / Mã nhận hóa đơn / Fkey / TransactionID
+  directPdfUrl?: string; // Đường dẫn tải trực tiếp PDF của nhà cung cấp (nếu có)
+}
+
 export interface TaxInvoiceRecord {
   id: string;
   companyId: string;
@@ -235,6 +260,8 @@ export interface TaxInvoiceRecord {
   hasDetailLines: boolean;
   lines: TaxInvoiceLineItem[];
   rawXml?: string;
+  notice04?: TaxInvoiceNotice04Info;
+  providerInfo?: TaxInvoiceProviderInfo;
   fetchedAt: string;
 }
 
