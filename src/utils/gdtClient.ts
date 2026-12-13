@@ -30,6 +30,7 @@ export interface GdtFetchProgress {
   fetchedInvoices: number;
   detailCurrent: number;
   detailTotal: number;
+  statusNote?: string;
 }
 
 export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v4 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
@@ -202,12 +203,20 @@ export function isoToDmy(iso: string): string {
 }
 
 /**
- * Automatically split any date range > 31 days into sequential chunks <= maxDays (default 31 days)
- * to comply with hoadondientu.gdt.gov.vn query limits.
+ * Automatically split any date range into strict single-calendar-month chunks
+ * (e.g. 01/01–31/01, 01/02–28/02, 01/03–31/03, 01/04–30/04, ...)
+ * so every query strictly satisfies hoadondientu.gdt.gov.vn's "không được lớn hơn 1 tháng" limit,
+ * including February (28/29 days) and 30-day months.
  */
-export function splitDateRangeIntoChunks(fromIso: string, toIso: string, maxDays = 31): GdtDateChunk[] {
-  const start = new Date(`${fromIso}T00:00:00`);
-  const end = new Date(`${toIso}T00:00:00`);
+export function splitDateRangeIntoChunks(fromIso: string, toIso: string): GdtDateChunk[] {
+  const fParts = fromIso.slice(0, 10).split('-').map(Number);
+  const tParts = toIso.slice(0, 10).split('-').map(Number);
+  if (fParts.length !== 3 || tParts.length !== 3 || fParts.some(Number.isNaN) || tParts.some(Number.isNaN)) {
+    return [];
+  }
+
+  const start = new Date(fParts[0], fParts[1] - 1, fParts[2]);
+  const end = new Date(tParts[0], tParts[1] - 1, tParts[2]);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
     return [];
   }
@@ -220,12 +229,13 @@ export function splitDateRangeIntoChunks(fromIso: string, toIso: string, maxDays
   };
 
   const chunks: GdtDateChunk[] = [];
-  let cursor = new Date(start.getTime());
+  let cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
 
   while (cursor <= end) {
-    const chunkEnd = new Date(cursor.getTime());
-    chunkEnd.setDate(chunkEnd.getDate() + (maxDays - 1));
-    const effectiveEnd = chunkEnd > end ? new Date(end.getTime()) : chunkEnd;
+    // Last day of the cursor's calendar month (automatically handles 28/29/30/31-day months)
+    const monthEnd = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0);
+    const effectiveEnd =
+      monthEnd > end ? new Date(end.getFullYear(), end.getMonth(), end.getDate()) : monthEnd;
 
     const fIso = fmtIso(cursor);
     const tIso = fmtIso(effectiveEnd);
@@ -236,8 +246,8 @@ export function splitDateRangeIntoChunks(fromIso: string, toIso: string, maxDays
       toDmy: isoToDmy(tIso),
     });
 
-    cursor = new Date(effectiveEnd.getTime());
-    cursor.setDate(cursor.getDate() + 1);
+    // Advance to the next calendar day (which is the 1st of the next month unless effectiveEnd === end)
+    cursor = new Date(effectiveEnd.getFullYear(), effectiveEnd.getMonth(), effectiveEnd.getDate() + 1);
   }
 
   return chunks;
@@ -727,12 +737,74 @@ export function mapRawGdtInvoiceToRecord(
   };
 }
 
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = window.setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+/**
+ * Fetches a GDT proxy endpoint with automatic exponential backoff on HTTP 429 (Too Many Requests)
+ * and transient gateway errors (502/503/504), while remaining instantly cancellable via AbortSignal.
+ */
+async function fetchGdtWithRetry(
+  url: string,
+  init: RequestInit,
+  options?: {
+    maxRetries?: number;
+    signal?: AbortSignal;
+    onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void;
+  }
+): Promise<Response> {
+  const maxRetries = options?.maxRetries ?? 3;
+  const signal = options?.signal;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetch(url, { ...init, signal });
+    const isRateLimited = res.status === 429;
+    const isTransientGateway = res.status === 502 || res.status === 503 || res.status === 504;
+
+    if ((!isRateLimited && !isTransientGateway) || attempt >= maxRetries) {
+      return res;
+    }
+
+    // Respect Retry-After header when provided, otherwise gentle exponential backoff (3s -> 6s -> 12s)
+    const retryAfterRaw = res.headers.get('Retry-After');
+    const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
+    const baseDelaySec = isRateLimited ? 3 * Math.pow(2, attempt) : 2 * Math.pow(2, attempt);
+    const waitSec =
+      Number.isFinite(retryAfterSec) && retryAfterSec > 0
+        ? Math.min(Math.max(Math.ceil(retryAfterSec), 2), 15)
+        : Math.min(baseDelaySec, 15);
+
+    options?.onRetryWait?.(res.status, waitSec, attempt + 1, maxRetries);
+    await sleepAbortable(waitSec * 1000, signal);
+    if (signal?.aborted) {
+      return res;
+    }
+  }
+
+  return fetch(url, { ...init, signal });
+}
+
 export async function fetchGdtInvoiceDetail(
   config: GdtProxyConfig,
   token: string,
   inv: Pick<TaxInvoiceRecord, 'sellerMst' | 'serialNo' | 'invoiceNo' | 'templateCode'>,
   sco = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void
 ): Promise<{ lines: TaxInvoiceLineItem[]; sellerAddress?: string; buyerAddress?: string; gdtNote?: string }> {
   const base = getProxyBaseUrl(config);
   const qs = new URLSearchParams({
@@ -742,14 +814,22 @@ export async function fetchGdtInvoiceDetail(
     khmshdon: inv.templateCode || '1',
     ...(sco ? { sco: '1' } : {}),
   });
-  const res = await fetch(`${base}/invoice-detail?${qs.toString()}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
-    signal,
-  });
+  const res = await fetchGdtWithRetry(
+    `${base}/invoice-detail?${qs.toString()}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    { maxRetries: 3, signal, onRetryWait }
+  );
   if (!res.ok) {
     if (res.status === 401) {
       throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+    if (res.status === 429) {
+      throw new Error(
+        `Cổng Thuế tạm giới hạn tốc độ tải chi tiết hóa đơn ${inv.serialNo}-${inv.invoiceNo} (HTTP 429).`
+      );
     }
     throw new Error(`Không tải được chi tiết hóa đơn ${inv.serialNo}-${inv.invoiceNo} (HTTP ${res.status}).`);
   }
@@ -778,14 +858,20 @@ export async function fetchGdtInvoiceXml(
     ...(sco ? { sco: '1' } : {}),
   });
 
-  const res = await fetch(`${base}/export-xml?${qs.toString()}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
-    signal,
-  });
+  const res = await fetchGdtWithRetry(
+    `${base}/export-xml?${qs.toString()}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    { maxRetries: 3, signal }
+  );
   if (!res.ok) {
     if (res.status === 401) {
       throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+    if (res.status === 429) {
+      throw new Error('Cổng Tổng cục Thuế đang giới hạn tốc độ tải XML (HTTP 429). Vui lòng đợi ít giây rồi thử lại.');
     }
     throw new Error(`Không tải được file XML gốc hóa đơn ${inv.serialNo}-${inv.invoiceNo} (HTTP ${res.status}).`);
   }
@@ -812,10 +898,6 @@ export async function fetchGdtInvoiceXml(
   return text;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export async function fetchGdtInvoicesRange(params: {
   config: GdtProxyConfig;
   token: string;
@@ -828,6 +910,7 @@ export async function fetchGdtInvoicesRange(params: {
   includeSco?: boolean;
   signal?: AbortSignal;
   onProgress?: (p: GdtFetchProgress) => void;
+  onPartialErrorSave?: (records: TaxInvoiceRecord[]) => Promise<void> | void;
 }): Promise<{ records: TaxInvoiceRecord[]; chunkCount: number; aborted: boolean; scoSkippedChunks: number }> {
   const {
     config,
@@ -841,10 +924,11 @@ export async function fetchGdtInvoicesRange(params: {
     includeSco = false,
     signal,
     onProgress,
+    onPartialErrorSave,
   } = params;
 
   const base = getProxyBaseUrl(config);
-  const chunks = splitDateRangeIntoChunks(fromDate, toDate, 31);
+  const chunks = splitDateRangeIntoChunks(fromDate, toDate);
   if (chunks.length === 0) {
     throw new Error('Khoảng ngày tải hóa đơn không hợp lệ.');
   }
@@ -862,112 +946,155 @@ export async function fetchGdtInvoicesRange(params: {
   let aborted = false;
   let scoSkippedChunks = 0;
 
-  for (let i = 0; i < chunks.length; i++) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const chunk = chunks[i];
-    const rangeLabel = `${chunk.fromDmy} – ${chunk.toDmy}`;
-
-    for (const isSco of scoModes) {
+  try {
+    for (let i = 0; i < chunks.length; i++) {
       if (signal?.aborted) {
         aborted = true;
         break;
       }
+      const chunk = chunks[i];
+      const rangeLabel = `${chunk.fromDmy} – ${chunk.toDmy}`;
 
-      const modeTag = isSco ? ' [Máy tính tiền]' : '';
-      let stateCursor: string | null = null;
-      let pageGuard = 0;
-
-      while (pageGuard < 40) {
+      for (const isSco of scoModes) {
         if (signal?.aborted) {
           aborted = true;
           break;
         }
-        pageGuard++;
 
-        onProgress?.({
-          phase: 'LIST',
-          chunkIndex: i + 1,
-          totalChunks: chunks.length,
-          currentRangeLabel: `${rangeLabel}${modeTag}`,
-          fetchedInvoices: byKey.size,
-          detailCurrent: 0,
-          detailTotal: 0,
-        });
+        const modeTag = isSco ? ' [Máy tính tiền]' : '';
+        let stateCursor: string | null = null;
+        let pageGuard = 0;
 
-        const qs = new URLSearchParams({
-          type: apiType,
-          fromDate: chunk.fromDmy,
-          toDate: chunk.toDmy,
-          size: '50',
-          ...(isSco ? { sco: '1' } : {}),
-          ...(stateCursor ? { state: stateCursor } : {}),
-        });
-
-        let res: Response;
-        try {
-          res = await fetch(`${base}/invoices?${qs.toString()}`, {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${token}` },
-            signal,
-          });
-        } catch (err) {
-          if (signal?.aborted || (err as Error)?.name === 'AbortError') {
+        while (pageGuard < 40) {
+          if (signal?.aborted) {
             aborted = true;
             break;
           }
-          // POS (/sco-query) endpoint on GDT is often slow/intermittent: skip chunk if Standard is also selected
-          if (isSco && includeStandard) {
-            scoSkippedChunks++;
-            break;
-          }
-          throw err;
-        }
+          pageGuard++;
 
-        if (res.status === 401) {
-          throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
-        }
+          onProgress?.({
+            phase: 'LIST',
+            chunkIndex: i + 1,
+            totalChunks: chunks.length,
+            currentRangeLabel: `${rangeLabel}${modeTag}`,
+            fetchedInvoices: byKey.size,
+            detailCurrent: 0,
+            detailTotal: 0,
+          });
 
-        if (!res.ok) {
-          if (isSco && (res.status === 404 || res.status === 400 || res.status === 502 || res.status === 504)) {
-            if (includeStandard) {
+          const qs = new URLSearchParams({
+            type: apiType,
+            fromDate: chunk.fromDmy,
+            toDate: chunk.toDmy,
+            size: '50',
+            ...(isSco ? { sco: '1' } : {}),
+            ...(stateCursor ? { state: stateCursor } : {}),
+          });
+
+          let res: Response;
+          try {
+            res = await fetchGdtWithRetry(
+              `${base}/invoices?${qs.toString()}`,
+              {
+                method: 'GET',
+                headers: { Authorization: `Bearer ${token}` },
+              },
+              {
+                maxRetries: 3,
+                signal,
+                onRetryWait: (status, waitSec, attempt, maxRetries) => {
+                  onProgress?.({
+                    phase: 'LIST',
+                    chunkIndex: i + 1,
+                    totalChunks: chunks.length,
+                    currentRangeLabel: `${rangeLabel}${modeTag}`,
+                    fetchedInvoices: byKey.size,
+                    detailCurrent: 0,
+                    detailTotal: 0,
+                    statusNote:
+                      status === 429
+                        ? `Cổng Thuế giới hạn tốc độ (HTTP 429) — tự động đợi ${waitSec}s rồi tải tiếp (lần ${attempt}/${maxRetries})...`
+                        : `Cổng Thuế phản hồi chậm (HTTP ${status}) — tự thử lại sau ${waitSec}s (lần ${attempt}/${maxRetries})...`,
+                  });
+                },
+              }
+            );
+          } catch (err) {
+            if (signal?.aborted || (err as Error)?.name === 'AbortError') {
+              aborted = true;
+              break;
+            }
+            // POS (/sco-query) endpoint on GDT is often slow/intermittent: skip chunk if Standard is also selected
+            if (isSco && includeStandard) {
               scoSkippedChunks++;
               break;
             }
+            throw err;
           }
-          const errBody = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-          throw new Error(
-            errBody.message ||
-              errBody.error ||
-              `Lỗi tải danh sách hóa đơn kỳ ${rangeLabel}${modeTag} (HTTP ${res.status}).`
-          );
+
+          if (signal?.aborted) {
+            aborted = true;
+            break;
+          }
+
+          if (res.status === 401) {
+            throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+          }
+
+          if (!res.ok) {
+            if (isSco && (res.status === 404 || res.status === 400 || res.status === 429 || res.status === 502 || res.status === 504)) {
+              if (includeStandard) {
+                scoSkippedChunks++;
+                break;
+              }
+            }
+            if (res.status === 429) {
+              throw new Error(
+                `Cổng Tổng cục Thuế đang giới hạn số lượt truy vấn kỳ ${rangeLabel}${modeTag} (HTTP 429) sau 3 lần tự động chờ. Các hóa đơn tải trước đó đã được lưu an toàn — bạn hãy đợi 15–30 giây rồi bấm tải lại kỳ này.`
+              );
+            }
+            const errBody = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+            throw new Error(
+              errBody.message ||
+                errBody.error ||
+                `Lỗi tải danh sách hóa đơn kỳ ${rangeLabel}${modeTag} (HTTP ${res.status}).`
+            );
+          }
+
+          const data = (await res.json().catch(() => ({}))) as {
+            datas?: RawGdtInvoice[];
+            state?: string | null;
+          };
+          const items = Array.isArray(data.datas) ? data.datas : [];
+          for (const raw of items) {
+            const rec = mapRawGdtInvoiceToRecord(raw, companyId, type);
+            byKey.set(rec.uniqueKey, { record: rec, isSco });
+          }
+
+          if (data.state && items.length > 0) {
+            stateCursor = data.state;
+            await sleepAbortable(650, signal);
+          } else {
+            break;
+          }
         }
 
-        const data = (await res.json().catch(() => ({}))) as {
-          datas?: RawGdtInvoice[];
-          state?: string | null;
-        };
-        const items = Array.isArray(data.datas) ? data.datas : [];
-        for (const raw of items) {
-          const rec = mapRawGdtInvoiceToRecord(raw, companyId, type);
-          byKey.set(rec.uniqueKey, { record: rec, isSco });
-        }
-
-        if (data.state && items.length > 0) {
-          stateCursor = data.state;
-          await sleep(180);
-        } else {
-          break;
+        if (!aborted && chunks.length > 1) {
+          await sleepAbortable(700, signal);
         }
       }
     }
+  } catch (err) {
+    // Persist any invoices already fetched from earlier months before propagating the error
+    if (byKey.size > 0 && onPartialErrorSave) {
+      await onPartialErrorSave(Array.from(byKey.values()).map((c) => c.record));
+    }
+    throw err;
   }
 
   const collected = Array.from(byKey.values());
 
-  // Optionally fetch itemized line details for each non-cancelled invoice
+  // Optionally fetch itemized line details for each invoice with gentle pacing to avoid HTTP 429
   if (includeDetails && !aborted && collected.length > 0) {
     const needDetails = collected.filter((c) => !c.record.hasDetailLines);
     for (let idx = 0; idx < needDetails.length; idx++) {
@@ -987,20 +1114,41 @@ export async function fetchGdtInvoicesRange(params: {
       });
 
       try {
-        const detail = await fetchGdtInvoiceDetail(config, token, target.record, target.isSco, signal);
+        const detail = await fetchGdtInvoiceDetail(
+          config,
+          token,
+          target.record,
+          target.isSco,
+          signal,
+          (status, waitSec, attempt, maxRetries) => {
+            onProgress?.({
+              phase: 'DETAILS',
+              chunkIndex: chunks.length,
+              totalChunks: chunks.length,
+              currentRangeLabel: `${target.record.serialNo}-${target.record.invoiceNo}`,
+              fetchedInvoices: collected.length,
+              detailCurrent: idx + 1,
+              detailTotal: needDetails.length,
+              statusNote:
+                status === 429
+                  ? `Cổng Thuế giới hạn tốc độ tải chi tiết (HTTP 429) — tự động đợi ${waitSec}s (lần ${attempt}/${maxRetries})...`
+                  : `Đang thử lại chi tiết HĐ sau ${waitSec}s (HTTP ${status})...`,
+            });
+          }
+        );
         target.record.lines = detail.lines;
         target.record.hasDetailLines = detail.lines.length > 0;
         if (detail.sellerAddress) target.record.sellerAddress = detail.sellerAddress;
         if (detail.buyerAddress) target.record.buyerAddress = detail.buyerAddress;
         if (detail.gdtNote) target.record.gdtNote = detail.gdtNote;
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') {
+        if ((err as Error)?.name === 'AbortError' || signal?.aborted) {
           aborted = true;
           break;
         }
         // Keep invoice header even if a single detail call fails transiently
       }
-      await sleep(140);
+      await sleepAbortable(450, signal);
     }
   }
 

@@ -323,8 +323,8 @@ export const TaxInvoicesView: React.FC = () => {
     [taxInvoices, viewingInvoiceId]
   );
 
-  // Planned 31-day chunks preview
-  const plannedChunks = useMemo(() => splitDateRangeIntoChunks(fromDate, toDate, 31), [fromDate, toDate]);
+  // Planned calendar-month chunks preview (strictly <= 1 calendar month per GDT query)
+  const plannedChunks = useMemo(() => splitDateRangeIntoChunks(fromDate, toDate), [fromDate, toDate]);
 
   // Summary metrics (using exact Decimal math)
   const summary = useMemo(() => {
@@ -829,10 +829,29 @@ export const TaxInvoicesView: React.FC = () => {
     let totalScoSkipped = 0;
 
     try {
-      for (const invType of typesToFetch) {
+      for (let tIdx = 0; tIdx < typesToFetch.length; tIdx++) {
+        const invType = typesToFetch[tIdx];
         if (controller.signal.aborted) {
           aborted = true;
           break;
+        }
+        // Calm cooldown between PURCHASE and SALE batches to avoid GDT HTTP 429 rate limiting
+        if (tIdx > 0) {
+          await new Promise<void>((resolve) => {
+            const tm = window.setTimeout(resolve, 1100);
+            controller.signal.addEventListener(
+              'abort',
+              () => {
+                window.clearTimeout(tm);
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          if (controller.signal.aborted) {
+            aborted = true;
+            break;
+          }
         }
         const res = await fetchGdtInvoicesRange({
           config: gdtProxyConfig,
@@ -846,14 +865,22 @@ export const TaxInvoicesView: React.FC = () => {
           includeSco,
           signal: controller.signal,
           onProgress: (p) => setProgress(p),
+          onPartialErrorSave: async (partialRecords) => {
+            if (partialRecords.length > 0) {
+              await upsertTaxInvoices(partialRecords, true);
+            }
+          },
         });
-        allFetched.push(...res.records);
+        if (res.records.length > 0) {
+          // Persist each completed direction immediately so partial progress is never lost on 429
+          await upsertTaxInvoices(res.records, true);
+          allFetched.push(...res.records);
+        }
         totalScoSkipped += res.scoSkippedChunks;
         if (res.aborted) aborted = true;
       }
 
       if (allFetched.length > 0) {
-        await upsertTaxInvoices(allFetched, true);
         const cancelledInBatch = allFetched.filter((r) => r.gdtStatus === 'CANCELLED').length;
         const scoNote =
           totalScoSkipped > 0
@@ -2026,7 +2053,7 @@ export const TaxInvoicesView: React.FC = () => {
                   </div>
                   {plannedChunks.length > 1 && (
                     <span className="text-[11px] text-blue-700 font-medium whitespace-nowrap">
-                      Tự tách <span className="num">{plannedChunks.length}</span> đợt (≤ 31 ngày/đợt)
+                      Tự tách <span className="num">{plannedChunks.length}</span> đợt theo từng tháng (≤ 1 tháng/đợt)
                     </span>
                   )}
                 </div>
@@ -2042,6 +2069,12 @@ export const TaxInvoicesView: React.FC = () => {
                       </span>
                       <span className="num">{progress.fetchedInvoices} hóa đơn</span>
                     </div>
+                    {progress.statusNote && (
+                      <div className="text-[11px] text-amber-800 font-medium flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>{progress.statusNote}</span>
+                      </div>
+                    )}
                     <div className="w-full h-1.5 bg-blue-100 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-blue-700 transition-all duration-200"
