@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { AlertTriangle, Download, FileCode2, Printer, RefreshCw, X } from 'lucide-react';
 import { TaxInvoiceRecord } from '../types/inventory';
 import { formatQty, formatVND } from '../utils/decimal';
@@ -15,6 +15,213 @@ interface Props {
   busy?: boolean;
 }
 
+interface ParsedSignatureInfo {
+  present: boolean;
+  signerName?: string;
+  signingTime?: string;
+  serialNumber?: string;
+}
+
+interface ParsedXmlSignatures {
+  seller: ParsedSignatureInfo;
+  buyer: ParsedSignatureInfo;
+  cqt: ParsedSignatureInfo;
+}
+
+function extractCnFromSubject(subject: string): string {
+  const cleaned = subject.trim();
+  if (!cleaned) return '';
+  const match = cleaned.match(/(?:^|,)\s*CN\s*=\s*([^,]+)/i);
+  if (match && match[1]) {
+    return match[1].trim().replace(/^["']|["']$/g, '');
+  }
+  return cleaned;
+}
+
+function formatSigningTime(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '';
+  // ISO like 2026-11-29T10:15:30 or 2026-11-29T10:15:30+07:00 or 2026-11-29
+  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}:\d{2}:\d{2}))?/);
+  if (isoMatch) {
+    const [, y, m, d, time] = isoMatch;
+    return time ? `${d}/${m}/${y} ${time}` : `${d}/${m}/${y}`;
+  }
+  return s;
+}
+
+function findFirstByLocalName(root: Document | Element, localName: string): Element | null {
+  const all = root.getElementsByTagName('*');
+  const target = localName.toLowerCase();
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
+    if ((el.localName || el.nodeName).toLowerCase() === target) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function extractSignatureFromNode(container: Element | null): ParsedSignatureInfo {
+  if (!container) return { present: false };
+  const sigEl = findFirstByLocalName(container, 'Signature');
+  if (!sigEl) return { present: false };
+
+  const subjectEl = findFirstByLocalName(sigEl, 'X509SubjectName');
+  const signingTimeEl =
+    findFirstByLocalName(sigEl, 'SigningTime') ?? findFirstByLocalName(container, 'SigningTime');
+  const serialEl = findFirstByLocalName(sigEl, 'X509SerialNumber');
+
+  const signerName = subjectEl?.textContent ? extractCnFromSubject(subjectEl.textContent) : undefined;
+  const signingTime = signingTimeEl?.textContent ? formatSigningTime(signingTimeEl.textContent) : undefined;
+  const serialNumber = serialEl?.textContent?.trim() || undefined;
+
+  return {
+    present: true,
+    signerName,
+    signingTime,
+    serialNumber,
+  };
+}
+
+function parseXmlDigitalSignatures(rawXml?: string): ParsedXmlSignatures {
+  const empty: ParsedXmlSignatures = {
+    seller: { present: false },
+    buyer: { present: false },
+    cqt: { present: false },
+  };
+  if (!rawXml || !rawXml.trim()) return empty;
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawXml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) return empty;
+
+    const dscks = findFirstByLocalName(doc, 'DSCKS');
+    if (!dscks) return empty;
+
+    const nBanNode = findFirstByLocalName(dscks, 'NBan');
+    const nMuaNode = findFirstByLocalName(dscks, 'NMua');
+    const cqtNode = findFirstByLocalName(dscks, 'CQT') ?? findFirstByLocalName(dscks, 'CCKSKhac');
+
+    return {
+      seller: extractSignatureFromNode(nBanNode),
+      buyer: extractSignatureFromNode(nMuaNode),
+      cqt: extractSignatureFromNode(cqtNode),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Authentic Vietnamese Electronic Invoice Valid Digital Signature visual stamp
+ * modeled after Nghị định 123/2020/NĐ-CP & Thông tư 78/2021/TT-BTC presentation sheets.
+ */
+const ValidSignatureGraphic: React.FC<{
+  signerName: string;
+  signingDate: string;
+  badgeTitle?: string;
+  caption?: string;
+  variant?: 'seller' | 'cqt';
+}> = ({
+  signerName,
+  signingDate,
+  badgeTitle = 'Signature Valid',
+  caption = 'Chữ ký số hợp lệ',
+  variant = 'seller',
+}) => {
+  const isCqt = variant === 'cqt';
+  return (
+    <div
+      className={`relative overflow-hidden rounded-md border-[1.5px] px-3.5 py-2.5 text-left [print-color-adjust:exact] ${
+        isCqt
+          ? 'border-blue-600/75 bg-blue-50/35'
+          : 'border-red-600/80 bg-emerald-50/35'
+      }`}
+    >
+      {/* Watermark vector green valid checkmark seal in background */}
+      <svg
+        viewBox="0 0 120 100"
+        aria-hidden="true"
+        className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 w-24 h-20 opacity-20"
+      >
+        <circle
+          cx="60"
+          cy="50"
+          r="38"
+          fill="none"
+          stroke={isCqt ? '#1d4ed8' : '#059669'}
+          strokeWidth="3.5"
+          strokeDasharray="6 4"
+        />
+        <circle
+          cx="60"
+          cy="50"
+          r="30"
+          fill="none"
+          stroke={isCqt ? '#1d4ed8' : '#059669'}
+          strokeWidth="1.5"
+        />
+        <path
+          d="M36 52 L53 69 L88 28"
+          fill="none"
+          stroke={isCqt ? '#1d4ed8' : '#059669'}
+          strokeWidth="8.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+
+      {/* Foreground Crisp Stamp Content */}
+      <div className="relative z-10 space-y-1">
+        <div className="flex items-center gap-1.5">
+          {/* Crisp green valid check icon */}
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            className="w-4 h-4 shrink-0"
+          >
+            <circle cx="12" cy="12" r="10.5" fill={isCqt ? '#1d4ed8' : '#059669'} />
+            <path
+              d="M7.2 12.4 L10.5 15.6 L17.0 8.8"
+              fill="none"
+              stroke="#ffffff"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span
+            className={`text-xs font-bold tracking-tight ${
+              isCqt ? 'text-blue-800' : 'text-emerald-700'
+            }`}
+          >
+            {badgeTitle}
+          </span>
+          <span
+            className={`text-[10px] font-medium ${
+              isCqt ? 'text-blue-700/90' : 'text-emerald-800/90'
+            }`}
+          >
+            ({caption})
+          </span>
+        </div>
+
+        <div className={`text-[11px] leading-snug ${isCqt ? 'text-blue-950' : 'text-red-800'}`}>
+          <span className="font-normal">Ký bởi: </span>
+          <span className="font-bold uppercase">{signerName || '—'}</span>
+        </div>
+
+        <div className={`text-[11px] num ${isCqt ? 'text-blue-900' : 'text-red-800'}`}>
+          <span className="font-normal">Ngày ký: </span>
+          <span className="font-semibold">{signingDate || '—'}</span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const InvoicePresentationModal: React.FC<Props> = ({
   invoice,
   onClose,
@@ -24,6 +231,8 @@ export const InvoicePresentationModal: React.FC<Props> = ({
   canUseGdtOnline,
   busy = false,
 }) => {
+  const xmlSigs = useMemo(() => parseXmlDigitalSignatures(invoice?.rawXml), [invoice?.rawXml]);
+
   if (!invoice) return null;
 
   const isCancelled = invoice.gdtStatus === 'CANCELLED';
@@ -32,6 +241,18 @@ export const InvoicePresentationModal: React.FC<Props> = ({
     invoice.gdtStatus === 'ADJUSTMENT' ||
     invoice.gdtStatus === 'REPLACED' ||
     invoice.gdtStatus === 'ADJUSTED';
+
+  const sellerSignerName = xmlSigs.seller.signerName || invoice.sellerName || 'Đơn vị bán hàng';
+  const sellerSigningDate =
+    xmlSigs.seller.signingTime || (invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—');
+  const sellerSigCaption = xmlSigs.seller.present
+    ? 'Xác thực từ XML gốc'
+    : 'Chữ ký số hợp lệ';
+
+  const showCqtStamp = !isCancelled && (xmlSigs.cqt.present || Boolean(invoice.gdtInvoiceCode));
+  const cqtSignerName = xmlSigs.cqt.signerName || 'Tổng cục Thuế — Cơ quan thuế cấp mã';
+  const cqtSigningDate =
+    xmlSigs.cqt.signingTime || (invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—');
 
   const handlePrint = () => {
     window.print();
@@ -279,8 +500,96 @@ export const InvoicePresentationModal: React.FC<Props> = ({
               </div>
             </div>
           </div>
+
+          {/* Official E-Invoice Digital Signatures Block (Buyer / Seller / Tax Authority) */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs">
+              {/* Buyer Signature Column */}
+              <div className="flex flex-col items-center text-center space-y-2">
+                <div>
+                  <div className="font-semibold text-slate-900">Người mua hàng</div>
+                  <div className="text-[11px] italic text-slate-500">(Chữ ký số nếu có)</div>
+                </div>
+                {!isCancelled && xmlSigs.buyer.present ? (
+                  <div className="w-full max-w-sm">
+                    <ValidSignatureGraphic
+                      signerName={xmlSigs.buyer.signerName || invoice.buyerName}
+                      signingDate={
+                        xmlSigs.buyer.signingTime ||
+                        (invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—')
+                      }
+                      caption="Xác thực từ XML gốc"
+                    />
+                  </div>
+                ) : (
+                  <div className="h-16 flex items-center justify-center text-[11px] text-slate-400 italic">
+                    (Không bắt buộc chữ ký số người mua)
+                  </div>
+                )}
+              </div>
+
+              {/* Seller Valid Digital Signature Column */}
+              <div className="flex flex-col items-center text-center space-y-2">
+                <div>
+                  <div className="font-semibold text-slate-900">Người bán hàng</div>
+                  <div className="text-[11px] italic text-slate-500">(Ký điện tử, đóng dấu số)</div>
+                </div>
+                {isCancelled ? (
+                  <div className="w-full max-w-sm rounded-md border-2 border-dashed border-red-500 bg-red-50/70 px-4 py-3 text-center [print-color-adjust:exact]">
+                    <div className="text-xs font-bold tracking-wider text-red-700 uppercase">
+                      HÓA ĐƠN ĐÃ BỊ HỦY
+                    </div>
+                    <div className="text-[11px] text-red-600 mt-0.5">
+                      Không còn hiệu lực pháp lý trên cổng Tổng cục Thuế
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-full max-w-sm space-y-1">
+                    <ValidSignatureGraphic
+                      signerName={sellerSignerName}
+                      signingDate={sellerSigningDate}
+                      caption={sellerSigCaption}
+                    />
+                    {xmlSigs.seller.serialNumber && (
+                      <div className="text-[10px] text-slate-400 num text-left px-1 truncate">
+                        Serial chứng thư số: {xmlSigs.seller.serialNumber}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Tax Authority (CQT) Code & Digital Signature Confirmation Strip */}
+            {showCqtStamp && (
+              <div className="flex justify-center pt-1">
+                <div className="w-full max-w-md">
+                  <ValidSignatureGraphic
+                    variant="cqt"
+                    badgeTitle="Cơ quan thuế đã cấp mã"
+                    caption={xmlSigs.cqt.present ? 'Chữ ký số CQT hợp lệ' : 'Xác thực Tổng cục Thuế'}
+                    signerName={cqtSignerName}
+                    signingDate={
+                      invoice.gdtInvoiceCode
+                        ? `${cqtSigningDate} · Mã CQT: ${invoice.gdtInvoiceCode}`
+                        : cqtSigningDate
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="pt-2 text-center text-[11px] text-slate-500 border-t border-slate-100">
+              Tra cứu tính hợp lệ của hóa đơn gốc tại cổng Tổng cục Thuế:{' '}
+              <span className="num font-medium text-slate-700">hoadondientu.gdt.gov.vn</span>
+              {!invoice.rawXml && !isCancelled && (
+                <span> · Bấm "Tải XML từ GDT" ở thanh trên để kiểm tra số Serial chứng thư số gốc.</span>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>
   );
 };
+

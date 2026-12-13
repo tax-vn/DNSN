@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  BookOpen,
   Calendar,
   Check,
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileCode2,
@@ -1793,13 +1795,24 @@ export const TaxInvoicesView: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <span className="text-xs text-slate-500 hidden md:inline">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <span className="text-xs text-slate-500 hidden lg:inline">
               Trung chuyển:{' '}
               <span className="font-medium text-slate-800">
                 {gdtProxyConfig.mode === 'CUSTOM_PROXY' ? 'Worker / Proxy riêng' : 'Proxy tích hợp'}
               </span>
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                setProxyDraft({ ...gdtProxyConfig, mode: 'CUSTOM_PROXY' });
+                setShowProxyModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded-md hover:bg-blue-100/70 whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Hướng dẫn tạo Worker
+            </button>
             <button
               type="button"
               onClick={() => setShowProxyModal(true)}
@@ -3623,15 +3636,15 @@ export const TaxInvoicesView: React.FC = () => {
       {/* Proxy / Cloudflare Worker Config Modal */}
       {showProxyModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-xl overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
                   Cấu hình cổng trung chuyển Tổng cục Thuế (Proxy / Cloudflare Worker)
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Dùng Proxy tích hợp khi chạy máy chủ cục bộ, hoặc dán link Cloudflare Worker cá nhân miễn phí khi
-                  dùng trên GitHub Pages.
+                  Dùng Proxy tích hợp khi chạy máy chủ cục bộ, hoặc tạo Cloudflare Worker cá nhân miễn phí khi chạy
+                  trên GitHub Pages / trình duyệt.
                 </p>
               </div>
               <button
@@ -3670,13 +3683,13 @@ export const TaxInvoicesView: React.FC = () => {
                 >
                   <div className="font-semibold text-slate-900">Cloudflare Worker / Proxy riêng</div>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Bắt buộc khi chạy bản web tĩnh trên GitHub Pages (miễn phí 100.000 lượt/ngày).
+                    Bắt buộc khi chạy bản web tĩnh trên GitHub Pages (miễn phí 100.000 lượt/ngày, tạo mất ~2 phút).
                   </p>
                 </button>
               </div>
 
               {proxyDraft.mode === 'CUSTOM_PROXY' && (
-                <div className="space-y-3">
+                <div className="space-y-4">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       URL Cloudflare Worker hoặc Proxy cục bộ
@@ -3688,17 +3701,123 @@ export const TaxInvoicesView: React.FC = () => {
                       placeholder="https://gdt-proxy.ten-cua-ban.workers.dev"
                       className="w-full text-xs num border border-slate-300 rounded-md px-3 py-2"
                     />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Chỉ dán địa chỉ gốc dạng <span className="num text-slate-700">https://ten-worker.ten-ban.workers.dev</span> (không cần thêm <span className="num">/api/gdt</span>).
+                    </p>
+                  </div>
+
+                  {/* Step-by-step Cloudflare Worker Creation Guide */}
+                  <div className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50/50">
+                    <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-semibold text-slate-900">
+                        <BookOpen className="w-4 h-4 text-blue-600 shrink-0" />
+                        Hướng dẫn chi tiết tạo Cloudflare Worker miễn phí (4 bước · mất ~2 phút)
+                      </div>
+                      <a
+                        href="https://dash.cloudflare.com/sign-up"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline whitespace-nowrap"
+                      >
+                        Mở Cloudflare Dashboard
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+
+                    <ol className="p-4 space-y-3 text-slate-700 leading-relaxed">
+                      <li className="flex gap-2.5">
+                        <span className="num font-bold text-blue-700 shrink-0 w-5">1.</span>
+                        <div>
+                          <div className="font-semibold text-slate-900">
+                            Đăng ký / Đăng nhập tài khoản Cloudflare miễn phí
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            Vào <span className="num font-medium text-slate-800">dash.cloudflare.com</span> và tạo tài
+                            khoản bằng email (gói Free hoàn toàn miễn phí 100.000 lượt gọi/ngày, không cần thẻ ngân
+                            hàng). Mở hộp thư để xác nhận email nếu Cloudflare yêu cầu.
+                          </p>
+                        </div>
+                      </li>
+
+                      <li className="flex gap-2.5">
+                        <span className="num font-bold text-blue-700 shrink-0 w-5">2.</span>
+                        <div>
+                          <div className="font-semibold text-slate-900">Tạo Worker mới</div>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            Ở thanh menu bên trái của Cloudflare, chọn{' '}
+                            <strong className="text-slate-800">Compute (Workers)</strong> →{' '}
+                            <strong className="text-slate-800">Workers &amp; Pages</strong> → bấm nút{' '}
+                            <strong className="text-slate-800">Create</strong> → chọn{' '}
+                            <strong className="text-slate-800">Create Worker</strong> (hoặc{' '}
+                            <strong className="text-slate-800">Start with Hello World!</strong>). Đặt tên dễ nhớ (ví
+                            dụ: <span className="num font-medium text-slate-800">gdt-proxy-dn</span>) rồi bấm{' '}
+                            <strong className="text-slate-800">Deploy</strong>.
+                          </p>
+                        </div>
+                      </li>
+
+                      <li className="flex gap-2.5">
+                        <span className="num font-bold text-blue-700 shrink-0 w-5">3.</span>
+                        <div>
+                          <div className="font-semibold text-slate-900">
+                            Dán mã nguồn Worker v4 vào Cloudflare và nhấn Deploy
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            Ngay sau khi tạo xong, bấm nút <strong className="text-slate-800">Edit code</strong> ở góc
+                            trên bên phải. Trong khung mã <span className="num font-medium text-slate-800">worker.js</span>,
+                            nhấn <span className="num font-medium text-slate-800">Ctrl + A</span> rồi xóa sạch đoạn code
+                            mẫu mặc định. Bấm nút <strong className="text-blue-700">Sao chép mã</strong> ngay khung đen
+                            bên dưới → dán vào Cloudflare (<span className="num font-medium text-slate-800">Ctrl + V</span>) →
+                            bấm nút <strong className="text-slate-800">Deploy</strong> (góc trên bên phải) để lưu.
+                          </p>
+                        </div>
+                      </li>
+
+                      <li className="flex gap-2.5">
+                        <span className="num font-bold text-blue-700 shrink-0 w-5">4.</span>
+                        <div>
+                          <div className="font-semibold text-slate-900">
+                            Lấy đường link Worker &amp; dán vào phần mềm
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            Bấm mũi tên quay lại trang chi tiết Worker, sao chép đường link dạng{' '}
+                            <span className="num font-medium text-slate-800">
+                              https://gdt-proxy-dn.&lt;subdomain&gt;.workers.dev
+                            </span>
+                            . Mẹo kiểm tra nhanh: mở link đó trên tab trình duyệt mới, nếu hiện dòng{' '}
+                            <span className="num text-emerald-700 font-medium">
+                              {"{\"ok\":true,\"workerVersion\":4,...}"}
+                            </span>{' '}
+                            là Worker đã chạy chuẩn. Dán link vào ô <strong>URL Cloudflare Worker</strong> ở trên → bấm{' '}
+                            <strong>Kiểm tra kết nối</strong> → <strong>Lưu cấu hình</strong>.
+                          </p>
+                        </div>
+                      </li>
+                    </ol>
+
+                    <div className="px-4 py-2.5 bg-white border-t border-slate-200 text-[11px] text-slate-600 space-y-1">
+                      <div>
+                        <strong className="text-slate-800">Cập nhật Worker cũ:</strong> Nếu phần mềm báo phiên bản cũ,
+                        chỉ cần mở lại Worker đã tạo trên Cloudflare → <strong>Edit code</strong> → xóa toàn bộ mã cũ →
+                        dán lại mã v4 bên dưới → bấm <strong>Deploy</strong>.
+                      </div>
+                      <div>
+                        <strong className="text-slate-800">Bảo mật:</strong> Worker thuộc tài khoản Cloudflare riêng của
+                        bạn, chỉ chuyển tiếp dữ liệu giữa trình duyệt và{' '}
+                        <span className="num">hoadondientu.gdt.gov.vn</span>, hoàn toàn không lưu mật khẩu hay hóa đơn.
+                      </div>
+                    </div>
                   </div>
 
                   <div className="border border-slate-200 rounded-lg overflow-hidden">
-                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-800">
                         Mã nguồn Cloudflare Worker v4 (hoadondientu.gdt.gov.vn/api + chuẩn truy vấn GDT)
                       </span>
                       <button
                         type="button"
                         onClick={() => void handleCopyWorkerScript()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-white border border-blue-200 rounded hover:bg-blue-50"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-white border border-blue-200 rounded hover:bg-blue-50 shrink-0"
                       >
                         {copiedWorker ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                         {copiedWorker ? 'Đã chép' : 'Sao chép mã'}
