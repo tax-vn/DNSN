@@ -32,8 +32,8 @@ export interface GdtFetchProgress {
   detailTotal: number;
 }
 
-export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v2 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
-// Hướng dẫn: Tạo hoặc mở Worker tại dash.cloudflare.com -> Dán mã v2 này -> Deploy -> Dán URL vào app.
+export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v4 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
+// Hướng dẫn: Mở Worker tại dash.cloudflare.com -> Dán đè mã v4 này -> Deploy -> Dán URL vào app.
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
 
 function corsHeaders(origin) {
@@ -47,9 +47,12 @@ function corsHeaders(origin) {
 function gdtHeaders(auth, extra = {}) {
   const h = {
     Accept: 'application/json, text/plain, */*',
-    'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+    'Accept-Language': 'vi',
     Origin: 'https://hoadondientu.gdt.gov.vn',
     Referer: 'https://hoadondientu.gdt.gov.vn/',
+    'request-id': crypto.randomUUID(),
+    Action: '',
+    'End-Point': '/',
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     ...extra,
   };
@@ -70,7 +73,7 @@ export default {
 
     try {
       if (p === '/health' || p === '/') {
-        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 2, target: GDT_BASE }), {
+        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 4, target: GDT_BASE }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
         });
       }
@@ -104,13 +107,8 @@ export default {
         const size = url.searchParams.get('size') || '50';
         const sco = url.searchParams.get('sco') === '1';
         const prefix = sco ? '/sco-query/invoices/' : '/query/invoices/';
-        const qs = new URLSearchParams({
-          sort: 'tdlap:desc,khmshdon:asc,shdon:desc',
-          size,
-          search: \`tdlap=ge=\${fromDate}T00:00:00;tdlap=le=\${toDate}T23:59:59\`,
-        });
-        if (state) qs.set('state', state);
-        const r = await fetch(GDT_BASE + prefix + type + '?' + qs.toString(), {
+        const qs = \`sort=tdlap:desc&size=\${encodeURIComponent(size)}\${state ? '&state=' + encodeURIComponent(state) : ''}&search=tdlap=ge=\${fromDate}T00:00:00;tdlap=le=\${toDate}T23:59:59\`;
+        const r = await fetch(GDT_BASE + prefix + type + '?' + qs, {
           headers: gdtHeaders(auth),
         });
         return new Response(await r.text(), {
@@ -369,6 +367,8 @@ export function classifyGdtAuthError(message: string): GdtAuthErrorCategory {
   if (
     lower.includes('worker') ||
     lower.includes('proxy') ||
+    lower.includes('hành vi không hợp lệ') ||
+    lower.includes('403') ||
     lower.includes('mất kết nối mạng') ||
     lower.includes('failed to fetch') ||
     lower.includes('network')
@@ -452,15 +452,15 @@ export async function checkGdtProxyHealth(
     }
     const data = (await res.json().catch(() => null)) as { ok?: boolean; version?: number } | null;
     if (data?.ok) {
-      if (config.mode === 'CUSTOM_PROXY' && (!data.version || data.version < 2)) {
+      if (config.mode === 'CUSTOM_PROXY' && (!data.version || data.version < 4)) {
         return {
           ok: false,
           outdatedWorker: true,
           message:
-            'Cloudflare Worker của bạn đang chạy phiên bản cũ (cổng :30000 bị Cloudflare chặn). Hãy nhấn "Cấu hình Proxy / Worker", sao chép lại mã Worker v2 (dùng hoadondientu.gdt.gov.vn/api) và nhấn Deploy lại trên Cloudflare!',
+            'Cloudflare Worker của bạn đang chạy phiên bản cũ (gửi sắp xếp nhiều trường gây lỗi khi tải danh sách hóa đơn). Hãy nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v4 mới và nhấn Deploy lại trên Cloudflare!',
         };
       }
-      return { ok: true, message: 'Kết nối cổng trung chuyển v2 sẵn sàng (hoadondientu.gdt.gov.vn/api).' };
+      return { ok: true, message: 'Kết nối cổng trung chuyển v4 sẵn sàng (hoadondientu.gdt.gov.vn/api).' };
     }
     return { ok: false, message: 'Cổng trung chuyển trả về phản hồi không hợp lệ.' };
   } catch (err) {
@@ -563,6 +563,13 @@ export async function authenticateGdt(
 
     const rawMsg = (data.message || data.error || '').trim();
     const lower = rawMsg.toLowerCase();
+    if (res.status === 403 || lower.includes('hành vi không hợp lệ')) {
+      throw new Error(
+        config.mode === 'CUSTOM_PROXY'
+          ? 'Cổng Thuế từ chối yêu cầu (HTTP 403: thiếu header xác thực request-id/End-Point). Hãy nhấn "Kiểm tra Proxy / Worker", sao chép lại mã Cloudflare Worker v3 mới và nhấn Deploy lại trên Cloudflare!'
+          : `Cổng Thuế chặn yêu cầu (HTTP 403): ${rawMsg || 'Yêu cầu bị từ chối'}. Vui lòng thử lại sau.`
+      );
+    }
     if (lower.includes('captcha') || lower.includes('mã xác thực') || lower.includes('mã bảo mật')) {
       throw new Error(`Mã Captcha chưa khớp (${rawMsg}). Hệ thống sẽ đổi mã Captcha mới để thử lại.`);
     }

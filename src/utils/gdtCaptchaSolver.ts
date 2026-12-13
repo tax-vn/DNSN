@@ -173,24 +173,21 @@ function renderSingleGlyphCanvas(glyph: ExtractedGlyph, scale = 3.2): HTMLCanvas
   const p2d = new Path2D(glyph.d);
   ctx.fillStyle = '#000000';
   ctx.fill(p2d, 'nonzero');
-  ctx.lineWidth = 0.55;
-  ctx.strokeStyle = '#000000';
-  ctx.stroke(p2d);
   ctx.restore();
 
   return canvas;
 }
 
 /**
- * Renders all sorted character glyphs onto one spacious, zero-noise, non-overlapping canvas line.
+ * Renders all sorted character glyphs onto one clean, zero-noise, well-spaced canvas line.
  */
-function renderCompositeLineCanvas(glyphs: ExtractedGlyph[], scale = 3.0): HTMLCanvasElement {
+function renderCompositeLineCanvas(glyphs: ExtractedGlyph[], scale = 3.5): HTMLCanvasElement {
   const padX = 24;
   const padY = 20;
-  const gapX = 22;
+  const gapX = 12;
 
   const glyphWidths = glyphs.map((g) => Math.max(10, g.maxX - g.minX) * scale);
-  const maxGlyphHeight = Math.max(...glyphs.map((g) => Math.max(10, g.maxY - g.minY) * scale), 60);
+  const maxGlyphHeight = Math.max(...glyphs.map((g) => Math.max(10, g.maxY - g.minY) * scale), 64);
 
   const totalWidth = Math.ceil(
     padX * 2 + glyphWidths.reduce((s, w) => s + w, 0) + gapX * Math.max(0, glyphs.length - 1)
@@ -220,9 +217,6 @@ function renderCompositeLineCanvas(glyphs: ExtractedGlyph[], scale = 3.0): HTMLC
     const p2d = new Path2D(g.d);
     ctx.fillStyle = '#000000';
     ctx.fill(p2d, 'nonzero');
-    ctx.lineWidth = 0.55;
-    ctx.strokeStyle = '#000000';
-    ctx.stroke(p2d);
     ctx.restore();
 
     cursorX += gw + gapX;
@@ -262,8 +256,9 @@ function sanitizeCaptchaChars(raw: string): string {
 /**
  * Automatically solves GDT's SVG captcha locally inside the browser:
  * 1. Strips SVG noise lines (fill="none") and extracts exact character <path>s sorted left-to-right.
- * 2. Renders glyphs onto a high-contrast, generously spaced canvas line.
- * 3. Runs local Tesseract WASM OCR (SINGLE_LINE first, with per-character SINGLE_CHAR fallback if count differs).
+ * 2. Renders razor-sharp glyphs onto a zero-noise canvas line and runs SINGLE_LINE OCR.
+ * 3. Runs per-character SINGLE_CHAR OCR whenever line-mode count differs or confidence is low,
+ *    always prioritizing exact glyph-count alignment (never accepting 8-char hallucinations over 6 glyphs).
  */
 export async function solveGdtCaptcha(params: {
   rawSvg?: string;
@@ -274,23 +269,24 @@ export async function solveGdtCaptcha(params: {
   if (params.rawSvg && typeof Path2D !== 'undefined') {
     const glyphs = extractCharacterGlyphsFromSvg(params.rawSvg);
     if (glyphs.length > 0) {
-      const lineCanvas = renderCompositeLineCanvas(glyphs, 3.0);
+      const lineCanvas = renderCompositeLineCanvas(glyphs, 3.5);
       await worker.setParameters({
         tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
         tessedit_pageseg_mode: PSM.SINGLE_LINE,
       });
       const lineRes = await worker.recognize(lineCanvas);
       const lineCode = sanitizeCaptchaChars(lineRes.data.text || '');
+      const lineConf = Math.round(lineRes.data.confidence || 0);
 
-      if (lineCode.length === glyphs.length) {
+      if (lineCode.length === glyphs.length && lineConf >= 75) {
         return {
           code: lineCode,
-          confidence: Math.round(lineRes.data.confidence || 0),
+          confidence: lineConf,
           glyphCount: glyphs.length,
         };
       }
 
-      // Per-glyph fallback guarantees exact character alignment when 2 characters confuse line-mode
+      // Per-glyph OCR guarantees strict 1-to-1 character alignment for each isolated SVG path
       await worker.setParameters({
         tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
         tessedit_pageseg_mode: PSM.SINGLE_CHAR,
@@ -299,7 +295,7 @@ export async function solveGdtCaptcha(params: {
       const chars: string[] = [];
       let confSum = 0;
       for (const g of glyphs) {
-        const singleCanvas = renderSingleGlyphCanvas(g, 3.2);
+        const singleCanvas = renderSingleGlyphCanvas(g, 3.6);
         const charRes = await worker.recognize(singleCanvas);
         const cleaned = sanitizeCaptchaChars(charRes.data.text || '');
         chars.push(cleaned.charAt(0) || '');
@@ -308,7 +304,14 @@ export async function solveGdtCaptcha(params: {
       const perCharCode = chars.join('');
       const avgConf = Math.round(confSum / Math.max(1, glyphs.length));
 
-      if (perCharCode.length >= lineCode.length) {
+      const lineDelta = Math.abs(lineCode.length - glyphs.length);
+      const perCharDelta = Math.abs(perCharCode.length - glyphs.length);
+
+      // Prefer whichever matches the exact glyph count (and higher confidence on tie)
+      if (
+        perCharCode.length > 0 &&
+        (perCharDelta < lineDelta || (perCharDelta === lineDelta && avgConf >= lineConf))
+      ) {
         return {
           code: perCharCode,
           confidence: avgConf,
@@ -317,8 +320,8 @@ export async function solveGdtCaptcha(params: {
       }
 
       return {
-        code: lineCode,
-        confidence: Math.round(lineRes.data.confidence || 0),
+        code: lineCode.slice(0, glyphs.length),
+        confidence: lineConf,
         glyphCount: glyphs.length,
       };
     }

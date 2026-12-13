@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express, { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -16,11 +17,14 @@ const SAFE_CODE_RE = /^[A-Za-z0-9._\-\/]{1,40}$/;
 function buildGdtHeaders(authHeader?: string, extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json, text/plain, */*',
-    'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Accept-Language': 'vi',
     'User-Agent':
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     Origin: 'https://hoadondientu.gdt.gov.vn',
     Referer: 'https://hoadondientu.gdt.gov.vn/',
+    'request-id': crypto.randomUUID(),
+    Action: '',
+    'End-Point': '/',
     ...extra,
   };
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -81,7 +85,7 @@ async function startServer() {
     res.json({
       ok: true,
       mode: 'BUILTIN_PROXY',
-      version: 2,
+      version: 4,
       target: 'https://hoadondientu.gdt.gov.vn/api',
     });
   });
@@ -157,18 +161,12 @@ async function startServer() {
     }
 
     const prefix = sco ? '/sco-query/invoices' : '/query/invoices';
-    const search = `tdlap=ge=${fromDate}T00:00:00;tdlap=le=${toDate}T23:59:59`;
-    const params = new URLSearchParams({
-      sort: 'tdlap:desc,khmshdon:asc,shdon:desc',
-      size: String(sizeNum),
-      search,
-    });
-    if (state) {
-      params.set('state', state);
-    }
+    const queryStr = `sort=tdlap:desc&size=${sizeNum}${
+      state ? `&state=${encodeURIComponent(state)}` : ''
+    }&search=tdlap=ge=${fromDate}T00:00:00;tdlap=le=${toDate}T23:59:59`;
 
     try {
-      const upstream = await fetchGdt(`${prefix}/${type}?${params.toString()}`, {
+      const upstream = await fetchGdt(`${prefix}/${type}?${queryStr}`, {
         method: 'GET',
         headers: buildGdtHeaders(auth),
       });

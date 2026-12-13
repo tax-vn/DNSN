@@ -1366,7 +1366,7 @@ export const TaxInvoicesView: React.FC = () => {
                     onClick={() => setShowProxyModal(true)}
                     className="px-3 py-1.5 text-xs font-medium text-amber-950 bg-white border border-amber-300 rounded-md hover:bg-amber-100 whitespace-nowrap"
                   >
-                    {proxyStatus.outdatedWorker ? 'Cập nhật mã Worker v2' : 'Cài link Worker (2 phút)'}
+                    {proxyStatus.outdatedWorker ? 'Cập nhật mã Worker v4' : 'Cài link Worker (2 phút)'}
                   </button>
                   <button
                     type="button"
@@ -2680,7 +2680,7 @@ export const TaxInvoicesView: React.FC = () => {
                   <div className="border border-slate-200 rounded-lg overflow-hidden">
                     <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                       <span className="font-semibold text-slate-800">
-                        Mã nguồn Cloudflare Worker v2 (dùng cổng chuẩn hoadondientu.gdt.gov.vn/api)
+                        Mã nguồn Cloudflare Worker v4 (hoadondientu.gdt.gov.vn/api + chuẩn truy vấn GDT)
                       </span>
                       <button
                         type="button"
