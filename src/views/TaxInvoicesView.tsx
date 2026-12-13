@@ -49,11 +49,13 @@ import { add, D, formatVND, toStr } from '../utils/decimal';
 import {
   authenticateGdt,
   checkGdtProxyHealth,
+  classifyGdtAuthError,
   CLOUDFLARE_WORKER_SCRIPT,
   fetchGdtCaptcha,
   fetchGdtInvoiceDetail,
   fetchGdtInvoicesRange,
   fetchGdtInvoiceXml,
+  GdtAuthErrorCategory,
   GdtCaptchaResponse,
   GdtFetchProgress,
   getGdtStatusLabel,
@@ -116,6 +118,15 @@ export const TaxInvoicesView: React.FC = () => {
   const [autoSolveStatus, setAutoSolveStatus] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionConnectedAt, setSessionConnectedAt] = useState<string | null>(null);
+  const [sessionConnectStep, setSessionConnectStep] = useState<string | null>(null);
+  const [sessionElapsedSec, setSessionElapsedSec] = useState<number>(0);
+  const [lastAuthFailure, setLastAuthFailure] = useState<{
+    time: string;
+    category: GdtAuthErrorCategory;
+    message: string;
+  } | null>(null);
+  const authAbortControllerRef = useRef<AbortController | null>(null);
 
   // Saved Tax account & encrypted backup vault state
   const [credStatus, setCredStatus] = useState<'NONE' | 'UNLOCKED_ON_DEVICE' | 'LOCKED_BACKUP'>('NONE');
@@ -182,8 +193,12 @@ export const TaxInvoicesView: React.FC = () => {
   // Reset active GDT session only when switching to a different company
   useEffect(() => {
     abortControllerRef.current?.abort();
+    authAbortControllerRef.current?.abort();
     setGdtToken('');
     setLoggedInMst('');
+    setSessionConnectedAt(null);
+    setSessionConnectStep(null);
+    setLastAuthFailure(null);
     setCaptcha(null);
     setCaptchaInput('');
     setAuthError(null);
@@ -193,6 +208,20 @@ export const TaxInvoicesView: React.FC = () => {
     setEditingSavedCred(false);
     setConfirmRemoveSavedCred(false);
   }, [activeCompanyId]);
+
+  // Live elapsed timer while connecting to GDT so user sees active progress when portal is slow
+  useEffect(() => {
+    if (!loggingIn) {
+      setSessionElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setSessionElapsedSec(0);
+    const id = window.setInterval(() => {
+      setSessionElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [loggingIn]);
 
   // Hydrate saved encrypted credentials whenever active company or its saved vault record changes
   useEffect(() => {
@@ -438,15 +467,22 @@ export const TaxInvoicesView: React.FC = () => {
     }
   };
 
+  const formatNowTime = () =>
+    new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
   // GDT Captcha & Auto-OCR solver handlers
   const handleLoadCaptcha = async (
-    shouldAutoSolve = autoSolveCaptcha
+    shouldAutoSolve = autoSolveCaptcha,
+    options?: { preserveError?: boolean; signal?: AbortSignal }
   ): Promise<{ captcha: GdtCaptchaResponse; solvedCode: string } | null> => {
     setLoadingCaptcha(true);
-    setAuthError(null);
+    if (!options?.preserveError) {
+      setAuthError(null);
+      setLastAuthFailure(null);
+    }
     setAutoSolveStatus(null);
     try {
-      const res = await fetchGdtCaptcha(gdtProxyConfig);
+      const res = await fetchGdtCaptcha(gdtProxyConfig, options?.signal);
       setCaptcha(res);
       setCaptchaInput('');
       setLoadingCaptcha(false);
@@ -475,8 +511,16 @@ export const TaxInvoicesView: React.FC = () => {
       }
       return { captcha: res, solvedCode: '' };
     } catch (err) {
-      setAuthError((err as Error).message);
+      const msg = (err as Error).message;
       setLoadingCaptcha(false);
+      if (!options?.preserveError) {
+        setAuthError(msg);
+        setLastAuthFailure({
+          time: formatNowTime(),
+          category: classifyGdtAuthError(msg),
+          message: msg,
+        });
+      }
       return null;
     }
   };
@@ -550,26 +594,39 @@ export const TaxInvoicesView: React.FC = () => {
     setSaveCredentials(true);
   };
 
-  const handleLoginGdt = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const performGdtLogin = async (): Promise<string | null> => {
     if (!username.trim() || !password) {
-      setAuthError('Vui lòng nhập đầy đủ Mã số thuế và Mật khẩu cổng Thuế.');
-      return;
+      const msg = 'Vui lòng nhập đầy đủ Mã số thuế và Mật khẩu cổng Thuế trước khi kết nối.';
+      setAuthError(msg);
+      setLastAuthFailure({ time: formatNowTime(), category: 'CREDENTIALS', message: msg });
+      notify(msg, 'error');
+      return null;
     }
     if (!autoSolveCaptcha && (!captcha || !captchaInput.trim())) {
-      setAuthError('Vui lòng nhấn "Lấy Captcha" và nhập mã Captcha trước khi đăng nhập.');
-      return;
+      const msg = 'Vui lòng nhấn "Lấy Captcha" và nhập mã Captcha trước khi kết nối.';
+      setAuthError(msg);
+      setLastAuthFailure({ time: formatNowTime(), category: 'CAPTCHA', message: msg });
+      notify(msg, 'error');
+      return null;
     }
     const shouldPersistCred = (credStatus === 'NONE' || editingSavedCred) && saveCredentials;
     if (shouldPersistCred && backupPin.trim().length < 4) {
-      setAuthError(
-        'Vui lòng nhập Mã PIN bảo vệ bản sao lưu (tối thiểu 4 ký tự) hoặc bỏ chọn "Lưu mật khẩu tài khoản Thuế" để chỉ đăng nhập 1 lần.'
-      );
-      return;
+      const msg =
+        'Vui lòng nhập Mã PIN bảo vệ bản sao lưu (tối thiểu 4 ký tự) hoặc bỏ chọn "Lưu mật khẩu tài khoản Thuế" để chỉ đăng nhập 1 lần.';
+      setAuthError(msg);
+      setLastAuthFailure({ time: formatNowTime(), category: 'CREDENTIALS', message: msg });
+      notify(msg, 'error');
+      return null;
     }
+
+    authAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    authAbortControllerRef.current = controller;
 
     setLoggingIn(true);
     setAuthError(null);
+    setLastAuthFailure(null);
+    setSessionConnectStep('Đang chuẩn bị kết nối tới hoadondientu.gdt.gov.vn...');
     const cleanUser = username.trim();
 
     try {
@@ -580,46 +637,70 @@ export const TaxInvoicesView: React.FC = () => {
       let lastError: Error | null = null;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (controller.signal.aborted) {
+          throw new Error('Đã hủy thao tác kết nối cổng Thuế theo yêu cầu.');
+        }
+
         // Fetch & auto-solve a fresh captcha if missing or on retry attempt
         if (!activeCaptcha || !activeCode || attempt > 1) {
-          setAutoSolveStatus(
+          const stepLabel =
             attempt === 1
-              ? 'Đang lấy & tự nhận diện Captcha...'
-              : `Mã Captcha chưa khớp, đang tự thử lại lần ${attempt}/${maxAttempts}...`
-          );
-          const fresh = await handleLoadCaptcha(true);
+              ? 'Đang lấy & tự nhận diện mã Captcha từ cổng Thuế...'
+              : `Mã Captcha chưa khớp, đang tự thử lại lần ${attempt}/${maxAttempts}...`;
+          setSessionConnectStep(stepLabel);
+          setAutoSolveStatus(stepLabel);
+          const fresh = await handleLoadCaptcha(true, {
+            preserveError: true,
+            signal: controller.signal,
+          });
           if (!fresh) {
-            throw new Error('Không lấy được ảnh Captcha từ Tổng cục Thuế.');
+            throw new Error(
+              controller.signal.aborted
+                ? 'Đã hủy thao tác kết nối cổng Thuế theo yêu cầu.'
+                : 'Không lấy được ảnh Captcha từ Tổng cục Thuế (web Thuế có thể đang chậm hoặc quá tải). Vui lòng thử lại sau ít phút.'
+            );
           }
           activeCaptcha = fresh.captcha;
           activeCode = fresh.solvedCode.trim();
           if (!activeCode) {
-            lastError = new Error('Không tự nhận diện được mã Captcha. Vui lòng nhập mã thủ công rồi nhấn Đăng nhập.');
+            lastError = new Error(
+              'Không tự nhận diện được mã Captcha. Vui lòng xem hình, nhập mã thủ công rồi nhấn Kết nối phiên.'
+            );
             break;
           }
         }
 
+        setSessionConnectStep(
+          attempt === 1
+            ? 'Đang gửi xác thực tới hoadondientu.gdt.gov.vn (nếu web Thuế chậm có thể mất 5–25 giây)...'
+            : `Đang gửi xác thực lần ${attempt}/${maxAttempts} tới hoadondientu.gdt.gov.vn...`
+        );
+
         try {
-          const authRes = await authenticateGdt(gdtProxyConfig, {
-            username: cleanUser,
-            password,
-            ckey: activeCaptcha.key,
-            cvalue: activeCode,
-          });
+          const authRes = await authenticateGdt(
+            gdtProxyConfig,
+            {
+              username: cleanUser,
+              password,
+              ckey: activeCaptcha.key,
+              cvalue: activeCode,
+            },
+            controller.signal
+          );
           token = authRes.token;
           lastError = null;
           break;
         } catch (err) {
           const errObj = err as Error;
           lastError = errObj;
-          const lowerMsg = errObj.message.toLowerCase();
-          const isCaptchaMismatch =
-            lowerMsg.includes('captcha') ||
-            lowerMsg.includes('mã xác thực') ||
-            lowerMsg.includes('mã bảo mật') ||
-            lowerMsg.includes('cvalue');
-          // NEVER auto-retry when MST or password is wrong (protects taxpayer account from lockout)
-          if (!autoSolveCaptcha || !isCaptchaMismatch || attempt >= maxAttempts) {
+          const errCategory = classifyGdtAuthError(errObj.message);
+          // NEVER auto-retry when MST/password is wrong or GDT is down/timed out or cancelled
+          if (
+            controller.signal.aborted ||
+            !autoSolveCaptcha ||
+            errCategory !== 'CAPTCHA' ||
+            attempt >= maxAttempts
+          ) {
             break;
           }
         }
@@ -647,29 +728,61 @@ export const TaxInvoicesView: React.FC = () => {
         setPassword('');
       }
 
+      const connectedTime = formatNowTime();
       setGdtToken(token);
       setLoggedInMst(cleanUser);
+      setSessionConnectedAt(connectedTime);
+      setLastAuthFailure(null);
+      setAuthError(null);
       setCaptcha(null);
       setCaptchaInput('');
       setAutoSolveStatus(null);
       notify(
         shouldPersistCred
-          ? `Đã đăng nhập cổng Thuế (${cleanUser}) và lưu tài khoản đã mã hóa để sử dụng lâu dài.`
-          : `Đã đăng nhập thành công cổng hoadondientu.gdt.gov.vn (${cleanUser}).`
+          ? `Đã kết nối phiên cổng Thuế (${cleanUser}) lúc ${connectedTime} và lưu tài khoản đã mã hóa.`
+          : `Đã kết nối thành công phiên hoadondientu.gdt.gov.vn (${cleanUser}) lúc ${connectedTime}.`
       );
+      return token;
     } catch (err) {
-      setAuthError((err as Error).message);
-      // Automatically refresh captcha after failed login so user can verify/edit immediately
-      void handleLoadCaptcha(autoSolveCaptcha);
+      const msg = (err as Error).message;
+      const category = classifyGdtAuthError(msg);
+      const wasAborted = controller.signal.aborted;
+      setAuthError(msg);
+      setLastAuthFailure({
+        time: formatNowTime(),
+        category,
+        message: msg,
+      });
+      notify(wasAborted ? 'Đã hủy kết nối phiên Thuế.' : msg, wasAborted ? 'info' : 'error');
+
+      // Only auto-refresh captcha when portal is reachable (CAPTCHA / CREDENTIALS), preserving the error message
+      if (!wasAborted && (category === 'CAPTCHA' || category === 'CREDENTIALS')) {
+        void handleLoadCaptcha(autoSolveCaptcha, { preserveError: true });
+      }
+      return null;
     } finally {
       setLoggingIn(false);
+      setSessionConnectStep(null);
+      if (authAbortControllerRef.current === controller) {
+        authAbortControllerRef.current = null;
+      }
     }
+  };
+
+  const handleLoginGdt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performGdtLogin();
   };
 
   const handleLogoutGdt = async () => {
     abortControllerRef.current?.abort();
+    authAbortControllerRef.current?.abort();
     setGdtToken('');
     setLoggedInMst('');
+    setSessionConnectedAt(null);
+    setSessionConnectStep(null);
+    setLastAuthFailure(null);
+    setAuthError(null);
     setCaptcha(null);
     setAutoSolveStatus(null);
     const localCred = await loadSavedCompanyGdtPassword();
@@ -683,12 +796,8 @@ export const TaxInvoicesView: React.FC = () => {
     notify('Đã đăng xuất phiên kết nối Tổng cục Thuế.', 'info');
   };
 
-  // Fetch invoices from GDT (auto-splits > 31 days)
+  // Fetch invoices from GDT (auto-authenticates if needed & auto-splits > 31 days)
   const handleFetchFromGdt = async () => {
-    if (!gdtToken) {
-      notify('Vui lòng đăng nhập tài khoản Tổng cục Thuế trước.', 'error');
-      return;
-    }
     if (!includeStandard && !includeSco) {
       notify('Vui lòng tích chọn ít nhất 1 nguồn hóa đơn (Thông thường hoặc Máy tính tiền).', 'error');
       return;
@@ -696,6 +805,15 @@ export const TaxInvoicesView: React.FC = () => {
     if (plannedChunks.length === 0) {
       notify('Khoảng ngày không hợp lệ (Từ ngày phải nhỏ hơn hoặc bằng Đến ngày).', 'error');
       return;
+    }
+
+    let activeToken = gdtToken;
+    if (!activeToken) {
+      const loggedInToken = await performGdtLogin();
+      if (!loggedInToken) {
+        return;
+      }
+      activeToken = loggedInToken;
     }
 
     const controller = new AbortController();
@@ -718,7 +836,7 @@ export const TaxInvoicesView: React.FC = () => {
         }
         const res = await fetchGdtInvoicesRange({
           config: gdtProxyConfig,
-          token: gdtToken,
+          token: activeToken,
           companyId: dataset.company.id,
           type: invType,
           fromDate,
@@ -759,6 +877,12 @@ export const TaxInvoicesView: React.FC = () => {
       if (msg.includes('hết hạn')) {
         setGdtToken('');
         setLoggedInMst('');
+        setSessionConnectedAt(null);
+        setLastAuthFailure({
+          time: formatNowTime(),
+          category: 'SLOW_OR_DOWN',
+          message: 'Phiên đăng nhập cổng Tổng cục Thuế đã hết hạn. Vui lòng nhấn "Kết nối phiên" hoặc "Tải hóa đơn từ Thuế" để đăng nhập lại.',
+        });
       }
       notify(msg, 'error');
     } finally {
@@ -876,32 +1000,98 @@ export const TaxInvoicesView: React.FC = () => {
     return onlyValid ? base.filter((t) => t.gdtStatus !== 'CANCELLED') : base;
   };
 
-  // Batch Action 1: Export Bangke Excel (.xlsx)
-  const handleExportExcel = (forcedType?: InvoiceType) => {
-    const targets = getTargetRecords(true);
-    if (targets.length === 0) {
-      notify('Không có hóa đơn hợp lệ nào để xuất Excel.', 'error');
+  // Batch Action 1: Export Detailed Bangke Excel (.xlsx) — auto-fetches missing detail lines if logged in
+  const handleExportExcel = async (forcedType?: InvoiceType) => {
+    const initialTargets = getTargetRecords(true);
+    if (initialTargets.length === 0) {
+      notify('Không có hóa đơn hợp lệ nào để kết xuất Excel bảng kê.', 'error');
       return;
     }
+
+    let targets = initialTargets;
+    const missingDetailTargets = initialTargets.filter((t) => !t.hasDetailLines);
+
+    // If user is connected to GDT and some invoices don't have itemized lines yet, fetch them automatically
+    if (missingDetailTargets.length > 0 && gdtToken) {
+      setBusyAction(true);
+      try {
+        const enrichedMap = new Map<string, TaxInvoiceRecord>();
+        for (const inv of missingDetailTargets) {
+          try {
+            const detail = await fetchGdtInvoiceDetail(gdtProxyConfig, gdtToken, inv);
+            enrichedMap.set(inv.id, {
+              ...inv,
+              lines: detail.lines,
+              hasDetailLines: detail.lines.length > 0,
+              sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
+              buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
+              gdtNote: detail.gdtNote ?? inv.gdtNote,
+            });
+          } catch {
+            // Keep existing record if single detail fetch fails
+          }
+        }
+        if (enrichedMap.size > 0) {
+          await upsertTaxInvoices(Array.from(enrichedMap.values()), true);
+          targets = initialTargets.map((t) => enrichedMap.get(t.id) ?? t);
+        }
+      } finally {
+        setBusyAction(false);
+      }
+    }
+
+    const activePeriodLabel =
+      tablePeriodMode === 'MONTH'
+        ? `Tháng ${String(tableMonth).padStart(2, '0')}/${tableYear}`
+        : tablePeriodMode === 'QUARTER'
+        ? `Quý ${['I', 'II', 'III', 'IV'][tableQuarter - 1] ?? tableQuarter}/${tableYear}`
+        : tablePeriodMode === 'YEAR'
+        ? `Năm ${tableYear}`
+        : 'Tất cả kỳ';
+
+    const exportOpts = {
+      companyName: dataset.company.name,
+      companyMst: dataset.company.mst,
+      periodLabel: activePeriodLabel,
+    };
+    const filePrefix = `BangKe_ChiTiet_GDT_${dataset.company.mst || 'DN'}`;
 
     const purchaseTargets = targets.filter((t) => t.type === 'PURCHASE');
     const saleTargets = targets.filter((t) => t.type === 'SALE');
 
     if (forcedType === 'PURCHASE' || (purchaseTargets.length > 0 && saleTargets.length === 0)) {
-      exportTaxInvoicesToBangkeExcel(purchaseTargets, 'PURCHASE', `BangKe_GDT_${dataset.company.mst || 'DN'}`);
-      notify(`Đã xuất bảng kê Mua vào (${purchaseTargets.length} hóa đơn — sheet TongHop & Bangke).`);
-      return;
-    }
-    if (forcedType === 'SALE' || (saleTargets.length > 0 && purchaseTargets.length === 0)) {
-      exportTaxInvoicesToBangkeExcel(saleTargets, 'SALE', `BangKe_GDT_${dataset.company.mst || 'DN'}`);
-      notify(`Đã xuất bảng kê Bán ra (${saleTargets.length} hóa đơn — sheet TongHop & Bangke).`);
+      const res = exportTaxInvoicesToBangkeExcel(purchaseTargets, 'PURCHASE', filePrefix, exportOpts);
+      const missingNote =
+        res.missingDetailCount > 0
+          ? ` (${res.missingDetailCount} HĐ chưa có chi tiết dòng hàng — đăng nhập Thuế rồi bấm "Tải chi tiết dòng" để bổ sung)`
+          : '';
+      notify(
+        `Đã kết xuất bảng kê chi tiết Mua vào: ${res.invoiceCount} hóa đơn · ${res.lineCount} dòng hàng (sheet Bangke & TongHop)${missingNote}.`
+      );
       return;
     }
 
-    // Both types present: export 2 clean files (Mua vào + Bán ra)
-    exportTaxInvoicesToBangkeExcel(purchaseTargets, 'PURCHASE', `BangKe_GDT_${dataset.company.mst || 'DN'}`);
-    exportTaxInvoicesToBangkeExcel(saleTargets, 'SALE', `BangKe_GDT_${dataset.company.mst || 'DN'}`);
-    notify(`Đã xuất 2 file Excel chuẩn Bangke: Mua vào (${purchaseTargets.length} HĐ) và Bán ra (${saleTargets.length} HĐ).`);
+    if (forcedType === 'SALE' || (saleTargets.length > 0 && purchaseTargets.length === 0)) {
+      const res = exportTaxInvoicesToBangkeExcel(saleTargets, 'SALE', filePrefix, exportOpts);
+      const missingNote =
+        res.missingDetailCount > 0
+          ? ` (${res.missingDetailCount} HĐ chưa có chi tiết dòng hàng — đăng nhập Thuế rồi bấm "Tải chi tiết dòng" để bổ sung)`
+          : '';
+      notify(
+        `Đã kết xuất bảng kê chi tiết Bán ra: ${res.invoiceCount} hóa đơn · ${res.lineCount} dòng hàng (sheet Bangke & TongHop)${missingNote}.`
+      );
+      return;
+    }
+
+    // Both types present: export 2 clean detailed Bangke workbooks (Mua vào + Bán ra)
+    const buyRes = exportTaxInvoicesToBangkeExcel(purchaseTargets, 'PURCHASE', filePrefix, exportOpts);
+    const sellRes = exportTaxInvoicesToBangkeExcel(saleTargets, 'SALE', filePrefix, exportOpts);
+    const totalMissing = buyRes.missingDetailCount + sellRes.missingDetailCount;
+    const missingNote =
+      totalMissing > 0 ? ` (${totalMissing} HĐ chưa có chi tiết dòng hàng)` : '';
+    notify(
+      `Đã kết xuất 2 file Excel chi tiết chuẩn Bảng kê: Mua vào (${buyRes.invoiceCount} HĐ · ${buyRes.lineCount} dòng) và Bán ra (${sellRes.invoiceCount} HĐ · ${sellRes.lineCount} dòng)${missingNote}.`
+    );
   };
 
   // Batch Action 2: Push directly to ImportView preview & classification
@@ -1193,32 +1383,74 @@ export const TaxInvoicesView: React.FC = () => {
               <form onSubmit={handleLoginGdt} className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-sm font-semibold text-slate-900">
-                      Đăng nhập tài khoản Hóa đơn điện tử Tổng cục Thuế
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Tài khoản Hóa đơn điện tử Tổng cục Thuế
+                      </h2>
+                      {loggingIn ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          Đang kết nối phiên (<span className="num">{sessionElapsedSec}s</span>)...
+                        </span>
+                      ) : lastAuthFailure ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-red-600">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Chưa kết nối · Lỗi lúc <span className="num">{lastAuthFailure.time}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                          <span className="w-2 h-2 rounded-full bg-slate-300" aria-hidden="true" />
+                          Chưa kết nối phiên Thuế
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Hỗ trợ lưu mật khẩu mã hóa (<span className="num">AES-256</span>) trên máy và tự động đính kèm vào
-                      file sao lưu để truy cập lâu dài hoặc chuyển máy mới.
+                      Hỗ trợ lưu mật khẩu mã hóa (<span className="num">AES-256</span>) và tự động đăng nhập khi tải
+                      hóa đơn theo kỳ bên dưới.
                     </p>
                   </div>
-                  {savedGdtAccount && (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        Đã lưu &amp; đồng bộ sao lưu
-                      </span>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {savedGdtAccount && (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Đã lưu &amp; đồng bộ sao lưu
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSavedCred((prev) => !prev);
+                            setSaveCredentials(true);
+                            setAuthError(null);
+                          }}
+                          className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                        >
+                          {editingSavedCred ? 'Đóng cập nhật' : 'Đổi mật khẩu / PIN'}
+                        </button>
+                      </>
+                    )}
+                    {loggingIn ? (
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingSavedCred((prev) => !prev);
-                          setSaveCredentials(true);
-                          setAuthError(null);
-                        }}
-                        className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                        onClick={() => authAbortControllerRef.current?.abort()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
                       >
-                        {editingSavedCred ? 'Đóng cập nhật' : 'Đổi mật khẩu / PIN'}
+                        <Square className="w-3 h-3" />
+                        Hủy kết nối
                       </button>
-                      {!confirmRemoveSavedCred ? (
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={solvingCaptcha || (!autoSolveCaptcha && !captcha)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                        title="Xác thực phiên cổng Thuế trước để kiểm tra tình trạng kết nối"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-slate-500" />
+                        Kết nối phiên
+                      </button>
+                    )}
+                    {savedGdtAccount &&
+                      (!confirmRemoveSavedCred ? (
                         <button
                           type="button"
                           onClick={() => setConfirmRemoveSavedCred(true)}
@@ -1243,9 +1475,8 @@ export const TaxInvoicesView: React.FC = () => {
                             Hủy
                           </button>
                         </div>
-                      )}
-                    </div>
-                  )}
+                      ))}
+                  </div>
                 </div>
 
                 {/* Saved backup credential unlock bar (when restored on a new machine or not auto-remembered on device) */}
@@ -1313,7 +1544,7 @@ export const TaxInvoicesView: React.FC = () => {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
                   <div className="md:col-span-3">
                     <label className="block text-xs font-medium text-slate-700 mb-1">Mã số thuế (tài khoản)</label>
                     <input
@@ -1321,10 +1552,10 @@ export const TaxInvoicesView: React.FC = () => {
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       placeholder="VD: 0312345678"
-                      className="w-full text-xs num border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      className="w-full h-9 text-xs num border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                     />
                   </div>
-                  <div className="md:col-span-3">
+                  <div className="md:col-span-4">
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Mật khẩu cổng Thuế
                       {credStatus === 'UNLOCKED_ON_DEVICE' && !editingSavedCred && (
@@ -1338,7 +1569,7 @@ export const TaxInvoicesView: React.FC = () => {
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Nhập mật khẩu..."
                         autoComplete="off"
-                        className="w-full text-xs border border-slate-300 rounded-md pl-3 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className="w-full h-9 text-xs border border-slate-300 rounded-md pl-3 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                       />
                       <button
                         type="button"
@@ -1350,7 +1581,7 @@ export const TaxInvoicesView: React.FC = () => {
                       </button>
                     </div>
                   </div>
-                  <div className="md:col-span-4">
+                  <div className="md:col-span-5">
                     <div className="flex items-center justify-between mb-1 gap-2">
                       <label className="text-xs font-medium text-slate-700">Mã Captcha từ Tổng cục Thuế</label>
                       <label className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 cursor-pointer">
@@ -1396,8 +1627,8 @@ export const TaxInvoicesView: React.FC = () => {
                         type="text"
                         value={captchaInput}
                         onChange={(e) => setCaptchaInput(e.target.value)}
-                        placeholder={solvingCaptcha ? 'Đang tự đọc...' : 'Nhập hoặc để tự đọc...'}
-                        className="w-full min-w-[90px] text-xs num uppercase border border-slate-300 rounded-md px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        placeholder={solvingCaptcha ? 'Đang tự đọc...' : 'Tự đọc khi tải hoặc nhập tay...'}
+                        className="w-full min-w-[90px] h-9 text-xs num uppercase border border-slate-300 rounded-md px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                       />
                     </div>
                     {autoSolveStatus && (
@@ -1406,16 +1637,6 @@ export const TaxInvoicesView: React.FC = () => {
                         <span>{autoSolveStatus}</span>
                       </div>
                     )}
-                  </div>
-                  <div className="md:col-span-2">
-                    <button
-                      type="submit"
-                      disabled={loggingIn || solvingCaptcha || (!autoSolveCaptcha && !captcha)}
-                      className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      {loggingIn ? 'Đang xác thực...' : 'Đăng nhập'}
-                    </button>
                   </div>
                 </div>
 
@@ -1475,40 +1696,124 @@ export const TaxInvoicesView: React.FC = () => {
                   </div>
                 )}
 
-                {authError && (
-                  <div className="p-3 rounded-md border border-red-200 bg-red-50 text-xs text-red-700 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{authError}</span>
+                {/* Live connection progress banner while waiting for GDT portal */}
+                {loggingIn && (
+                  <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/70 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2">
+                      <RefreshCw className="w-4 h-4 text-blue-600 shrink-0 mt-0.5 animate-spin" />
+                      <div>
+                        <div className="font-semibold text-blue-950">
+                          Đang kết nối phiên cổng Tổng cục Thuế (<span className="num">{sessionElapsedSec}s</span>)...
+                        </div>
+                        <div className="text-[11px] text-blue-800 mt-0.5">
+                          {sessionConnectStep || 'Đang gửi yêu cầu xác thực tới hoadondientu.gdt.gov.vn...'}
+                          {sessionElapsedSec >= 8 &&
+                            ' — Web hóa đơn điện tử đang phản hồi chậm, hệ thống vẫn đang chờ (tối đa 28s).'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => authAbortControllerRef.current?.abort()}
+                      className="px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 whitespace-nowrap"
+                    >
+                      Hủy chờ
+                    </button>
+                  </div>
+                )}
+
+                {/* Categorized diagnostic failure alert so user knows immediately if GDT portal is slow/down vs wrong credentials */}
+                {!loggingIn && (lastAuthFailure || authError) && (
+                  <div
+                    className={`p-3.5 rounded-lg border text-xs flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
+                      lastAuthFailure?.category === 'SLOW_OR_DOWN'
+                        ? 'border-amber-200 bg-amber-50 text-amber-950'
+                        : 'border-red-200 bg-red-50 text-red-800'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          lastAuthFailure?.category === 'SLOW_OR_DOWN' ? 'text-amber-600' : 'text-red-600'
+                        }`}
+                      />
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">
+                          {lastAuthFailure?.category === 'SLOW_OR_DOWN'
+                            ? 'Chưa thể đăng nhập · Web Hóa đơn Thuế đang chậm hoặc quá tải'
+                            : lastAuthFailure?.category === 'CAPTCHA'
+                            ? 'Chưa thể đăng nhập · Mã Captcha chưa khớp'
+                            : lastAuthFailure?.category === 'NETWORK'
+                            ? 'Chưa thể đăng nhập · Lỗi kết nối đường truyền / Proxy'
+                            : 'Chưa thể đăng nhập · Vui lòng kiểm tra thông tin tài khoản'}
+                          {lastAuthFailure?.time && (
+                            <span className="font-normal opacity-75 ml-1.5 num">({lastAuthFailure.time})</span>
+                          )}
+                        </div>
+                        <div className="leading-relaxed">{lastAuthFailure?.message || authError}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {lastAuthFailure?.category === 'NETWORK' ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowProxyModal(true)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          Kiểm tra Proxy / Worker
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void performGdtLogin()}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          Thử kết nối lại
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </form>
             ) : (
-              /* Authenticated GDT Fetch Controls */
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
-                  <div className="flex items-center gap-2 text-xs">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span className="font-semibold text-slate-900">
-                      Đã kết nối cổng Thuế · MST <span className="num">{loggedInMst}</span>
-                    </span>
-                    <span className="text-slate-400" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="text-slate-500">
-                      {savedGdtAccount ? 'Tài khoản đã lưu & đồng bộ sao lưu' : 'Phiên đăng nhập tạm'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleLogoutGdt()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
-                  >
-                    <LogOut className="w-3.5 h-3.5 text-slate-500" />
-                    Đăng xuất phiên Thuế
-                  </button>
+              /* Authenticated Session Status Bar */
+              <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-semibold text-emerald-950">
+                    Đã kết nối phiên cổng Thuế · MST <span className="num">{loggedInMst}</span>
+                  </span>
+                  {sessionConnectedAt && (
+                    <>
+                      <span className="text-emerald-300" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-emerald-800">
+                        Kết nối lúc <span className="num font-medium">{sessionConnectedAt}</span>
+                      </span>
+                    </>
+                  )}
+                  <span className="text-emerald-300" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-emerald-700">
+                    {savedGdtAccount ? 'Tài khoản đã lưu & đồng bộ sao lưu' : 'Phiên đăng nhập tạm'}
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void handleLogoutGdt()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-slate-500" />
+                  Đăng xuất phiên Thuế
+                </button>
+              </div>
+            )}
 
-                {/* Period Mode & Month / Quarter / Year Picker */}
+            {/* Always-Visible GDT Fetch Controls (Period Picker + Standard/POS Checkboxes + Download Button) */}
+            <div className="pt-4 border-t border-slate-200 space-y-4">
+              {/* Period Mode & Month / Quarter / Year Picker */}
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium">
                     <Calendar className="w-3.5 h-3.5 text-slate-400" />
@@ -1660,12 +1965,12 @@ export const TaxInvoicesView: React.FC = () => {
                     {!fetching ? (
                       <button
                         type="button"
-                        disabled={!includeStandard && !includeSco}
+                        disabled={loggingIn || solvingCaptcha || (!includeStandard && !includeSco)}
                         onClick={() => void handleFetchFromGdt()}
                         className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        Tải hóa đơn từ Thuế
+                        {loggingIn ? 'Đang xác thực...' : 'Tải hóa đơn từ Thuế'}
                       </button>
                     ) : (
                       <button
@@ -1755,7 +2060,6 @@ export const TaxInvoicesView: React.FC = () => {
                   </div>
                 )}
               </div>
-            )}
           </div>
         ) : (
           /* Tab 2: Offline XML / ZIP Batch Importer */
@@ -2064,72 +2368,72 @@ export const TaxInvoicesView: React.FC = () => {
           </div>
 
           {/* Batch operations toolbar */}
-          {taxInvoices.length > 0 && (
-            <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="text-xs text-slate-600">
-                Đang hiển thị <span className="num font-semibold text-slate-900">{filteredItems.length}</span> hóa đơn
-                {selectedIds.size > 0 && (
-                  <>
-                    {' '}
-                    · Đã chọn <span className="num font-semibold text-blue-700">{selectedIds.size}</span> hóa đơn
-                  </>
-                )}
-              </div>
+          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="text-xs text-slate-600">
+              Đang hiển thị <span className="num font-semibold text-slate-900">{filteredItems.length}</span> hóa đơn
+              {selectedIds.size > 0 && (
+                <>
+                  {' '}
+                  · Đã chọn <span className="num font-semibold text-blue-700">{selectedIds.size}</span> hóa đơn
+                </>
+              )}
+            </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {gdtToken && (
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() => void handleFetchMissingDetailsBatch()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${busyAction ? 'animate-spin' : ''}`} />
-                    Tải chi tiết dòng
-                  </button>
-                )}
-
+            <div className="flex flex-wrap items-center gap-2">
+              {gdtToken && taxInvoices.length > 0 && (
                 <button
                   type="button"
                   disabled={busyAction}
-                  onClick={() => void handleDownloadXmlZip()}
+                  onClick={() => void handleFetchMissingDetailsBatch()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                 >
-                  <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
-                  Tải XML (.zip)
+                  <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${busyAction ? 'animate-spin' : ''}`} />
+                  Tải chi tiết dòng
                 </button>
+              )}
 
+              <button
+                type="button"
+                disabled={busyAction || filteredItems.length === 0}
+                onClick={() => void handleDownloadXmlZip()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
+                Tải XML (.zip)
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction || filteredItems.length === 0}
+                onClick={() => void handleExportExcel()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                {busyAction ? 'Đang chuẩn bị chi tiết...' : 'Xuất Excel chi tiết (Bảng kê)'}
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction || filteredItems.length === 0}
+                onClick={() => handlePushToWarehouse()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                Đẩy vào Nhập kho
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+
+              {selectedIds.size > 0 && (
                 <button
                   type="button"
-                  onClick={() => handleExportExcel()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                  onClick={() => void handleDeleteSelected()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md whitespace-nowrap"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                  Xuất Excel Bangke
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Xóa ({selectedIds.size})
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => handlePushToWarehouse()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap"
-                >
-                  Đẩy vào Nhập kho
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-
-                {selectedIds.size > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteSelected()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Xóa ({selectedIds.size})
-                  </button>
-                )}
-              </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
 
         {/* Table Body / Empty State */}

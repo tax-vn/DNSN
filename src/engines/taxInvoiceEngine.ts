@@ -407,56 +407,123 @@ export function reconcileTaxInvoicesWithLedger(
   });
 }
 
-function forceTextCells(ws: XLSX.WorkSheet, colIndexes: number[], rowCount: number) {
-  for (let r = 1; r <= rowCount; r++) {
+function forceTextCells(
+  ws: XLSX.WorkSheet,
+  colIndexes: number[],
+  startRow: number,
+  endRow: number
+) {
+  for (let r = startRow; r <= endRow; r++) {
     for (const c of colIndexes) {
       const addr = XLSX.utils.encode_cell({ r, c });
       const cell = ws[addr];
-      if (cell) {
+      if (cell && cell.v !== '' && cell.v !== null && cell.v !== undefined) {
         cell.t = 's';
-        cell.v = String(cell.v ?? '');
+        cell.v = String(cell.v);
         cell.z = '@';
       }
     }
   }
 }
 
+function formatNumberCells(
+  ws: XLSX.WorkSheet,
+  colFormats: { col: number; fmt: string }[],
+  startRow: number,
+  endRow: number
+) {
+  for (let r = startRow; r <= endRow; r++) {
+    for (const { col, fmt } of colFormats) {
+      const addr = XLSX.utils.encode_cell({ r, c: col });
+      const cell = ws[addr];
+      if (cell && typeof cell.v === 'number' && Number.isFinite(cell.v)) {
+        cell.t = 'n';
+        cell.z = fmt;
+      }
+    }
+  }
+}
+
+function formatGdtStatusVi(status: TaxInvoiceGdtStatus): string {
+  switch (status) {
+    case 'NEW':
+      return 'Hóa đơn mới';
+    case 'REPLACEMENT':
+      return 'Hóa đơn thay thế';
+    case 'ADJUSTMENT':
+      return 'Hóa đơn điều chỉnh';
+    case 'REPLACED':
+      return 'Đã bị thay thế';
+    case 'ADJUSTED':
+      return 'Đã bị điều chỉnh';
+    case 'CANCELLED':
+      return 'Đã bị hủy';
+    default:
+      return 'Hợp lệ';
+  }
+}
+
+export interface ExportBangkeOptions {
+  companyName?: string;
+  companyMst?: string;
+  periodLabel?: string;
+}
+
+export interface ExportBangkeResult {
+  invoiceCount: number;
+  lineCount: number;
+  missingDetailCount: number;
+  fileName: string;
+}
+
 /**
- * Export selected Tax Invoices to standard Excel (.xlsx) with BOTH "TongHop" and "Bangke" sheets,
- * preserving leading zeros on MST & Invoice No and matching our Bangke importer 100%.
+ * Export selected Tax Invoices to standard Vietnamese accounting Excel (.xlsx):
+ * - Sheet 1 "Bangke": Full itemized line-by-line detailed invoice ledger (100% compatible with Bangke importer)
+ * - Sheet 2 "TongHop": Invoice-level summary table
+ * Preserves leading zeros on MST, Invoice No, Serial, and Item Code, with exact Decimal totals.
  */
 export function exportTaxInvoicesToBangkeExcel(
   records: TaxInvoiceRecord[],
   type: InvoiceType,
-  filePrefix?: string
-): void {
+  filePrefix?: string,
+  options?: ExportBangkeOptions
+): ExportBangkeResult {
   const wb = XLSX.utils.book_new();
+  const sorted = [...records].sort((a, b) => {
+    const dateCmp = (a.invoiceDate || '').localeCompare(b.invoiceDate || '');
+    if (dateCmp !== 0) return dateCmp;
+    const serCmp = (a.serialNo || '').localeCompare(b.serialNo || '');
+    if (serCmp !== 0) return serCmp;
+    return (a.invoiceNo || '').localeCompare(b.invoiceNo || '', undefined, { numeric: true });
+  });
 
-  // Sheet 1: TongHop (1 row per invoice)
-  const tongHopRows: (string | number)[][] = [
-    [
-      'Ký hiệu mẫu',
-      'Số seri',
-      'Số',
-      'Ngày',
-      'Tên',
-      'Mst',
-      'Tiền chưa thuế',
-      'Thuế GTGT',
-      'Tổng thanh toán',
-      'Trạng thái GDT',
-    ],
-  ];
+  const isPurchase = type === 'PURCHASE';
+  const typeTitle = isPurchase ? 'MUA VÀO' : 'BÁN RA';
+  const partnerColLabel = 'Tên';
+  const companyLine = options?.companyName
+    ? `Đơn vị: ${options.companyName}${options.companyMst ? ` — MST: ${options.companyMst}` : ''}`
+    : options?.companyMst
+    ? `MST đơn vị: ${options.companyMst}`
+    : 'Hệ thống Quản lý Hóa đơn điện tử (GDT)';
+  const periodLine = `Kỳ dữ liệu: ${options?.periodLabel || 'Tất cả hóa đơn đang chọn'} · Ngày xuất: ${formatDisplayDate(
+    new Date().toISOString().slice(0, 10)
+  )}`;
 
-  // Sheet 2: Bangke (1 row per line item — canonical headers)
+  // Sheet 1: Bangke (Detailed itemized rows — all 15 canonical Bangke columns + accounting metadata)
+  const bangkeHeaderRowIdx = 3; // 0-indexed row 3 (Excel row 4)
   const bangkeRows: (string | number)[][] = [
+    [`BẢNG KÊ CHI TIẾT HÓA ĐƠN ${typeTitle} (TỪ TỔNG CỤC THUẾ)`],
+    [companyLine],
+    [periodLine],
     [
+      'STT',
       'Ký hiệu mẫu',
       'Số seri',
       'Số',
       'Ngày',
-      'Tên',
+      partnerColLabel,
       'Mst',
+      'Địa chỉ',
       'Mã vt',
       'Tên vt',
       'Đvt',
@@ -465,75 +532,158 @@ export function exportTaxInvoicesToBangkeExcel(
       'Tiền',
       'Thuế suất',
       'Thuế',
+      'Tổng thanh toán',
       'Tính chất',
+      'Trạng thái GDT',
+      'Mã CQT',
+      'Ghi chú',
     ],
   ];
 
-  let sumAmt = D(0);
-  let sumTax = D(0);
+  // Sheet 2: TongHop (1 summary row per invoice)
+  const tongHopHeaderRowIdx = 3;
+  const tongHopRows: (string | number)[][] = [
+    [`BẢNG TỔNG HỢP HÓA ĐƠN ${typeTitle} (TỪ TỔNG CỤC THUẾ)`],
+    [companyLine],
+    [periodLine],
+    [
+      'STT',
+      'Ký hiệu mẫu',
+      'Số seri',
+      'Số',
+      'Ngày',
+      isPurchase ? 'Tên người bán' : 'Tên người mua',
+      'Mst',
+      'Địa chỉ',
+      'Số dòng hàng',
+      'Tiền chưa thuế',
+      'Thuế GTGT',
+      'Tổng thanh toán',
+      'Trạng thái GDT',
+      'Mã CQT',
+      'Ghi chú',
+    ],
+  ];
 
-  for (const inv of records) {
+  let sumInvAmt = D(0);
+  let sumInvTax = D(0);
+  let sumInvPay = D(0);
+
+  let sumLineQty = D(0);
+  let sumLineAmt = D(0);
+  let sumLineTax = D(0);
+  let sumLinePay = D(0);
+
+  let lineSeq = 0;
+  let invSeq = 0;
+  let missingDetailCount = 0;
+
+  for (const inv of sorted) {
+    invSeq += 1;
     const dispDate = inv.invoiceDate ? formatDisplayDate(inv.invoiceDate) : '';
-    sumAmt = add(sumAmt, inv.totalAmount);
-    sumTax = add(sumTax, inv.totalTax);
+    const partnerAddress = isPurchase ? inv.sellerAddress ?? '' : inv.buyerAddress ?? '';
+    const statusVi = formatGdtStatusVi(inv.gdtStatus);
+
+    const invAmtRounded = roundVND(inv.totalAmount);
+    const invTaxRounded = roundVND(inv.totalTax);
+    const invPayRounded = roundVND(inv.totalPayment);
+
+    sumInvAmt = add(sumInvAmt, invAmtRounded);
+    sumInvTax = add(sumInvTax, invTaxRounded);
+    sumInvPay = add(sumInvPay, invPayRounded);
 
     tongHopRows.push([
+      invSeq,
       inv.templateCode || '1',
       inv.serialNo,
       inv.invoiceNo,
       dispDate,
       inv.partnerName,
       inv.partnerMst,
-      Number(toStr(roundVND(inv.totalAmount))),
-      Number(toStr(roundVND(inv.totalTax))),
-      Number(toStr(roundVND(inv.totalPayment))),
-      inv.gdtStatus,
+      partnerAddress,
+      inv.lines.length,
+      Number(toStr(invAmtRounded)),
+      Number(toStr(invTaxRounded)),
+      Number(toStr(invPayRounded)),
+      statusVi,
+      inv.gdtInvoiceCode ?? '',
+      inv.gdtNote ?? '',
     ]);
 
     if (inv.lines.length > 0) {
       for (const l of inv.lines) {
+        lineSeq += 1;
+        const lineAmtRounded = roundVND(l.amount);
+        const lineTaxRounded = roundVND(l.taxAmount);
+        const linePayRounded = roundVND(add(lineAmtRounded, lineTaxRounded));
+        const qtyDec = D(l.quantity || '0');
+
+        sumLineQty = add(sumLineQty, qtyDec);
+        sumLineAmt = add(sumLineAmt, lineAmtRounded);
+        sumLineTax = add(sumLineTax, lineTaxRounded);
+        sumLinePay = add(sumLinePay, linePayRounded);
+
         bangkeRows.push([
+          lineSeq,
           inv.templateCode || '1',
           inv.serialNo,
           inv.invoiceNo,
           dispDate,
           inv.partnerName,
           inv.partnerMst,
+          partnerAddress,
           l.itemCode,
           l.itemName,
           l.unit,
-          Number(l.quantity),
-          Number(l.unitPrice),
-          Number(toStr(roundVND(l.amount))),
+          Number(toStr(qtyDec)),
+          Number(toStr(D(l.unitPrice || '0'))),
+          Number(toStr(lineAmtRounded)),
           l.taxRate,
-          Number(toStr(roundVND(l.taxAmount))),
+          Number(toStr(lineTaxRounded)),
+          Number(toStr(linePayRounded)),
           l.nature,
+          statusVi,
+          inv.gdtInvoiceCode ?? '',
+          inv.gdtNote ?? '',
         ]);
       }
     } else {
-      // Fallback summary row if detail lines haven't been fetched yet
+      missingDetailCount += 1;
+      lineSeq += 1;
+      sumLineQty = add(sumLineQty, 1);
+      sumLineAmt = add(sumLineAmt, invAmtRounded);
+      sumLineTax = add(sumLineTax, invTaxRounded);
+      sumLinePay = add(sumLinePay, invPayRounded);
+
       bangkeRows.push([
+        lineSeq,
         inv.templateCode || '1',
         inv.serialNo,
         inv.invoiceNo,
         dispDate,
         inv.partnerName,
         inv.partnerMst,
+        partnerAddress,
         '',
         `Hàng hóa theo HĐ ${inv.serialNo}-${inv.invoiceNo} (chưa tải chi tiết dòng)`,
         'Gói',
         1,
-        Number(toStr(roundVND(inv.totalAmount))),
-        Number(toStr(roundVND(inv.totalAmount))),
+        Number(toStr(invAmtRounded)),
+        Number(toStr(invAmtRounded)),
         '',
-        Number(toStr(roundVND(inv.totalTax))),
+        Number(toStr(invTaxRounded)),
+        Number(toStr(invPayRounded)),
         'Hàng hóa, dịch vụ',
+        statusVi,
+        inv.gdtInvoiceCode ?? '',
+        inv.gdtNote ?? '',
       ]);
     }
   }
 
-  // Append Tổng cộng row (our Bangke importer ignores it cleanly while accountants love seeing totals)
+  // Append Tổng cộng footer rows (Bangke importer skips these cleanly via isTotalOrSummaryRow)
   bangkeRows.push([
+    '',
     '',
     '',
     '',
@@ -542,56 +692,130 @@ export function exportTaxInvoicesToBangkeExcel(
     '',
     '',
     '',
+    `${sorted.length} hóa đơn · ${lineSeq} dòng chi tiết`,
+    '',
+    Number(toStr(sumLineQty)),
+    '',
+    Number(toStr(roundVND(sumLineAmt))),
+    '',
+    Number(toStr(roundVND(sumLineTax))),
+    Number(toStr(roundVND(sumLinePay))),
     '',
     '',
     '',
-    Number(toStr(roundVND(sumAmt))),
-    '',
-    Number(toStr(roundVND(sumTax))),
     '',
   ]);
 
-  const wsTongHop = XLSX.utils.aoa_to_sheet(tongHopRows);
-  forceTextCells(wsTongHop, [0, 1, 2, 3, 5], tongHopRows.length - 1);
-  wsTongHop['!cols'] = [
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 36 },
-    { wch: 16 },
-    { wch: 16 },
-    { wch: 14 },
-    { wch: 16 },
-    { wch: 16 },
-  ];
-  XLSX.utils.book_append_sheet(wb, wsTongHop, 'TongHop');
+  tongHopRows.push([
+    '',
+    '',
+    '',
+    '',
+    '',
+    'Tổng cộng',
+    '',
+    '',
+    lineSeq,
+    Number(toStr(roundVND(sumInvAmt))),
+    Number(toStr(roundVND(sumInvTax))),
+    Number(toStr(roundVND(sumInvPay))),
+    '',
+    '',
+    '',
+  ]);
 
+  // Build Sheet 1: Bangke (Detailed)
   const wsBangke = XLSX.utils.aoa_to_sheet(bangkeRows);
-  forceTextCells(wsBangke, [0, 1, 2, 3, 5, 6, 12], bangkeRows.length - 1);
+  const bangkeLastDataRow = bangkeRows.length - 1;
+  forceTextCells(wsBangke, [1, 2, 3, 4, 6, 8, 14, 19], bangkeHeaderRowIdx + 1, bangkeLastDataRow);
+  formatNumberCells(
+    wsBangke,
+    [
+      { col: 11, fmt: '#,##0.###' },
+      { col: 12, fmt: '#,##0.##' },
+      { col: 13, fmt: '#,##0' },
+      { col: 15, fmt: '#,##0' },
+      { col: 16, fmt: '#,##0' },
+    ],
+    bangkeHeaderRowIdx + 1,
+    bangkeLastDataRow
+  );
+  wsBangke['!autofilter'] = {
+    ref: `A${bangkeHeaderRowIdx + 1}:U${Math.max(bangkeHeaderRowIdx + 1, bangkeLastDataRow)}`,
+  };
   wsBangke['!cols'] = [
-    { wch: 12 },
-    { wch: 11 },
-    { wch: 11 },
-    { wch: 12 },
-    { wch: 34 },
-    { wch: 15 },
-    { wch: 12 },
-    { wch: 38 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 14 },
-    { wch: 16 },
-    { wch: 10 },
-    { wch: 14 },
-    { wch: 18 },
+    { wch: 6 },  // STT
+    { wch: 11 }, // Ký hiệu mẫu
+    { wch: 11 }, // Số seri
+    { wch: 11 }, // Số
+    { wch: 12 }, // Ngày
+    { wch: 34 }, // Tên
+    { wch: 15 }, // Mst
+    { wch: 30 }, // Địa chỉ
+    { wch: 13 }, // Mã vt
+    { wch: 40 }, // Tên vt
+    { wch: 10 }, // Đvt
+    { wch: 11 }, // Số lượng
+    { wch: 14 }, // Giá
+    { wch: 16 }, // Tiền
+    { wch: 10 }, // Thuế suất
+    { wch: 14 }, // Thuế
+    { wch: 16 }, // Tổng thanh toán
+    { wch: 18 }, // Tính chất
+    { wch: 18 }, // Trạng thái GDT
+    { wch: 24 }, // Mã CQT
+    { wch: 28 }, // Ghi chú
   ];
   XLSX.utils.book_append_sheet(wb, wsBangke, 'Bangke');
 
+  // Build Sheet 2: TongHop (Invoice Summary)
+  const wsTongHop = XLSX.utils.aoa_to_sheet(tongHopRows);
+  const tongHopLastDataRow = tongHopRows.length - 1;
+  forceTextCells(wsTongHop, [1, 2, 3, 4, 6, 13], tongHopHeaderRowIdx + 1, tongHopLastDataRow);
+  formatNumberCells(
+    wsTongHop,
+    [
+      { col: 8, fmt: '#,##0' },
+      { col: 9, fmt: '#,##0' },
+      { col: 10, fmt: '#,##0' },
+      { col: 11, fmt: '#,##0' },
+    ],
+    tongHopHeaderRowIdx + 1,
+    tongHopLastDataRow
+  );
+  wsTongHop['!autofilter'] = {
+    ref: `A${tongHopHeaderRowIdx + 1}:O${Math.max(tongHopHeaderRowIdx + 1, tongHopLastDataRow)}`,
+  };
+  wsTongHop['!cols'] = [
+    { wch: 6 },  // STT
+    { wch: 11 }, // Ký hiệu mẫu
+    { wch: 11 }, // Số seri
+    { wch: 11 }, // Số
+    { wch: 12 }, // Ngày
+    { wch: 36 }, // Tên đối tác
+    { wch: 15 }, // Mst
+    { wch: 32 }, // Địa chỉ
+    { wch: 13 }, // Số dòng hàng
+    { wch: 16 }, // Tiền chưa thuế
+    { wch: 14 }, // Thuế GTGT
+    { wch: 16 }, // Tổng thanh toán
+    { wch: 18 }, // Trạng thái GDT
+    { wch: 24 }, // Mã CQT
+    { wch: 28 }, // Ghi chú
+  ];
+  XLSX.utils.book_append_sheet(wb, wsTongHop, 'TongHop');
+
   const stamp = new Date().toISOString().slice(0, 10);
-  const typeTag = type === 'PURCHASE' ? 'MuaVao' : 'BanRa';
-  const name = `${filePrefix || 'BangKe_GDT'}_${typeTag}_${stamp}.xlsx`;
-  XLSX.writeFile(wb, name);
+  const typeTag = isPurchase ? 'MuaVao' : 'BanRa';
+  const fileName = `${filePrefix || 'BangKe_ChiTiet_GDT'}_${typeTag}_${stamp}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+
+  return {
+    invoiceCount: sorted.length,
+    lineCount: lineSeq,
+    missingDetailCount,
+    fileName,
+  };
 }
 
 export function downloadSingleInvoiceXml(record: TaxInvoiceRecord): void {

@@ -338,12 +338,109 @@ function encodeBase64Utf8(str: string): string {
   return btoa(binary);
 }
 
+export type GdtAuthErrorCategory = 'SLOW_OR_DOWN' | 'CAPTCHA' | 'CREDENTIALS' | 'NETWORK';
+
+export function classifyGdtAuthError(message: string): GdtAuthErrorCategory {
+  const lower = message.toLowerCase();
+  if (
+    lower.includes('quá chậm') ||
+    lower.includes('quá tải') ||
+    lower.includes('quá thời gian') ||
+    lower.includes('timeout') ||
+    lower.includes('502') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('522') ||
+    lower.includes('524') ||
+    lower.includes('429') ||
+    lower.includes('đang nghẽn') ||
+    lower.includes('bị hủy kết nối')
+  ) {
+    return 'SLOW_OR_DOWN';
+  }
+  if (
+    lower.includes('captcha') ||
+    lower.includes('mã xác thực') ||
+    lower.includes('mã bảo mật') ||
+    lower.includes('cvalue')
+  ) {
+    return 'CAPTCHA';
+  }
+  if (
+    lower.includes('worker') ||
+    lower.includes('proxy') ||
+    lower.includes('mất kết nối mạng') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('network')
+  ) {
+    return 'NETWORK';
+  }
+  return 'CREDENTIALS';
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    const e = err as Error & { name?: string };
+    if (externalSignal?.aborted) {
+      throw new Error('Đã hủy thao tác kết nối cổng Thuế theo yêu cầu.');
+    }
+    if (timedOut || e?.name === 'AbortError') {
+      const secs = Math.round(timeoutMs / 1000);
+      throw new Error(
+        `Cổng hoadondientu.gdt.gov.vn phản hồi quá chậm (quá ${secs} giây). Web hóa đơn Thuế đang bị nghẽn — vui lòng thử kết nối lại sau ít phút.`
+      );
+    }
+    throw new Error(
+      'Không thể kết nối tới cổng trung chuyển (Proxy / Worker) hoặc mất kết nối mạng. Vui lòng kiểm tra mạng và Cấu hình Proxy / Worker.'
+    );
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+function formatGdtGatewayStatusMessage(status: number, actionLabel: string): string | null {
+  if (status === 502 || status === 503 || status === 504 || status === 520 || status === 522 || status === 524) {
+    return `Cổng hoadondientu.gdt.gov.vn đang quá tải hoặc phản hồi quá chậm (HTTP ${status}) nên chưa thể ${actionLabel}. Vui lòng đợi ít phút rồi thử kết nối lại.`;
+  }
+  if (status === 429) {
+    return `Cổng Tổng cục Thuế đang giới hạn lượt truy cập tạm thời (HTTP 429). Vui lòng đợi 1–2 phút rồi thử kết nối lại.`;
+  }
+  return null;
+}
+
 export async function checkGdtProxyHealth(
   config: GdtProxyConfig
 ): Promise<{ ok: boolean; outdatedWorker?: boolean; message: string }> {
   try {
     const base = getProxyBaseUrl(config);
-    const res = await fetch(`${base}/health`, { method: 'GET' });
+    const res = await fetchWithTimeout(`${base}/health`, { method: 'GET' }, 10000);
     if (!res.ok) {
       return {
         ok: false,
@@ -377,9 +474,12 @@ export async function checkGdtProxyHealth(
   }
 }
 
-export async function fetchGdtCaptcha(config: GdtProxyConfig): Promise<GdtCaptchaResponse> {
+export async function fetchGdtCaptcha(
+  config: GdtProxyConfig,
+  signal?: AbortSignal
+): Promise<GdtCaptchaResponse> {
   const base = getProxyBaseUrl(config);
-  const res = await fetch(`${base}/captcha`, { method: 'GET' });
+  const res = await fetchWithTimeout(`${base}/captcha`, { method: 'GET' }, 20000, signal);
   const rawText = await res.text();
   let data: {
     key?: string;
@@ -390,7 +490,7 @@ export async function fetchGdtCaptcha(config: GdtProxyConfig): Promise<GdtCaptch
   try {
     data = JSON.parse(rawText);
   } catch {
-    // Non-JSON response (often HTML 404 when an outdated Cloudflare Worker still targets :30000)
+    // Non-JSON response (often HTML 404 or 502/504 gateway page when GDT is down)
   }
 
   if (!res.ok || !data.key || !data.content) {
@@ -399,10 +499,14 @@ export async function fetchGdtCaptcha(config: GdtProxyConfig): Promise<GdtCaptch
         'Worker của bạn đang chạy mã phiên bản cũ (cổng :30000 trả về 404). Vui lòng nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v2 mới (hoadondientu.gdt.gov.vn/api) và Deploy lại trên Cloudflare!'
       );
     }
+    const gwMsg = formatGdtGatewayStatusMessage(res.status, 'lấy mã Captcha');
+    if (gwMsg) {
+      throw new Error(gwMsg);
+    }
     throw new Error(
       data.error ||
         data.message ||
-        `Không lấy được ảnh Captcha từ Tổng cục Thuế (HTTP ${res.status}). Hãy kiểm tra mã Cloudflare Worker v2 hoặc thử lại sau.`
+        `Không lấy được ảnh Captcha từ Tổng cục Thuế (HTTP ${res.status}). Web Thuế có thể đang bận, vui lòng thử lại sau.`
     );
   }
 
@@ -424,22 +528,61 @@ export async function fetchGdtCaptcha(config: GdtProxyConfig): Promise<GdtCaptch
 
 export async function authenticateGdt(
   config: GdtProxyConfig,
-  params: { username: string; password: string; ckey: string; cvalue: string }
+  params: { username: string; password: string; ckey: string; cvalue: string },
+  signal?: AbortSignal
 ): Promise<{ token: string }> {
   const base = getProxyBaseUrl(config);
-  const res = await fetch(`${base}/authenticate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
+  const res = await fetchWithTimeout(
+    `${base}/authenticate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    28000,
+    signal
+  );
+
+  const rawText = await res.text();
+  let data: {
     token?: string;
     message?: string;
     error?: string;
-  };
+  } = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    // Non-JSON response (e.g. HTML 502/503/504 from GDT or Cloudflare)
+  }
+
   if (!res.ok || !data.token) {
+    const gwMsg = formatGdtGatewayStatusMessage(res.status, 'đăng nhập cổng Thuế');
+    if (gwMsg) {
+      throw new Error(gwMsg);
+    }
+
+    const rawMsg = (data.message || data.error || '').trim();
+    const lower = rawMsg.toLowerCase();
+    if (lower.includes('captcha') || lower.includes('mã xác thực') || lower.includes('mã bảo mật')) {
+      throw new Error(`Mã Captcha chưa khớp (${rawMsg}). Hệ thống sẽ đổi mã Captcha mới để thử lại.`);
+    }
+    if (
+      lower.includes('bad credentials') ||
+      lower.includes('invalid username') ||
+      lower.includes('sai tên đăng nhập') ||
+      lower.includes('sai mật khẩu') ||
+      res.status === 401
+    ) {
+      throw new Error(
+        rawMsg
+          ? `Đăng nhập không thành công: ${rawMsg}`
+          : 'Sai Mã số thuế hoặc Mật khẩu cổng Hóa đơn điện tử Tổng cục Thuế (HTTP 401). Vui lòng kiểm tra lại.'
+      );
+    }
+
     throw new Error(
-      data.message || data.error || 'Đăng nhập thất bại. Vui lòng kiểm tra lại MST, mật khẩu hoặc mã Captcha.'
+      rawMsg ||
+        `Không thể đăng nhập cổng Tổng cục Thuế (HTTP ${res.status}). Web hóa đơn có thể đang chậm hoặc bảo trì — vui lòng thử lại.`
     );
   }
   return { token: data.token };
