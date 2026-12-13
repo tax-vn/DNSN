@@ -355,14 +355,17 @@ export const TaxInvoicesView: React.FC = () => {
   // Planned calendar-month chunks preview (strictly <= 1 calendar month per GDT query)
   const plannedChunks = useMemo(() => splitDateRangeIntoChunks(fromDate, toDate), [fromDate, toDate]);
 
-  // Summary metrics (using exact Decimal math)
+  // Summary metrics (using exact Decimal math — strictly separating Mua vào vs Bán ra)
   const summary = useMemo(() => {
     let validCount = 0;
+    let purchaseCount = 0;
+    let saleCount = 0;
     let cancelledCount = 0;
     let warningCount = 0;
     let purchaseAmount = D(0);
     let saleAmount = D(0);
-    let totalTax = D(0);
+    let purchaseTax = D(0);
+    let saleTax = D(0);
     let notInWarehouseCount = 0;
     let matchedCount = 0;
     let mismatchCount = 0;
@@ -388,9 +391,15 @@ export const TaxInvoicesView: React.FC = () => {
         warningCount++;
       }
 
-      if (inv.type === 'PURCHASE') purchaseAmount = add(purchaseAmount, inv.totalAmount);
-      else saleAmount = add(saleAmount, inv.totalAmount);
-      totalTax = add(totalTax, inv.totalTax);
+      if (inv.type === 'PURCHASE') {
+        purchaseCount++;
+        purchaseAmount = add(purchaseAmount, inv.totalAmount);
+        purchaseTax = add(purchaseTax, inv.totalTax);
+      } else {
+        saleCount++;
+        saleAmount = add(saleAmount, inv.totalAmount);
+        saleTax = add(saleTax, inv.totalTax);
+      }
 
       if (item.status === 'MATCHED') matchedCount++;
       else if (item.status === 'NOT_IN_WAREHOUSE') notInWarehouseCount++;
@@ -399,12 +408,14 @@ export const TaxInvoicesView: React.FC = () => {
 
     return {
       validCount,
+      purchaseCount,
+      saleCount,
       cancelledCount,
       warningCount,
       purchaseAmount: toStr(purchaseAmount),
       saleAmount: toStr(saleAmount),
-      totalAmount: toStr(add(purchaseAmount, saleAmount)),
-      totalTax: toStr(totalTax),
+      purchaseTax: toStr(purchaseTax),
+      saleTax: toStr(saleTax),
       notInWarehouseCount,
       matchedCount,
       mismatchCount,
@@ -2682,11 +2693,17 @@ export const TaxInvoicesView: React.FC = () => {
         )}
       </section>
 
-      {/* 4-Column Summary Strip */}
+      {/* 4-Column Summary Strip (Strictly separating Mua vào vs Bán ra) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="text-xs font-medium text-slate-500">Hóa đơn hợp lệ (trên Thuế / XML)</div>
-          <div className="mt-2 text-2xl font-semibold text-slate-900 num">{summary.validCount}</div>
+          <div className="mt-2 flex items-baseline gap-2.5 flex-wrap">
+            <span className="text-2xl font-semibold text-slate-900 num">{summary.validCount}</span>
+            <span className="text-xs text-slate-500 num">
+              Mua: <strong className="text-slate-700">{summary.purchaseCount}</strong> · Bán:{' '}
+              <strong className="text-slate-700">{summary.saleCount}</strong>
+            </span>
+          </div>
           <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
             <span>Thay thế / ĐC:</span>
             <span className="num font-medium text-amber-700">{summary.warningCount}</span>
@@ -2697,37 +2714,41 @@ export const TaxInvoicesView: React.FC = () => {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs font-medium text-slate-500">Tiền hàng chưa thuế (Hợp lệ)</div>
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+            <span>Mua vào · Tiền hàng chưa thuế</span>
+            <span className="num text-slate-400">{summary.purchaseCount} HĐ</span>
+          </div>
           <div className="mt-2 text-2xl font-semibold text-slate-900 num">
-            {formatVND(summary.totalAmount)}
+            {formatVND(summary.purchaseAmount)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
-            <span>Mua:</span>
-            <span className="num text-slate-800">{formatVND(summary.purchaseAmount)}</span>
-            <span aria-hidden="true">·</span>
-            <span>Bán:</span>
-            <span className="num text-slate-800">{formatVND(summary.saleAmount)}</span>
+          <div className="mt-2 text-xs text-slate-500 flex items-center justify-between gap-2">
+            <span>Thuế GTGT đầu vào:</span>
+            <span className="num font-semibold text-blue-700">{formatVND(summary.purchaseTax)} đ</span>
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs font-medium text-slate-500">Tổng thuế GTGT (Hợp lệ)</div>
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+            <span>Bán ra · Tiền hàng chưa thuế</span>
+            <span className="num text-slate-400">{summary.saleCount} HĐ</span>
+          </div>
           <div className="mt-2 text-2xl font-semibold text-slate-900 num">
-            {formatVND(summary.totalTax)}
+            {formatVND(summary.saleAmount)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500">
-            Tính bằng thập phân chính xác · Không gồm hóa đơn đã hủy
+          <div className="mt-2 text-xs text-slate-500 flex items-center justify-between gap-2">
+            <span>Thuế GTGT đầu ra:</span>
+            <span className="num font-semibold text-emerald-700">{formatVND(summary.saleTax)} đ</span>
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs font-medium text-slate-500">Đối chiếu với Sổ Kho hiện tại</div>
+          <div className="text-xs font-medium text-slate-500">Đối chiếu với Sổ hiện tại</div>
           <div className="mt-2 flex items-baseline gap-3">
             <div>
               <span className="text-2xl font-semibold text-blue-700 num">{summary.notInWarehouseCount}</span>
-              <span className="text-xs text-slate-500 ml-1">chưa nhập kho</span>
+              <span className="text-xs text-slate-500 ml-1">chưa ghi sổ</span>
             </div>
           </div>
           <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
@@ -2742,7 +2763,7 @@ export const TaxInvoicesView: React.FC = () => {
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-red-600 font-semibold num">
-                  {summary.cancelledInWarehouseCount} HĐ hủy còn trong kho!
+                  {summary.cancelledInWarehouseCount} HĐ hủy còn trong sổ!
                 </span>
               </>
             )}
