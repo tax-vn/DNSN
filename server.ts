@@ -154,7 +154,7 @@ async function startServer() {
     res.json({
       ok: true,
       mode: 'BUILTIN_PROXY',
-      version: 6,
+      version: 7,
       target: 'https://hoadondientu.gdt.gov.vn/api',
     });
   });
@@ -320,6 +320,45 @@ async function startServer() {
 
       const arrayBuf = await upstream.arrayBuffer();
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      res.status(upstream.status).type(contentType).send(Buffer.from(arrayBuf));
+    } catch (err) {
+      handleUpstreamError(res, err);
+    }
+  });
+
+  // 6b. Export original Excel (.xlsx) from GDT portal (export-excel-purchase / export-excel-sold)
+  app.get('/api/gdt/export-excel', async (req, res) => {
+    const auth = extractBearer(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Thiếu mã phiên đăng nhập Tổng cục Thuế.' });
+      return;
+    }
+
+    const type = req.query.type === 'sold' ? 'sold' : req.query.type === 'purchase' ? 'purchase' : null;
+    const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate.trim() : '';
+    const toDate = typeof req.query.toDate === 'string' ? req.query.toDate.trim() : '';
+    const sco = req.query.sco === '1' || req.query.sco === 'true';
+
+    if (!type || !DATE_DMY_RE.test(fromDate) || !DATE_DMY_RE.test(toDate)) {
+      res.status(400).json({ error: 'Tham số tải bảng kê Excel gốc (loại hóa đơn / ngày) không hợp lệ.' });
+      return;
+    }
+
+    const prefix = sco ? '/sco-query/invoices' : '/query/invoices';
+    const queryStr = `sort=tdlap:desc&search=tdlap=ge=${fromDate}T00:00:00;tdlap=le=${toDate}T23:59:59`;
+
+    try {
+      const upstream = await fetchGdt(`${prefix}/export-excel-${type}?${queryStr}`, {
+        method: 'GET',
+        headers: buildGdtHeaders(auth, {
+          Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, */*',
+        }),
+      });
+
+      const arrayBuf = await upstream.arrayBuffer();
+      const contentType =
+        upstream.headers.get('content-type') ||
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
       res.status(upstream.status).type(contentType).send(Buffer.from(arrayBuf));
     } catch (err) {
       handleUpstreamError(res, err);

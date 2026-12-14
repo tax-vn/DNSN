@@ -199,7 +199,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                   {[
                     ['Bước 1', 'Thiết lập hồ sơ', 'Tạo hoặc nạp hàng loạt doanh nghiệp từ Excel, gắn thư mục sao lưu tự động.'],
-                    ['Bước 2', 'Lấy hóa đơn', 'Tải hóa đơn mua vào/bán ra + XML thật từ cổng Thuế (GDT) hoặc nạp Excel.'],
+                    ['Bước 2', 'Lấy hóa đơn', 'Tải trọn bộ hóa đơn, chi tiết dòng, XML gốc, Excel GDT & PDF A4 (CKS) từ cổng Thuế.'],
                     ['Bước 3', 'Phân loại dòng', 'Tích chọn hàng loạt để tách Hàng nhập kho, Chi phí hoạt động và Dịch vụ.'],
                     ['Bước 4', 'Chuẩn hóa & Kho', 'Ghép mã hàng trùng, quy đổi ĐVT, nhập tồn đầu kỳ, kiểm kê và khóa sổ kỳ.'],
                     ['Bước 5', 'Xuất báo cáo', 'Xuất Excel Nhập–Xuất–Tồn, Thẻ kho, Kê khai GTGT và Báo cáo lợi nhuận.'],
@@ -256,13 +256,32 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                 </h3>
                 <ul className="list-disc pl-5 space-y-2">
                   <li>
-                    <strong>Kết nối &amp; Tải hóa đơn:</strong> Đăng nhập bằng MST + Mật khẩu + Captcha. Có thể lưu tài
-                    khoản mã hóa AES-256 bằng mã PIN hoặc cài đặt <strong>Cloudflare Worker</strong> miễn phí theo hướng
-                    dẫn tích hợp sẵn để kết nối ổn định.
+                    <strong>Kết nối &amp; Cấu hình Proxy / Worker v7:</strong> Đăng nhập bằng MST + Mật khẩu + Captcha
+                    (hỗ trợ tự đọc Captcha và lưu tài khoản mã hóa AES-256 bằng mã PIN). Nếu dùng Cloudflare Worker riêng,
+                    bấm <strong>Cấu hình Proxy / Worker</strong> và cập nhật mã nguồn bản <strong>v7</strong> để hỗ trợ đầy
+                    đủ tải bảng kê Excel gốc từ cổng Thuế.
                   </li>
                   <li>
-                    <strong>XML thật &amp; Ngày chuẩn Việt Nam:</strong> Hệ thống chỉ tải XML gốc trực tiếp từ Cổng Thuế
-                    (tuyệt đối không tự sinh file) và đọc đúng ngày hóa đơn theo múi giờ Việt Nam (UTC+7).
+                    <strong>Cảnh báo &amp; Khóa thao tác khi đang tải:</strong> Khi bấm <strong>Tải hóa đơn từ Thuế</strong>,
+                    hệ thống bật màn hình cảnh báo <strong>không thoát trang, không tải lại (F5), không tắt ứng dụng</strong>{' '}
+                    và tạm khóa chuyển tab để bảo vệ tiến trình. Nếu cần dừng sớm, bấm{' '}
+                    <strong>Dừng tải (Lưu phần đã tải)</strong> — mọi hóa đơn và file đã tải trước đó vẫn được lưu an toàn.
+                  </li>
+                  <li>
+                    <strong>Tự động tải trọn bộ 5 bước vào thư mục lưu trữ:</strong> Bạn chỉ cần chọn kỳ, chiều hóa đơn và
+                    nguồn (<em>HĐ thông thường</em> / <em>Máy tính tiền POS</em>). Hệ thống tự chạy liền mạch: (1) Tải danh
+                    sách hóa đơn, (2) Tải đầy đủ <strong>chi tiết từng dòng hàng</strong>, (3) Tải toàn bộ{' '}
+                    <strong>file XML gốc từ GDT</strong> (chuẩn ngày theo múi giờ UTC+7, tuyệt đối không tự sinh file), (4){' '}
+                    Tải <strong>bảng kê Excel gốc GDT</strong> kèm lập <strong>Bảng kê Excel chi tiết</strong> (và kiểm tra{' '}
+                    <strong>Mẫu 04/SS-HĐĐT thật</strong> nếu có), (5) Tự động xuất <strong>PDF A4 (Chữ ký số)</strong> cho
+                    cả hóa đơn Mua vào và Bán ra.
+                  </li>
+                  <li>
+                    <strong>Cấu trúc thư mục sau khi tải hoàn tất:</strong> Toàn bộ tệp được xếp gọn tại{' '}
+                    <code>&lt;Thư mục sao lưu&gt;/&lt;MST_DN&gt;/</code> gồm các thư mục con <code>XML_MuaVao</code>,{' '}
+                    <code>XML_BanRa</code>, <code>BangKe_Excel</code>, <code>PDF_MuaVao</code>, <code>PDF_BanRa</code> và{' '}
+                    <code>Mau04_TBSS</code> (nếu có). Nếu chưa gắn thư mục lưu trữ cục bộ, hệ thống tự đóng gói tất cả thành
+                    1 file <code>.zip</code> tải về máy.
                   </li>
                   <li>
                     <strong>Tab Chi tiết hóa đơn (Phân loại kho / chi phí):</strong> Cho phép phân loại từng dòng trên
@@ -270,13 +289,9 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                     <strong> Ghi nhận chi phí</strong>, <strong>Nhập kho</strong> hoặc <strong>Bán ra</strong>.
                   </li>
                   <li>
-                    <strong>Mẫu 04/SS-HĐĐT thật:</strong> Chỉ tải và hiển thị khi Cổng Thuế thực sự có Thông báo sai sót
-                    phát sinh cho hóa đơn.
-                  </li>
-                  <li>
-                    <strong>PDF gốc NCC &amp; PDF A4 Chữ ký số:</strong> Tách riêng hoàn toàn — bấm <strong>Xem</strong>{' '}
-                    để mở cổng tra cứu NCC kèm Mã tra cứu, hoặc tích chọn hóa đơn rồi bấm{' '}
-                    <strong>Xuất PDF A4 (Chữ ký số)</strong> để tạo bộ PDF A4 chuẩn tiếng Việt có dấu chữ ký số hợp lệ.
+                    <strong>Xem hóa đơn &amp; Lưu PDF gốc (NCC):</strong> Bấm <strong>Xem</strong> trên dòng hóa đơn để mở
+                    bản thể hiện kèm chữ ký số hợp lệ. Nút <strong>Lưu / Tải PDF gốc (NCC)</strong> và đường dẫn tra cứu kèm
+                    Mã tra cứu hiển thị ngay bên trong cửa sổ xem hóa đơn.
                   </li>
                 </ul>
               </>
@@ -418,13 +433,24 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                 <div className="space-y-3">
                   <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
                     <div className="font-semibold text-slate-900 mb-1">
-                      Vì sao tải PDF gốc từ nhà cung cấp báo không tải trực tiếp được?
+                      Nút Lưu PDF gốc từ nhà cung cấp ở đâu và vì sao có hóa đơn không tải thẳng được?
                     </div>
                     <p className="text-slate-600">
-                      Cổng Tổng cục Thuế không lưu file PDF của nhà cung cấp, còn đa số NCC (Viettel, VNPT, BKAV,
-                      EasyInvoice, FPT...) bắt buộc nhập Captcha tại cổng tra cứu của họ. Bạn bấm <strong>Xem</strong> để
-                      mở link tra cứu NCC kèm Mã tra cứu, hoặc bấm <strong>Xuất PDF A4 (Chữ ký số)</strong> để xuất nhanh
-                      bản thể hiện A4 chuẩn tiếng Việt.
+                      Nút <strong>Lưu / Tải PDF gốc (NCC)</strong> nằm bên trong cửa sổ <strong>Xem</strong> từng hóa đơn
+                      (còn bản <strong>PDF A4 Chữ ký số</strong> đã được tự động xuất sẵn khi tải hóa đơn về thư mục lưu
+                      trữ). Do Cổng Tổng cục Thuế không lưu file PDF của NCC và đa số NCC (Viettel, VNPT, BKAV,
+                      EasyInvoice...) yêu cầu nhập Captcha, nếu không tải thẳng được bạn hãy bấm liên kết mở cổng tra cứu NCC
+                      kèm Mã tra cứu ngay trong cửa sổ <strong>Xem</strong>.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
+                    <div className="font-semibold text-slate-900 mb-1">
+                      Vì sao khi đang tải hóa đơn từ Thuế không chuyển được sang tab khác?
+                    </div>
+                    <p className="text-slate-600">
+                      Trong lúc hệ thống đang tải liên hoàn chi tiết dòng, XML gốc, bảng kê Excel GDT và xuất PDF A4 vào thư
+                      mục, ứng dụng khóa chuyển tab và cảnh báo không tắt trang để tránh đứt gãy dữ liệu. Nếu muốn dừng sớm,
+                      hãy bấm nút <strong>Dừng tải (Lưu phần đã tải)</strong> trên màn hình cảnh báo.
                     </p>
                   </div>
                   <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">

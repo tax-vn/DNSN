@@ -485,7 +485,7 @@
             <div class="flow-step">
               <div class="step-idx">BƯỚC 2</div>
               <div class="step-title">Lấy hóa đơn</div>
-              <p>Tải hóa đơn mua vào/bán ra + XML từ cổng Thuế (GDT) hoặc nạp bảng kê Excel.</p>
+              <p>Tải trọn bộ hóa đơn, chi tiết dòng, XML gốc, Excel GDT &amp; PDF A4 (CKS) từ cổng Thuế.</p>
             </div>
             <div class="flow-step">
               <div class="step-idx">BƯỚC 3</div>
@@ -580,50 +580,96 @@
         <section id="hoa-don-thue">
           <h2><span class="sec-num">3</span> Hóa đơn thuế điện tử (Tổng cục Thuế - GDT)</h2>
 
-          <h3>3.1. Kết nối &amp; Tải hóa đơn từ Cổng Thuế</h3>
+          <h3>3.1. Kết nối &amp; Tải trọn bộ hóa đơn từ Cổng Thuế</h3>
           <ol>
             <li>
-              Mở mục <strong>Hóa đơn thuế (GDT)</strong>. Nếu máy chủ mặc định bị chặn IP từ cổng Thuế, bấm mở
-              <strong>Hướng dẫn tạo Cloudflare Worker</strong> để tự tạo cổng trung chuyển miễn phí trong 3 phút và dán
-              đường dẫn Worker vào ô cấu hình.
+              Mở mục <strong>Hóa đơn thuế (GDT)</strong>. Nếu cần dùng cổng trung chuyển riêng, bấm
+              <strong>Cấu hình Proxy / Worker</strong> để làm theo hướng dẫn tạo Cloudflare Worker miễn phí (phiên bản
+              <strong>v7</strong> hỗ trợ đầy đủ GDT, tải bảng kê Excel gốc, Mẫu 04/SS và PDF NCC).
             </li>
             <li>
-              Nhập <strong>Mã số thuế</strong>, <strong>Mật khẩu cổng Thuế</strong>, nhập <strong>Mã Captcha</strong>
-              và bấm <strong>Đăng nhập</strong>. Bạn có thể bấm lưu tài khoản với <strong>Mã PIN bảo vệ</strong> để lần
-              sau chỉ cần nhập Captcha.
+              Nhập <strong>Mã số thuế</strong>, <strong>Mật khẩu cổng Thuế</strong> (hỗ trợ tự đọc mã Captcha và lưu tài
+              khoản mã hóa AES-256 bằng <strong>Mã PIN bảo vệ</strong>) để kết nối phiên Thuế.
             </li>
             <li>
-              Chọn <strong>Khoảng thời gian</strong>, chọn loại hóa đơn (<strong>Mua vào</strong> / <strong>Bán ra</strong>,
-              bao gồm cả hóa đơn khởi tạo từ máy tính tiền) rồi bấm <strong>Tải hóa đơn từ Cổng Thuế</strong>.
+              Chọn <strong>Kỳ tải hóa đơn</strong> (Tháng / Quý / Năm / Tùy chọn ngày), chọn chiều hóa đơn
+              (<strong>Cả Mua vào &amp; Bán ra</strong>, chỉ Mua vào hoặc chỉ Bán ra) và tích nguồn hóa đơn
+              (<em>Hóa đơn điện tử thông thường</em> và/hoặc <em>Hóa đơn khởi tạo từ máy tính tiền POS</em>), sau đó bấm
+              <strong>Tải hóa đơn từ Thuế</strong>.
             </li>
           </ol>
 
-          <div class="callout callout-info">
-            <strong>Lưu ý các tùy chọn khi tải:</strong>
-            <ul>
-              <li>
-                <strong>Tải XML gốc:</strong> Hệ thống tải trực tiếp file XML gốc từ Tổng cục Thuế (tuyệt đối không tự
-                sinh file) và đồng bộ chính xác ngày lập hóa đơn theo múi giờ Việt Nam (UTC+7).
-              </li>
-              <li>
-                <strong>Tra cứu Mẫu 04/SS-HĐĐT:</strong> Chỉ ghi nhận và tải khi Cổng Thuế thực sự có Thông báo sai sót
-                (04/SS) phát sinh cho hóa đơn đó.
-              </li>
-              <li>
-                <strong>Tải PDF gốc NCC vs Xuất PDF A4 (Chữ ký số):</strong> Tách biệt hoàn toàn. Hệ thống không tự
-                động xuất bản PDF A4 nếu bạn không chủ động tích chọn hoặc bấm nút xuất A4.
-              </li>
-            </ul>
+          <div class="callout callout-warn">
+            <strong>Cảnh báo bảo vệ tiến trình khi đang tải:</strong> Trong suốt quá trình tải từ Cổng Thuế, hệ thống sẽ
+            hiển thị màn hình cảnh báo <strong>KHÔNG thoát trang, KHÔNG tải lại (F5), KHÔNG tắt ứng dụng</strong> và tự
+            động <strong>khóa thao tác chuyển sang các tab khác / đổi doanh nghiệp</strong> để tránh mất dữ liệu dở dang.
+            Nếu cần dừng sớm, bấm nút <strong>Dừng tải (Lưu phần đã tải)</strong> — toàn bộ dữ liệu và file đã tải trước đó
+            vẫn được ghi lưu an toàn.
           </div>
 
-          <h3>3.2. Phân loại Hàng nhập kho &amp; Chi phí tại tab Chi tiết hóa đơn</h3>
+          <h3>3.2. Quy trình tự động 5 bước &amp; Cấu trúc thư mục lưu trữ sau khi tải</h3>
+          <p>
+            Khi bạn bấm <strong>Tải hóa đơn từ Thuế</strong>, hệ thống tự động thực hiện trọn gói 5 bước liên hoàn:
+          </p>
+          <ol>
+            <li><strong>Bước 1:</strong> Tải danh sách hóa đơn Mua vào / Bán ra (tự tách từng đợt &le; 1 tháng).</li>
+            <li><strong>Bước 2:</strong> Tự động tải đầy đủ <strong>chi tiết từng dòng hàng hóa / dịch vụ</strong>.</li>
+            <li>
+              <strong>Bước 3:</strong> Tự động tải toàn bộ <strong>file XML gốc trực tiếp từ Cổng Thuế</strong> (tuyệt đối
+              không tự sinh file XML, chuẩn ngày lập hóa đơn theo múi giờ Việt Nam UTC+7).
+            </li>
+            <li>
+              <strong>Bước 4:</strong> Tự động tải <strong>bảng kê Excel gốc từ Cổng Thuế</strong> kèm xuất
+              <strong>Bảng kê Excel chi tiết từng dòng hàng</strong> (đồng thời tự tra cứu <strong>Mẫu 04/SS-HĐĐT thật</strong>
+              nếu hóa đơn có phát sinh hủy / thay thế / điều chỉnh trên GDT).
+            </li>
+            <li>
+              <strong>Bước 5:</strong> Tự động xuất <strong>file PDF khổ A4 chuẩn tiếng Việt có hình ảnh chữ ký số hợp lệ</strong>
+              cho toàn bộ hóa đơn Mua vào và Bán ra.
+            </li>
+          </ol>
+
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 30%">Thư mục con trong <code>&lt;Thư mục sao lưu&gt;/&lt;MST_DN&gt;/</code></th>
+                <th>Nội dung tự động lưu sau khi tải hoàn tất</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>XML_MuaVao/</code> &amp; <code>XML_BanRa/</code></td>
+                <td>Toàn bộ file XML gốc tải trực tiếp từ GDT, đặt tên chuẩn <code>Ngày_KýHiệu_SốHĐ_MST.xml</code>.</td>
+              </tr>
+              <tr>
+                <td><code>BangKe_Excel/</code></td>
+                <td>Bảng kê Excel gốc từ cổng Thuế (<code>BangKe_Goc_GDT_...xlsx</code>) và bảng kê chi tiết từng dòng hàng (<code>BangKe_ChiTiet_GDT_...xlsx</code>).</td>
+              </tr>
+              <tr>
+                <td><code>PDF_MuaVao/</code> &amp; <code>PDF_BanRa/</code></td>
+                <td>Toàn bộ bản thể hiện PDF A4 chuẩn tiếng Việt có khung chữ ký số hợp lệ của hóa đơn Mua vào và Bán ra.</td>
+              </tr>
+              <tr>
+                <td><code>Mau04_TBSS/</code></td>
+                <td>Thông báo sai sót Mẫu 04/SS-HĐĐT thật từ GDT (XML gốc nếu GDT cấp + bản PDF) cho các hóa đơn có phát sinh.</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="callout callout-info">
+            <strong>Trường hợp chưa gắn thư mục sao lưu cục bộ:</strong> Sau khi tải hoàn tất, hệ thống sẽ tự động đóng gói
+            toàn bộ các thư mục XML, Excel bảng kê, PDF A4 (Chữ ký số) và Mẫu 04/SS thành <strong>1 tệp <code>.zip</code></strong>
+            để tải ngay về máy tính của bạn.
+          </div>
+
+          <h3>3.3. Phân loại Hàng nhập kho &amp; Chi phí tại tab Chi tiết hóa đơn</h3>
           <p>
             Trên cùng một hóa đơn mua vào có thể vừa có <strong>hàng hóa nhập kho</strong> vừa có <strong>chi phí hoạt
             động</strong> (như phí vận chuyển, phí nền tảng, chiết khấu...).
           </p>
           <ul>
             <li>
-              Chuyển sang tab <strong>Chi tiết hóa đơn (Phân loại kho / chi phí)</strong>. Các thẻ thống kê phía trên tách
+              Chuyển sang tab <strong>Chi tiết hóa đơn &amp; Phân loại Kho / Chi phí</strong>. Các thẻ thống kê phía trên tách
               riêng rõ ràng <strong>Tiền hàng chưa thuế</strong> và <strong>Thuế GTGT</strong> của <strong>Mua vào</strong>
               và <strong>Bán ra</strong>.
             </li>
@@ -633,20 +679,26 @@
             </li>
             <li>
               Khi kiểm tra xong, dùng các nút định tuyến chuyên biệt ngay trong tab Chi tiết:
-              <strong>Ghi nhận HĐ chi phí</strong>, <strong>Đẩy HĐ hàng hóa vào Nhập kho</strong> hoặc
+              <strong>Ghi nhận HĐ chi phí</strong>, <strong>Đẩy HĐ nhập kho / hỗn hợp</strong> hoặc
               <strong>Đẩy HĐ bán ra</strong> để chuyển dữ liệu sang bước duyệt ghi sổ.
             </li>
           </ul>
 
-          <h3>3.3. Xem hóa đơn có Chữ ký số &amp; Xuất bản thể hiện PDF A4 hàng loạt</h3>
+          <h3>3.4. Xem hóa đơn, Lưu PDF gốc (NCC) &amp; In gộp PDF A4</h3>
           <ul>
             <li>
               Bấm <strong>Xem</strong> trên bất kỳ hóa đơn nào để xem bản thể hiện đầy đủ kèm <strong>khung dấu chữ ký số
-              hợp lệ</strong> (đọc từ chữ ký điện tử trong XML thật), thông tin nhà cung cấp và đường dẫn tra cứu gốc.
+              hợp lệ</strong> (đọc từ chữ ký điện tử trong XML thật), thông tin nhà cung cấp và mã tra cứu gốc.
             </li>
             <li>
-              Để in hoặc lưu bản thể hiện hàng loạt: tích chọn nhiều hóa đơn → bấm <strong>Xuất PDF A4 (Chữ ký số)</strong>
-              để đóng gói trọn bộ PDF A4 chuẩn tiếng Việt vào 1 file nén <code>.zip</code>.
+              <strong>Lưu / Tải PDF gốc (NCC):</strong> Nút này hiển thị gọn gàng <strong>ngay trong cửa sổ Xem hóa đơn</strong>
+              để tải bản PDF gốc từ nhà cung cấp khi cần (hoặc mở liên kết cổng tra cứu NCC kèm Mã tra cứu nếu NCC yêu cầu
+              nhập Captcha).
+            </li>
+            <li>
+              <strong>In hàng loạt nhiều hóa đơn:</strong> Ngoài các file PDF A4 đã tự động lưu sẵn khi tải hóa đơn, bạn có
+              thể bấm nút <strong>Xuất PDF A4 (Chữ ký số)</strong> trên thanh công cụ để gộp nhiều hóa đơn thành 1 file PDF
+              nhiều trang phục vụ in ấn nhanh.
             </li>
           </ul>
         </section>
@@ -820,17 +872,28 @@
           <h2><span class="sec-num">9</span> Câu hỏi thường gặp &amp; Xử lý sự cố</h2>
 
           <div class="faq-item">
-            <div class="faq-q">1. Tại sao bấm tải PDF gốc từ nhà cung cấp lại báo không tải trực tiếp được?</div>
+            <div class="faq-q">1. Nút Lưu PDF gốc từ nhà cung cấp nằm ở đâu và vì sao có hóa đơn không tải thẳng được?</div>
             <p>
-              Cổng Tổng cục Thuế chỉ lưu dữ liệu và file XML gốc, không lưu bản PDF của nhà cung cấp. Hầu hết nhà cung cấp
-              (Viettel, VNPT, BKAV, EasyInvoice, FPT, Thái Sơn...) yêu cầu nhập Captcha trực tiếp trên trang tra cứu của
-              họ. Bạn hãy bấm <strong>Xem</strong> trên dòng hóa đơn để mở cổng tra cứu NCC kèm Mã tra cứu, hoặc dùng nút
-              <strong>Xuất PDF A4 (Chữ ký số)</strong> để tạo nhanh bản thể hiện A4 chuẩn tiếng Việt ngay tại phần mềm.
+              Nút <strong>Lưu / Tải PDF gốc (NCC)</strong> chỉ hiển thị bên trong cửa sổ <strong>Xem</strong> từng hóa đơn
+              (giúp giao diện danh sách gọn gàng, còn bản <strong>PDF A4 Chữ ký số</strong> đã được tự động xuất sẵn vào thư
+              mục lưu trữ khi tải hóa đơn). Do Cổng Tổng cục Thuế không lưu file PDF của NCC và đa số NCC (Viettel, VNPT,
+              BKAV, EasyInvoice, FPT, Thái Sơn...) yêu cầu nhập Captcha trực tiếp trên trang tra cứu của họ, nếu không tải
+              thẳng được bạn có thể bấm liên kết mở cổng tra cứu NCC kèm Mã tra cứu ngay trong cửa sổ <strong>Xem</strong>.
             </p>
           </div>
 
           <div class="faq-item">
-            <div class="faq-q">2. File XML gốc và bản PDF thì file nào có giá trị pháp lý chính thức?</div>
+            <div class="faq-q">2. Vì sao hệ thống khóa chuyển tab và cảnh báo không thoát trang khi đang tải hóa đơn GDT?</div>
+            <p>
+              Khi tải hóa đơn, ứng dụng chạy trọn gói 5 bước liên hoàn (danh sách, chi tiết dòng, XML gốc, bảng kê Excel gốc
+              GDT, và tự xuất PDF A4 chữ ký số vào thư mục). Việc khóa chuyển tab và cảnh báo thoát trang giúp tránh mất dữ
+              liệu giữa chừng. Nếu muốn dừng sớm, bạn chỉ cần bấm nút <strong>Dừng tải (Lưu phần đã tải)</strong> — mọi
+              hóa đơn và file đã tải xong trước thời điểm dừng vẫn được lưu an toàn.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">3. File XML gốc và bản PDF thì file nào có giá trị pháp lý chính thức?</div>
             <p>
               Theo quy định về hóa đơn điện tử (Nghị định 123 / Thông tư 78), <strong>file XML gốc tải từ Cổng Thuế</strong>
               có chứa chữ ký số nguyên vẹn là chứng từ pháp lý chính thức. Bản PDF chỉ là bản thể hiện để xem và in kèm.
@@ -838,7 +901,7 @@
           </div>
 
           <div class="faq-item">
-            <div class="faq-q">3. Tại sao không xóa được một mặt hàng trong Danh mục hàng hóa?</div>
+            <div class="faq-q">4. Tại sao không xóa được một mặt hàng trong Danh mục hàng hóa?</div>
             <p>
               Để tránh sai lệch sổ kho và giá vốn, phần mềm tự động <strong>khóa xóa</strong> các mặt hàng đã phát sinh
               dòng hóa đơn, tồn đầu kỳ hoặc phiếu kiểm kê. Nếu có 2 mã hàng bị trùng nhau, hãy vào tab
@@ -847,7 +910,7 @@
           </div>
 
           <div class="faq-item">
-            <div class="faq-q">4. Làm sao đảm bảo không bị mất dữ liệu khi cài lại Windows hoặc đổi trình duyệt?</div>
+            <div class="faq-q">5. Làm sao đảm bảo không bị mất dữ liệu khi cài lại Windows hoặc đổi trình duyệt?</div>
             <p>
               Vì dữ liệu lưu cục bộ trên trình duyệt của máy tính, bạn nên gắn <strong>Thư mục tự động sao lưu</strong>
               nằm trong ổ đĩa D hoặc thư mục đồng bộ Google Drive/OneDrive, và bấm <strong>Thoát &amp; Sao lưu</strong>
@@ -857,7 +920,7 @@
           </div>
 
           <div class="faq-item">
-            <div class="faq-q">5. Làm sao đặt mật khẩu cho file Excel trước khi nhập hàng loạt doanh nghiệp?</div>
+            <div class="faq-q">6. Làm sao đặt mật khẩu cho file Excel trước khi nhập hàng loạt doanh nghiệp?</div>
             <p>
               Trong Microsoft Excel, mở file danh sách doanh nghiệp → chọn <strong>File → Info → Protect Workbook →
               Encrypt with Password</strong> → đặt mật khẩu và lưu định dạng <code>.xlsx</code>. Khi nạp vào phần mềm ở

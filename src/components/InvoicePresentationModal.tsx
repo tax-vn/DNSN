@@ -36,6 +36,7 @@ interface Props {
   onFetchXmlFromGdt?: (inv: TaxInvoiceRecord) => Promise<void>;
   onFetchDetailFromGdt?: (inv: TaxInvoiceRecord) => Promise<void>;
   canUseGdtOnline: boolean;
+  hasBackupFolder?: boolean;
   busy?: boolean;
 }
 
@@ -256,6 +257,7 @@ export const InvoicePresentationModal: React.FC<Props> = ({
   onFetchXmlFromGdt,
   onFetchDetailFromGdt,
   canUseGdtOnline,
+  hasBackupFolder = false,
   busy = false,
 }) => {
   const xmlSigs = useMemo(() => parseXmlDigitalSignatures(invoice?.rawXml), [invoice?.rawXml]);
@@ -356,11 +358,11 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void onDownloadPdf(invoice)}
-                title="Tải file PDF gốc trực tiếp từ nhà cung cấp HĐĐT nếu NCC hỗ trợ (không tự sinh PDF A4)"
+                title="Tải & lưu file PDF gốc trực tiếp từ nhà cung cấp HĐĐT nếu NCC hỗ trợ"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
               >
                 <FileDown className="w-3.5 h-3.5" />
-                Tải PDF gốc (NCC)
+                {hasBackupFolder ? 'Lưu PDF gốc (NCC)' : 'Tải PDF gốc (NCC)'}
               </button>
             )}
 

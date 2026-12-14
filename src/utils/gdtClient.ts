@@ -41,9 +41,9 @@ export interface GdtFetchProgress {
   statusNote?: string;
 }
 
-export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v6 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
-// Hỗ trợ: Đăng nhập, tải Hóa đơn, XML gốc, tra cứu Mẫu 04/SS-HĐĐT thật từ GDT và tải trực tiếp PDF từ nhà cung cấp HĐĐT.
-// Hướng dẫn: Mở Worker tại dash.cloudflare.com -> Dán đè mã v6 này -> Deploy -> Dán URL vào app.
+export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v7 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
+// Hỗ trợ: Đăng nhập, tải Hóa đơn, XML gốc, Excel gốc GDT, tra cứu Mẫu 04/SS-HĐĐT thật và tải trực tiếp PDF từ nhà cung cấp HĐĐT.
+// Hướng dẫn: Mở Worker tại dash.cloudflare.com -> Dán đè mã v7 này -> Deploy -> Dán URL vào app.
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
 const ALLOWED_PDF_DOMAINS = [
   'meinvoice.vn','misa.vn','ehoadon.vn','bkav.com.vn','sinvoice.viettel.vn','vinvoice.viettel.vn',
@@ -104,7 +104,7 @@ export default {
 
     try {
       if (p === '/health' || p === '/') {
-        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 6, target: GDT_BASE }), {
+        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 7, target: GDT_BASE }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
         });
       }
@@ -180,6 +180,25 @@ export default {
           status: r.status,
           headers: {
             'Content-Type': r.headers.get('content-type') || 'application/octet-stream',
+            ...corsHeaders(origin),
+          },
+        });
+      }
+
+      if (p === '/export-excel' && request.method === 'GET') {
+        const type = url.searchParams.get('type') === 'sold' ? 'sold' : 'purchase';
+        const fromDate = url.searchParams.get('fromDate') || '';
+        const toDate = url.searchParams.get('toDate') || '';
+        const sco = url.searchParams.get('sco') === '1';
+        const prefix = sco ? '/sco-query/invoices/' : '/query/invoices/';
+        const qs = \`sort=tdlap:desc&search=tdlap=ge=\${fromDate}T00:00:00;tdlap=le=\${toDate}T23:59:59\`;
+        const r = await fetch(GDT_BASE + prefix + 'export-excel-' + type + '?' + qs, {
+          headers: gdtHeaders(auth, { Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, */*' }),
+        });
+        return new Response(await r.arrayBuffer(), {
+          status: r.status,
+          headers: {
+            'Content-Type': r.headers.get('content-type') || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             ...corsHeaders(origin),
           },
         });
@@ -1229,6 +1248,60 @@ export async function fetchGdtInvoiceXml(
     throw new Error('Dữ liệu XML trả về từ Tổng cục Thuế không hợp lệ.');
   }
   return text;
+}
+
+/**
+ * Download the original Excel (.xlsx) file directly from GDT portal (`export-excel-purchase` / `export-excel-sold`).
+ * Returns null cleanly if GDT returns no file, non-xlsx response, or an older proxy does not implement `/export-excel`.
+ */
+export async function fetchGdtOriginalExcel(
+  config: GdtProxyConfig,
+  token: string,
+  params: {
+    type: InvoiceType;
+    fromDmy: string;
+    toDmy: string;
+    sco?: boolean;
+  },
+  signal?: AbortSignal
+): Promise<Blob | null> {
+  try {
+    const base = getProxyBaseUrl(config);
+    const qs = new URLSearchParams({
+      type: params.type === 'SALE' ? 'sold' : 'purchase',
+      fromDate: params.fromDmy,
+      toDate: params.toDmy,
+      ...(params.sco ? { sco: '1' } : {}),
+    });
+
+    const res = await fetchGdtWithRetry(
+      `${base}/export-excel?${qs.toString()}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      { maxRetries: 2, signal }
+    );
+
+    if (res.status === 401) {
+      throw new Error('Phiên đăng nhập Tổng cục Thuế đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+    if (!res.ok) return null;
+
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    // Genuine .xlsx files are ZIP archives starting with PK (0x50 0x4B)
+    if (bytes.length < 200 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+      return null;
+    }
+
+    return new Blob([buf], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+  } catch (err) {
+    if ((err as Error)?.message?.includes('hết hạn')) throw err;
+    return null;
+  }
 }
 
 export async function fetchGdtInvoicesRange(params: {

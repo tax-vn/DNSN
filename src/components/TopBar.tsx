@@ -25,8 +25,10 @@ export const TopBar: React.FC = () => {
     backupPermissionState,
     autoBackupEnabled,
     reconnectBackupFolderPermission,
+    gdtDownloadLock,
   } = useApp();
   const [showGuide, setShowGuide] = useState(false);
+  const isLocked = Boolean(gdtDownloadLock?.active);
 
   const needsReconnect =
     Boolean(backupFolderName) && autoBackupEnabled && backupPermissionState === 'prompt';
@@ -47,7 +49,7 @@ export const TopBar: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {needsReconnect && (
+          {needsReconnect && !isLocked && (
             <button
               type="button"
               onClick={() => void reconnectBackupFolderPermission(true)}
@@ -60,36 +62,40 @@ export const TopBar: React.FC = () => {
           )}
           <button
             type="button"
+            disabled={isLocked}
             onClick={() => setShowGuide(true)}
             title="Xem tài liệu hướng dẫn sử dụng, tải file hướng dẫn hoặc in PDF A4"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <BookOpen className="w-3.5 h-3.5" />
             Hướng dẫn
           </button>
           <button
             type="button"
+            disabled={isLocked}
             onClick={() => void exportJsonBackup('SINGLE')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Download className="w-3.5 h-3.5 text-slate-500" />
             Sao lưu JSON
           </button>
           <button
             type="button"
+            disabled={isLocked}
             onClick={() => navigate({ view: 'import' })}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             Nhập bảng kê Excel
           </button>
           <button
             type="button"
+            disabled={isLocked}
             onClick={openExitModal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Thoát & Sao lưu
+            Thoát &amp; Sao lưu
           </button>
         </div>
       </header>

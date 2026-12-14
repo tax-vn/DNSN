@@ -77,6 +77,23 @@ export interface NavigationTarget {
   referenceTag?: string;
 }
 
+export type GdtPipelineStage = 'LIST' | 'DETAILS' | 'XML' | 'EXCEL' | 'PDF_A4' | 'ARCHIVE';
+
+export interface GdtDownloadLockState {
+  active: boolean;
+  stage: GdtPipelineStage;
+  stageLabel: string;
+  detailText: string;
+  statusNote?: string;
+  currentCount: number;
+  totalCount: number;
+  fetchedInvoices: number;
+  percent: number;
+  destinationLabel: string;
+  startedAtMs: number;
+  aborting?: boolean;
+}
+
 interface AppContextValue {
   loading: boolean;
   companies: CompanyProfile[];
@@ -196,6 +213,11 @@ interface AppContextValue {
   pendingImportPreview: ImportPreviewResult | null;
   pushPreviewToImport: (preview: ImportPreviewResult) => void;
   consumePendingImportPreview: () => void;
+  // Global GDT download lock (blocks tab switching, company switching, exit & warns on page unload)
+  gdtDownloadLock: GdtDownloadLockState | null;
+  setGdtDownloadLock: React.Dispatch<React.SetStateAction<GdtDownloadLockState | null>>;
+  registerGdtAbortHandler: (fn: (() => void) | null) => void;
+  triggerGdtAbort: () => void;
 }
 
 const EMPTY_LEDGER: LedgerCalculationResult = {
@@ -248,6 +270,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [gdtProxyConfig, setGdtProxyConfig] = useState<GdtProxyConfig>(DEFAULT_GDT_PROXY_CONFIG);
   const [uiAppearance, setUiAppearance] = useState<UiAppearanceSettings>(() => loadCachedUiAppearance());
   const [pendingImportPreview, setPendingImportPreview] = useState<ImportPreviewResult | null>(null);
+  const [gdtDownloadLock, setGdtDownloadLock] = useState<GdtDownloadLockState | null>(null);
+  const gdtDownloadLockRef = useRef<GdtDownloadLockState | null>(null);
+  const gdtAbortHandlerRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    gdtDownloadLockRef.current = gdtDownloadLock;
+  }, [gdtDownloadLock]);
 
   useEffect(() => {
     applyUiAppearanceToDocument(uiAppearance);
@@ -299,8 +328,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const navigate = useCallback((target: NavigationTarget) => {
-    setNavContext(target);
+  const navigate = useCallback(
+    (target: NavigationTarget) => {
+      if (gdtDownloadLockRef.current?.active) {
+        notify(
+          'Hệ thống đang tải hóa đơn từ Tổng cục Thuế — không thể chuyển sang tab khác cho đến khi hoàn tất.',
+          'error'
+        );
+        return;
+      }
+      setNavContext(target);
+    },
+    [notify]
+  );
+
+  const registerGdtAbortHandler = useCallback((fn: (() => void) | null) => {
+    gdtAbortHandlerRef.current = fn;
+  }, []);
+
+  const triggerGdtAbort = useCallback(() => {
+    setGdtDownloadLock((prev) => (prev ? { ...prev, aborting: true } : prev));
+    gdtAbortHandlerRef.current?.();
   }, []);
 
   const refreshBackupHistory = useCallback(async () => {
@@ -600,7 +648,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (hasUnsavedRef.current) {
+      if (gdtDownloadLockRef.current?.active || hasUnsavedRef.current) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -627,8 +675,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const openExitModal = useCallback(() => {
+    if (gdtDownloadLockRef.current?.active) {
+      notify(
+        'Hệ thống đang tải hóa đơn từ Tổng cục Thuế — vui lòng không thoát trang hoặc tắt ứng dụng.',
+        'error'
+      );
+      return;
+    }
     setShowExitModal(true);
-  }, []);
+  }, [notify]);
 
   const closeExitModal = useCallback(() => {
     setShowExitModal(false);
@@ -836,6 +891,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const switchCompany = useCallback(
     async (companyId: string) => {
+      if (gdtDownloadLockRef.current?.active) {
+        notify(
+          'Hệ thống đang tải hóa đơn từ Tổng cục Thuế — không thể đổi doanh nghiệp lúc này.',
+          'error'
+        );
+        return;
+      }
       setActiveCompanyId(companyId);
       safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, companyId);
       await loadForCompany(companyId);
@@ -1588,6 +1650,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingImportPreview,
         pushPreviewToImport,
         consumePendingImportPreview,
+        gdtDownloadLock,
+        setGdtDownloadLock,
+        registerGdtAbortHandler,
+        triggerGdtAbort,
       }}
     >
       {children}

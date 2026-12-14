@@ -1119,6 +1119,48 @@ export async function downloadInvoicePdfsZip(params: {
   return items.length;
 }
 
+/**
+ * Package all downloaded GDT artifacts (XML, original & detailed Excel, auto A4 PDFs, Form 04/SS)
+ * into a single organized ZIP archive when no local storage folder is granted.
+ */
+export async function downloadFullGdtArchiveZip(params: {
+  companyMst?: string;
+  fromDate: string;
+  toDate: string;
+  files: { subFolder: string; fileName: string; data: Blob | string }[];
+}): Promise<number> {
+  const { companyMst, fromDate, toDate, files } = params;
+  if (files.length === 0) return 0;
+
+  const zip = new JSZip();
+  const safeRootMst = (companyMst || '').trim().replace(/[^A-Za-z0-9-]/g, '') || 'DoanhNghiep';
+  const used = new Set<string>();
+
+  for (const item of files) {
+    const cleanSub = item.subFolder.replace(/^\/+|\/+$/g, '');
+    const dirPrefix = cleanSub ? `${safeRootMst}/${cleanSub}` : safeRootMst;
+    let entryPath = `${dirPrefix}/${item.fileName}`;
+    let dup = 2;
+    while (used.has(entryPath)) {
+      const dotIdx = item.fileName.lastIndexOf('.');
+      if (dotIdx > 0) {
+        entryPath = `${dirPrefix}/${item.fileName.slice(0, dotIdx)}_${dup++}${item.fileName.slice(dotIdx)}`;
+      } else {
+        entryPath = `${dirPrefix}/${item.fileName}_${dup++}`;
+      }
+    }
+    used.add(entryPath);
+    zip.file(entryPath, item.data);
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const safeFrom = (fromDate || '').replace(/[^0-9-]/g, '');
+  const safeTo = (toDate || '').replace(/[^0-9-]/g, '');
+  const rangePart = safeFrom && safeTo ? `_${safeFrom}_den_${safeTo}` : `_${new Date().toISOString().slice(0, 10)}`;
+  downloadBlobFile(zipBlob, `HoSo_HoaDon_GDT_${safeRootMst}${rangePart}.zip`);
+  return files.length;
+}
+
 function detectNatureFromTaxLine(line: TaxInvoiceLineItem): NatureEffect {
   if (line.tchatCode === 2) return 'PROMO';
   if (line.tchatCode === 3) return 'DISCOUNT';
