@@ -1,0 +1,876 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hướng Dẫn Sử Dụng — Quản Lý Doanh Nghiệp (Kho, Kế Toán &amp; Hóa Đơn Thuế)</title>
+    <style>
+      :root {
+        --ink: #0f172a;
+        --muted: #475569;
+        --subtle: #64748b;
+        --border: #e2e8f0;
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --accent: #1d4ed8;
+        --accent-soft: #eff6ff;
+        --ok: #047857;
+        --ok-soft: #ecfdf5;
+        --warn: #b45309;
+        --warn-soft: #fffbeb;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        font-family: "Be Vietnam Pro", "Public Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+        font-size: 14px;
+        line-height: 1.65;
+        color: var(--ink);
+        background: var(--bg);
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        padding: 0;
+      }
+
+      .top-toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 30;
+        background: #0f172a;
+        color: #ffffff;
+        padding: 12px 24px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        border-bottom: 1px solid #1e293b;
+      }
+
+      .top-toolbar .brand {
+        font-weight: 700;
+        font-size: 15px;
+        letter-spacing: -0.01em;
+      }
+
+      .top-toolbar .brand small {
+        display: block;
+        font-weight: 400;
+        font-size: 11px;
+        color: #94a3b8;
+      }
+
+      .toolbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        border: 1px solid transparent;
+        cursor: pointer;
+        text-decoration: none;
+        font-family: inherit;
+      }
+
+      .btn-primary {
+        background: #2563eb;
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        background: #1d4ed8;
+      }
+
+      .btn-ghost {
+        background: #1e293b;
+        color: #e2e8f0;
+        border-color: #334155;
+      }
+
+      .btn-ghost:hover {
+        background: #334155;
+      }
+
+      .layout {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 28px 24px 64px;
+        display: grid;
+        grid-template-columns: 260px minmax(0, 1fr);
+        gap: 28px;
+        align-items: start;
+      }
+
+      .toc {
+        position: sticky;
+        top: 76px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 18px 16px;
+      }
+
+      .toc-title {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--subtle);
+        margin: 0 0 10px;
+      }
+
+      .toc ol {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      .toc li {
+        margin: 2px 0;
+      }
+
+      .toc a {
+        display: block;
+        padding: 5px 8px;
+        border-radius: 6px;
+        font-size: 12.5px;
+        color: var(--muted);
+        text-decoration: none;
+        font-weight: 500;
+      }
+
+      .toc a:hover {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      .doc {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 36px 42px;
+      }
+
+      .cover {
+        border-bottom: 2px solid var(--ink);
+        padding-bottom: 20px;
+        margin-bottom: 28px;
+      }
+
+      .cover-kicker {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+        margin-bottom: 6px;
+      }
+
+      .cover h1 {
+        margin: 0;
+        font-size: 26px;
+        line-height: 1.25;
+        letter-spacing: -0.02em;
+      }
+
+      .cover p {
+        margin: 10px 0 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .meta-row {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        font-size: 12px;
+        color: var(--subtle);
+      }
+
+      section {
+        margin-bottom: 34px;
+        scroll-margin-top: 76px;
+      }
+
+      h2 {
+        font-size: 18px;
+        margin: 0 0 12px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--border);
+        color: var(--ink);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .sec-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        background: #0f172a;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 700;
+        flex-shrink: 0;
+      }
+
+      h3 {
+        font-size: 14.5px;
+        margin: 16px 0 6px;
+        color: #1e293b;
+      }
+
+      p {
+        margin: 0 0 10px;
+        color: #334155;
+      }
+
+      ul,
+      ol {
+        margin: 6px 0 12px;
+        padding-left: 20px;
+        color: #334155;
+      }
+
+      li {
+        margin-bottom: 5px;
+      }
+
+      .callout {
+        border-radius: 8px;
+        padding: 12px 14px;
+        margin: 12px 0 14px;
+        font-size: 13px;
+        border: 1px solid var(--border);
+      }
+
+      .callout-info {
+        background: var(--accent-soft);
+        border-color: #bfdbfe;
+        color: #1e3a8a;
+      }
+
+      .callout-ok {
+        background: var(--ok-soft);
+        border-color: #a7f3d0;
+        color: #065f46;
+      }
+
+      .callout-warn {
+        background: var(--warn-soft);
+        border-color: #fde68a;
+        color: #92400e;
+      }
+
+      .callout strong {
+        display: inline;
+      }
+
+      .flow-grid {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 10px;
+        margin: 14px 0 16px;
+      }
+
+      .flow-step {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+        background: #f8fafc;
+      }
+
+      .flow-step .step-idx {
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--accent);
+        margin-bottom: 4px;
+      }
+
+      .flow-step .step-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--ink);
+        margin-bottom: 4px;
+      }
+
+      .flow-step p {
+        font-size: 11.5px;
+        line-height: 1.45;
+        margin: 0;
+        color: var(--muted);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 10px 0 14px;
+        font-size: 12.5px;
+      }
+
+      th,
+      td {
+        border: 1px solid var(--border);
+        padding: 8px 10px;
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        background: #f1f5f9;
+        font-weight: 700;
+        color: var(--ink);
+      }
+
+      code {
+        font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+        font-size: 12px;
+        background: #f1f5f9;
+        color: #0f172a;
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+
+      .faq-item {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px 14px;
+        margin-bottom: 10px;
+      }
+
+      .faq-q {
+        font-weight: 700;
+        color: var(--ink);
+        margin-bottom: 4px;
+      }
+
+      .footer-note {
+        margin-top: 32px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        font-size: 12px;
+        color: var(--subtle);
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      @media (max-width: 960px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+        .toc {
+          position: static;
+        }
+        .flow-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .doc {
+          padding: 24px 20px;
+        }
+      }
+
+      @page {
+        size: A4;
+        margin: 14mm 14mm 16mm 14mm;
+      }
+
+      @media print {
+        body {
+          background: #ffffff;
+        }
+        .top-toolbar,
+        .toc {
+          display: none !important;
+        }
+        .layout {
+          display: block;
+          padding: 0;
+          max-width: 100%;
+        }
+        .doc {
+          border: none;
+          border-radius: 0;
+          padding: 0;
+        }
+        section {
+          page-break-inside: avoid;
+        }
+        .flow-grid {
+          grid-template-columns: repeat(5, minmax(0, 1fr));
+        }
+        a {
+          color: inherit;
+          text-decoration: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="top-toolbar">
+      <div class="brand">
+        Hướng Dẫn Sử Dụng — Quản Lý Doanh Nghiệp
+        <small>Tài liệu vận hành Kho, Kế toán &amp; Hóa đơn điện tử Tổng cục Thuế (GDT)</small>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="btn btn-primary" onclick="window.print()">In / Lưu thành PDF (A4)</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="toc" aria-label="Mục lục tài liệu">
+        <div class="toc-title">Mục lục hướng dẫn</div>
+        <ol>
+          <li><a href="#tong-quan">1. Tổng quan &amp; Quy trình 5 bước</a></li>
+          <li><a href="#doanh-nghiep">2. Doanh nghiệp, Giao diện &amp; Sao lưu</a></li>
+          <li><a href="#hoa-don-thue">3. Hóa đơn thuế điện tử (GDT)</a></li>
+          <li><a href="#nhap-bang-ke">4. Nhập bảng kê Excel &amp; Ghi sổ</a></li>
+          <li><a href="#chung-tu">5. Chứng từ &amp; Theo dõi đối tượng</a></li>
+          <li><a href="#danh-muc">6. Danh mục &amp; Chuẩn hóa hàng hóa</a></li>
+          <li><a href="#nghiep-vu">7. Tồn đầu kỳ, Kiểm kê &amp; Khóa sổ</a></li>
+          <li><a href="#bao-cao">8. Báo cáo Kho, Thuế &amp; Lợi nhuận</a></li>
+          <li><a href="#faq">9. Câu hỏi thường gặp (FAQ)</a></li>
+        </ol>
+      </nav>
+
+      <main class="doc">
+        <div class="cover">
+          <div class="cover-kicker">Tài liệu hướng dẫn người dùng cuối</div>
+          <h1>Phần Mềm Quản Lý Doanh Nghiệp</h1>
+          <p>
+            Hệ thống quản lý Kho hàng, Hóa đơn điện tử (Tổng cục Thuế), Chi phí, Doanh thu, Tính giá vốn thập phân
+            chính xác và Báo cáo tài chính – thuế hoạt động hoàn toàn cục bộ trên máy tính.
+          </p>
+          <div class="meta-row">
+            <span>Phạm vi: Đa công ty · Đa ngành nghề</span>
+            <span>Lưu trữ: 100% cục bộ tại máy (IndexedDB + Thư mục sao lưu)</span>
+            <span>Khổ in chuẩn: A4 tiếng Việt</span>
+          </div>
+        </div>
+
+        <!-- 1. OVERVIEW -->
+        <section id="tong-quan">
+          <h2><span class="sec-num">1</span> Tổng quan &amp; Quy trình làm việc nhanh 5 bước</h2>
+          <p>
+            Toàn bộ dữ liệu sổ sách, hóa đơn, danh mục hàng hóa và tài khoản thuế được lưu trực tiếp trên máy tính của
+            bạn. Phần mềm không lưu trữ dữ liệu kế toán lên máy chủ bên ngoài, đảm bảo bảo mật tuyệt đối và tra cứu tức
+            thì kể cả khi mất mạng (ngoại trừ bước kết nối trực tiếp Cổng Tổng cục Thuế).
+          </p>
+
+          <div class="flow-grid">
+            <div class="flow-step">
+              <div class="step-idx">BƯỚC 1</div>
+              <div class="step-title">Thiết lập hồ sơ</div>
+              <p>Tạo hoặc nạp hàng loạt hồ sơ doanh nghiệp, chọn loại hình và thư mục tự động sao lưu.</p>
+            </div>
+            <div class="flow-step">
+              <div class="step-idx">BƯỚC 2</div>
+              <div class="step-title">Lấy hóa đơn</div>
+              <p>Tải hóa đơn mua vào/bán ra + XML từ cổng Thuế (GDT) hoặc nạp bảng kê Excel.</p>
+            </div>
+            <div class="flow-step">
+              <div class="step-idx">BƯỚC 3</div>
+              <div class="step-title">Phân loại dòng</div>
+              <p>Tách nhanh Hàng nhập kho, Chi phí hoạt động, Dịch vụ (hỗ trợ tích chọn hàng loạt).</p>
+            </div>
+            <div class="flow-step">
+              <div class="step-idx">BƯỚC 4</div>
+              <div class="step-title">Chuẩn hóa &amp; Kho</div>
+              <p>Ghép mã hàng trùng tên, khai báo quy đổi ĐVT, tồn đầu kỳ, kiểm kê và khóa sổ kỳ.</p>
+            </div>
+            <div class="flow-step">
+              <div class="step-idx">BƯỚC 5</div>
+              <div class="step-title">Xem &amp; Xuất báo cáo</div>
+              <p>Xuất Excel Nhập–Xuất–Tồn, Thẻ kho, Kê khai GTGT và Kết quả kinh doanh (Lợi nhuận).</p>
+            </div>
+          </div>
+
+          <div class="callout callout-ok">
+            <strong>Mẹo sử dụng trình duyệt tối ưu:</strong> Nên mở ứng dụng trên <strong>Google Chrome</strong> hoặc
+            <strong>Microsoft Edge</strong> để sử dụng tính năng tự động sao lưu trực tiếp vào thư mục trên ổ đĩa máy
+            tính và tự động dọn các file sao lưu cũ quá 1 năm.
+          </div>
+        </section>
+
+        <!-- 2. COMPANY & SETTINGS -->
+        <section id="doanh-nghiep">
+          <h2><span class="sec-num">2</span> Doanh nghiệp, Giao diện &amp; Sao lưu</h2>
+
+          <h3>2.1. Quản lý nhiều hồ sơ doanh nghiệp trên cùng 1 máy</h3>
+          <ul>
+            <li>
+              <strong>Thêm từng doanh nghiệp:</strong> Vào mục <strong>Doanh nghiệp &amp; Sao lưu</strong> → bấm
+              <strong>Thêm hồ sơ doanh nghiệp</strong> → nhập Tên, Mã số thuế (giữ nguyên số 0 ở đầu), Loại hình và
+              Phương pháp tính thuế GTGT.
+            </li>
+            <li>
+              <strong>Nhập hàng loạt từ file Excel (hỗ trợ file có mật khẩu):</strong> Bấm nút
+              <strong>Nhập hàng loạt từ Excel (có pass)</strong> → bấm <strong>Mẫu</strong> để tải file cấu trúc chuẩn
+              → điền danh sách doanh nghiệp. Nếu file Excel được đặt mật khẩu trong Microsoft Excel, chỉ cần nhập mật
+              khẩu mở file để phần mềm tự giải mã ngay tại máy.
+              <br />
+              Nếu bảng Excel có điền cột <em>Mật khẩu cổng Thuế</em>, hệ thống sẽ yêu cầu đặt <strong>Mã PIN</strong>
+              để mã hóa AES-256 trước khi lưu vào hồ sơ từng công ty.
+            </li>
+            <li>
+              <strong>Chuyển nhanh doanh nghiệp:</strong> Chọn công ty đang làm việc ngay tại hộp thả xuống ở góc trên
+              bên trái thanh menu. Dữ liệu kho, danh mục, hóa đơn giữa các công ty tách biệt hoàn toàn.
+            </li>
+          </ul>
+
+          <h3>2.2. Cấu hình ngành nghề tự động</h3>
+          <p>
+            Khi chọn một trong các loại hình doanh nghiệp (<em>Thương mại, Ô tô &amp; Phụ tùng, Xây dựng/M&amp;E, Sản
+            xuất, Dịch vụ kỹ thuật, Tùy chỉnh</em>), phần mềm <strong>tự động cấu hình sẵn biểu thức nhận diện đối tượng
+            theo dõi</strong> và bộ từ điển gợi ý phân loại. Bạn chỉ cần kiểm tra hoặc điều chỉnh
+            <strong>Tiền tố tự sinh mã hàng</strong> (VD: <code>HH</code>, <code>PT</code>, <code>VT</code>) và
+            <strong>Nhãn đối tượng theo dõi</strong> (VD: <em>Biển số xe</em>, <em>Công trình</em>, <em>Đơn hàng</em>).
+          </p>
+
+          <h3>2.3. Cá nhân hóa giao diện &amp; Thương hiệu riêng</h3>
+          <ul>
+            <li>
+              Tại mục <strong>Giao diện &amp; Thương hiệu riêng</strong>, bạn có thể đổi <strong>Màu nền</strong> (chọn
+              màu dịu mắt có sẵn hoặc bảng màu tự chọn), chọn <strong>Phông chữ</strong> (Public Sans, Inter, Be Vietnam
+              Pro, Roboto, Font hệ thống) và chỉnh <strong>Cỡ chữ</strong> từ <code>12px</code> đến <code>16px</code>.
+            </li>
+            <li>
+              <strong>Đổi tên thương hiệu, Logo &amp; Icon:</strong> Nhập tên thương hiệu của bạn và tải lên ảnh
+              <strong>Logo</strong> (hiển thị góc trên menu trái) hoặc <strong>Icon vuông</strong> (hiển thị trên tab
+              trình duyệt). Hỗ trợ ảnh PNG, JPG, WebP dung lượng dưới 2MB.
+            </li>
+          </ul>
+
+          <h3>2.4. Tự động sao lưu &amp; Chuyển dữ liệu sang máy mới</h3>
+          <ul>
+            <li>
+              <strong>Thư mục tự động sao lưu cục bộ:</strong> Bấm <strong>Chọn thư mục sao lưu</strong> trên ổ đĩa
+              (khuyên dùng thư mục đồng bộ Google Drive / OneDrive). Mỗi khi có thay đổi hoặc khi bấm
+              <strong>Thoát &amp; Sao lưu</strong> ở góc phải trên cùng, phần mềm tự ghi bản sao lưu mới và tự động dọn
+              bỏ các bản cũ quá 365 ngày.
+            </li>
+            <li>
+              <strong>Chuyển máy tính:</strong> Xuất file <code>.json</code> bằng nút <strong>Sao lưu toàn bộ máy</strong>
+              (đã bao gồm dữ liệu kho, giao diện thương hiệu, tài khoản thuế mã hóa AES-256 và cấu hình kết nối GDT) →
+              trên máy mới chọn <strong>Phục hồi từ file sao lưu (.json)</strong>.
+            </li>
+          </ul>
+        </section>
+
+        <!-- 3. TAX INVOICES GDT -->
+        <section id="hoa-don-thue">
+          <h2><span class="sec-num">3</span> Hóa đơn thuế điện tử (Tổng cục Thuế - GDT)</h2>
+
+          <h3>3.1. Kết nối &amp; Tải hóa đơn từ Cổng Thuế</h3>
+          <ol>
+            <li>
+              Mở mục <strong>Hóa đơn thuế (GDT)</strong>. Nếu máy chủ mặc định bị chặn IP từ cổng Thuế, bấm mở
+              <strong>Hướng dẫn tạo Cloudflare Worker</strong> để tự tạo cổng trung chuyển miễn phí trong 3 phút và dán
+              đường dẫn Worker vào ô cấu hình.
+            </li>
+            <li>
+              Nhập <strong>Mã số thuế</strong>, <strong>Mật khẩu cổng Thuế</strong>, nhập <strong>Mã Captcha</strong>
+              và bấm <strong>Đăng nhập</strong>. Bạn có thể bấm lưu tài khoản với <strong>Mã PIN bảo vệ</strong> để lần
+              sau chỉ cần nhập Captcha.
+            </li>
+            <li>
+              Chọn <strong>Khoảng thời gian</strong>, chọn loại hóa đơn (<strong>Mua vào</strong> / <strong>Bán ra</strong>,
+              bao gồm cả hóa đơn khởi tạo từ máy tính tiền) rồi bấm <strong>Tải hóa đơn từ Cổng Thuế</strong>.
+            </li>
+          </ol>
+
+          <div class="callout callout-info">
+            <strong>Lưu ý các tùy chọn khi tải:</strong>
+            <ul>
+              <li>
+                <strong>Tải XML gốc:</strong> Hệ thống tải trực tiếp file XML gốc từ Tổng cục Thuế (tuyệt đối không tự
+                sinh file) và đồng bộ chính xác ngày lập hóa đơn theo múi giờ Việt Nam (UTC+7).
+              </li>
+              <li>
+                <strong>Tra cứu Mẫu 04/SS-HĐĐT:</strong> Chỉ ghi nhận và tải khi Cổng Thuế thực sự có Thông báo sai sót
+                (04/SS) phát sinh cho hóa đơn đó.
+              </li>
+              <li>
+                <strong>Tải PDF gốc NCC vs Xuất PDF A4 (Chữ ký số):</strong> Tách biệt hoàn toàn. Hệ thống không tự
+                động xuất bản PDF A4 nếu bạn không chủ động tích chọn hoặc bấm nút xuất A4.
+              </li>
+            </ul>
+          </div>
+
+          <h3>3.2. Phân loại Hàng nhập kho &amp; Chi phí tại tab Chi tiết hóa đơn</h3>
+          <p>
+            Trên cùng một hóa đơn mua vào có thể vừa có <strong>hàng hóa nhập kho</strong> vừa có <strong>chi phí hoạt
+            động</strong> (như phí vận chuyển, phí nền tảng, chiết khấu...).
+          </p>
+          <ul>
+            <li>
+              Chuyển sang tab <strong>Chi tiết hóa đơn (Phân loại kho / chi phí)</strong>. Các thẻ thống kê phía trên tách
+              riêng rõ ràng <strong>Tiền hàng chưa thuế</strong> và <strong>Thuế GTGT</strong> của <strong>Mua vào</strong>
+              và <strong>Bán ra</strong>.
+            </li>
+            <li>
+              Dùng ô tích chọn ở đầu từng hóa đơn hoặc từng dòng hàng để <strong>đổi phân loại hàng loạt</strong> sang
+              <em>Hàng nhập kho</em>, <em>Chi phí hoạt động</em> hoặc <em>Dịch vụ / Chi phí khác</em>.
+            </li>
+            <li>
+              Khi kiểm tra xong, dùng các nút định tuyến chuyên biệt ngay trong tab Chi tiết:
+              <strong>Ghi nhận HĐ chi phí</strong>, <strong>Đẩy HĐ hàng hóa vào Nhập kho</strong> hoặc
+              <strong>Đẩy HĐ bán ra</strong> để chuyển dữ liệu sang bước duyệt ghi sổ.
+            </li>
+          </ul>
+
+          <h3>3.3. Xem hóa đơn có Chữ ký số &amp; Xuất bản thể hiện PDF A4 hàng loạt</h3>
+          <ul>
+            <li>
+              Bấm <strong>Xem</strong> trên bất kỳ hóa đơn nào để xem bản thể hiện đầy đủ kèm <strong>khung dấu chữ ký số
+              hợp lệ</strong> (đọc từ chữ ký điện tử trong XML thật), thông tin nhà cung cấp và đường dẫn tra cứu gốc.
+            </li>
+            <li>
+              Để in hoặc lưu bản thể hiện hàng loạt: tích chọn nhiều hóa đơn → bấm <strong>Xuất PDF A4 (Chữ ký số)</strong>
+              để đóng gói trọn bộ PDF A4 chuẩn tiếng Việt vào 1 file nén <code>.zip</code>.
+            </li>
+          </ul>
+        </section>
+
+        <!-- 4. IMPORT EXCEL -->
+        <section id="nhap-bang-ke">
+          <h2><span class="sec-num">4</span> Nhập bảng kê Excel &amp; Xử lý ghi sổ hàng loạt</h2>
+          <ol>
+            <li>
+              Vào mục <strong>Nhập bảng kê Excel</strong> (hoặc được tự động chuyển tới khi bạn bấm đẩy hóa đơn từ mục
+              <strong>Hóa đơn thuế</strong>).
+            </li>
+            <li>
+              Nếu nạp từ file Excel ngoài: chọn loại <strong>Bảng kê Mua vào</strong> hoặc <strong>Bảng kê Bán ra</strong>
+              rồi tải file có sheet <code>Bangke</code> (có thể bấm <strong>Mẫu Mua vào / Bán ra</strong> để xem đúng cấu
+              trúc cột). Phần mềm tự bỏ dòng Tổng cộng, giữ số 0 đầu MST và kiểm tra trùng hóa đơn / kỳ khóa sổ.
+            </li>
+            <li>
+              <strong>Tích chọn &amp; Đổi phân loại hàng loạt tại cột &ldquo;Phân loại dòng&rdquo;:</strong>
+              Tích chọn từng dòng hoặc tích ô chọn tất cả ngay tiêu đề cột <strong>Phân loại dòng</strong> → thanh thao
+              tác nhanh sẽ hiện lên cho phép chuyển đồng loạt sang <em>Hàng tồn kho</em>, <em>Chi phí, dùng ngay</em>,
+              <em>Dịch vụ</em> hoặc <em>Ghi chú</em>, đồng thời bấm <strong>Ghi nhớ tất cả</strong> để các lần nhập sau
+              tự động nhận diện.
+            </li>
+            <li>
+              Đối chiếu tổng Tiền hàng, Thuế GTGT, Tổng thanh toán trên thanh tóm tắt → bấm
+              <strong>Ghi sổ X hóa đơn hợp lệ</strong>.
+            </li>
+            <li>
+              Nếu phát hiện nhập nhầm file và kỳ chưa khóa sổ, bạn có thể vào phần <strong>Lịch sử đợt nhập</strong> bên
+              dưới và bấm <strong>Hủy đợt nhập</strong> để hoàn tác sạch sẽ.
+            </li>
+          </ol>
+        </section>
+
+        <!-- 5. VOUCHERS -->
+        <section id="chung-tu">
+          <h2><span class="sec-num">5</span> Chứng từ &amp; Theo dõi đối tượng</h2>
+          <ul>
+            <li>
+              <strong>Tab Hóa đơn:</strong> Danh sách toàn bộ hóa đơn đã ghi sổ. Bấm vào từng dòng hóa đơn để mở rộng chi
+              tiết các mặt hàng bên trong; có thể chỉnh lại phân loại ngay tại chỗ nếu kỳ chưa khóa sổ.
+            </li>
+            <li>
+              <strong>Tab Phiếu Nhập / Xuất kho:</strong> Theo dõi chi tiết các phiếu kho sinh tự động từ các dòng hàng
+              tồn kho, bao gồm số lượng gốc, hệ số quy đổi ĐVT, đơn giá vốn và giá trị kho.
+            </li>
+            <li>
+              <strong>Tab Theo đối tượng (Biển số xe / Công trình / Đơn hàng):</strong> Tổng hợp lịch sử phụ tùng, vật tư
+              và chi phí gắn với từng đối tượng theo dõi cụ thể.
+            </li>
+            <li>
+              <strong>Xuất Excel kiểm tra ghi sổ:</strong> Bấm nút <strong>Xuất Excel kiểm tra ghi sổ</strong> trên thanh
+              công cụ để tải file Excel gồm 3 sheet: <code>TongHop_ChungTu</code>, <code>ChiTiet_DongGhiSo</code> và
+              <code>PhieuNhapXuat_Kho</code> phục vụ đối chiếu số liệu kế toán và thuế.
+            </li>
+          </ul>
+        </section>
+
+        <!-- 6. CATALOG -->
+        <section id="danh-muc">
+          <h2><span class="sec-num">6</span> Danh mục &amp; Chuẩn hóa hàng hóa</h2>
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 24%">Tab chức năng</th>
+                <th>Hướng dẫn sử dụng &amp; Quy tắc bảo vệ dữ liệu</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Danh mục hàng hóa</strong></td>
+                <td>
+                  Quản lý mã hàng, tên chuẩn, ĐVT chuẩn, mức tồn tối thiểu và ghi chú.
+                  <br />
+                  • <strong>Khóa bảo vệ khi xóa:</strong> Mặt hàng đã có phát sinh chứng từ (hóa đơn, tồn đầu kỳ hoặc
+                  kiểm kê) sẽ hiển thị <strong>Khóa xóa</strong> để đảm bảo không lệch sổ kho. Nếu muốn gộp mã trùng, hãy
+                  dùng tab <em>Gợi ý ghép tên</em>.
+                  <br />
+                  • <strong>Tích chọn sửa/xóa hàng loạt:</strong> Tích chọn nhiều mã hàng để cập nhật nhanh ĐVT chuẩn, tồn
+                  tối thiểu, ghi chú hoặc xóa hàng loạt các mã chưa phát sinh.
+                  <br />
+                  • <strong>Xuất / Nhập Excel:</strong> Bấm <strong>Xuất Excel</strong> để lấy toàn bộ danh mục kèm tồn
+                  hiện tại, hoặc bấm <strong>Mẫu</strong> → <strong>Nhập Excel</strong> để cập nhật / thêm mới hàng loạt
+                  (hỗ trợ cả cột Alias cách nhau bằng dấu <code>;</code>).
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Gợi ý ghép tên</strong></td>
+                <td>
+                  Phần mềm tự tìm các mặt hàng có tên gần giống nhau (VD: <em>Lọc nhớt</em> và <em>Lọc dầu động cơ</em>).
+                  Bạn chủ động chọn giữ mã chuẩn nào; toàn bộ chứng từ của mã phụ sẽ chuyển về mã chuẩn và lưu tên cũ làm
+                  <strong>Alias</strong> để các lần nhập sau tự khớp.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Quy đổi ĐVT</strong></td>
+                <td>
+                  Khai báo tỷ lệ khi mua vào và bán ra khác đơn vị tính (VD: <code>1 Thùng = 24 Lon</code> hoặc
+                  <code>1 Hộp = 10 Cái</code>). Tồn kho và giá vốn tự quy về ĐVT chuẩn.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Quy tắc phân loại</strong></td>
+                <td>
+                  Xem và chỉnh sửa các từ khóa đã lưu (Hàng tồn kho / Chi phí / Dịch vụ / Ghi chú) để lần nhập bảng kê sau
+                  được phân loại tự động ngay từ đầu.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <!-- 7. OPERATIONS -->
+        <section id="nghiep-vu">
+          <h2><span class="sec-num">7</span> Nghiệp vụ kho: Tồn đầu kỳ, Kiểm kê &amp; Khóa sổ</h2>
+          <ul>
+            <li>
+              <strong>Tồn đầu kỳ:</strong> Khai báo số lượng và giá trị tồn kho ban đầu trước kỳ bắt đầu sử dụng phần mềm
+              (nhập tay từng dòng hoặc nhập hàng loạt từ file Excel mẫu).
+            </li>
+            <li>
+              <strong>Kiểm kê &amp; Điều chỉnh kho:</strong> Lập phiếu kiểm kê thực tế để ghi nhận thừa/thiếu kho hoặc
+              xuất hủy; hệ thống tự điều chỉnh số tồn và lưu lịch sử trên Thẻ kho.
+            </li>
+            <li>
+              <strong>Cảnh báo âm kho:</strong> Liệt kê ngay các thời điểm xuất vượt số tồn để kế toán rà soát thiếu hóa
+              đơn mua vào, sai quy đổi ĐVT hoặc nhầm mã hàng.
+            </li>
+            <li>
+              <strong>Phương pháp tính giá vốn:</strong> Hỗ trợ chuyển linh hoạt giữa <strong>Bình quân cuối tháng</strong>,
+              <strong>Bình quân tức thời</strong> và <strong>Nhập trước – Xuất trước (FIFO)</strong>; toàn bộ giá vốn
+              được tính bằng số thập phân chính xác (không sai số làm tròn).
+            </li>
+            <li>
+              <strong>Khóa sổ kỳ kế toán:</strong> Chốt số dư tồn cuối tháng để tránh sửa nhầm dữ liệu cũ. Khi cần điều
+              chỉnh, có thể mở khóa từ kỳ gần nhất trở về trước.
+            </li>
+          </ul>
+        </section>
+
+        <!-- 8. REPORTS -->
+        <section id="bao-cao">
+          <h2><span class="sec-num">8</span> Báo cáo Kho, Thuế GTGT &amp; Kết quả kinh doanh</h2>
+          <ul>
+            <li>
+              <strong>Tổng hợp Nhập – Xuất – Tồn:</strong> Xem tồn đầu kỳ, nhập trong kỳ, xuất trong kỳ và tồn cuối kỳ
+              (cả số lượng lẫn giá trị) theo tháng, quý hoặc khoảng ngày tự chọn.
+            </li>
+            <li>
+              <strong>Thẻ kho chi tiết:</strong> Xem từng lần nhập/xuất, số hóa đơn, đối tác, đơn giá vốn và số dư tồn lũy
+              kế sau mỗi chứng từ của từng mặt hàng.
+            </li>
+            <li>
+              <strong>Kê khai thuế GTGT:</strong> Tổng hợp thuế GTGT đầu vào được khấu trừ, thuế GTGT đầu ra và số thuế
+              phải nộp / còn được khấu trừ theo Tháng hoặc Quý.
+            </li>
+            <li>
+              <strong>Báo cáo Kết quả kinh doanh (Lợi nhuận):</strong> Tự động tổng hợp <em>Doanh thu thuần</em>,
+              <em>Giá vốn hàng bán</em>, <em>Lợi nhuận gộp</em>, <em>Chi phí hoạt động</em> (từ các dòng hóa đơn phân loại
+              Chi phí / Dịch vụ) và <em>Lợi nhuận ròng</em> theo từng kỳ.
+            </li>
+            <li>
+              Mọi báo cáo đều hỗ trợ <strong>Xuất Excel</strong> chuẩn bảng tính để in ấn và nộp lưu trữ.
+            </li>
+          </ul>
+        </section>
+
+        <!-- 9. FAQ -->
+        <section id="faq">
+          <h2><span class="sec-num">9</span> Câu hỏi thường gặp &amp; Xử lý sự cố</h2>
+
+          <div class="faq-item">
+            <div class="faq-q">1. Tại sao bấm tải PDF gốc từ nhà cung cấp lại báo không tải trực tiếp được?</div>
+            <p>
+              Cổng Tổng cục Thuế chỉ lưu dữ liệu và file XML gốc, không lưu bản PDF của nhà cung cấp. Hầu hết nhà cung cấp
+              (Viettel, VNPT, BKAV, EasyInvoice, FPT, Thái Sơn...) yêu cầu nhập Captcha trực tiếp trên trang tra cứu của
+              họ. Bạn hãy bấm <strong>Xem</strong> trên dòng hóa đơn để mở cổng tra cứu NCC kèm Mã tra cứu, hoặc dùng nút
+              <strong>Xuất PDF A4 (Chữ ký số)</strong> để tạo nhanh bản thể hiện A4 chuẩn tiếng Việt ngay tại phần mềm.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">2. File XML gốc và bản PDF thì file nào có giá trị pháp lý chính thức?</div>
+            <p>
+              Theo quy định về hóa đơn điện tử (Nghị định 123 / Thông tư 78), <strong>file XML gốc tải từ Cổng Thuế</strong>
+              có chứa chữ ký số nguyên vẹn là chứng từ pháp lý chính thức. Bản PDF chỉ là bản thể hiện để xem và in kèm.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">3. Tại sao không xóa được một mặt hàng trong Danh mục hàng hóa?</div>
+            <p>
+              Để tránh sai lệch sổ kho và giá vốn, phần mềm tự động <strong>khóa xóa</strong> các mặt hàng đã phát sinh
+              dòng hóa đơn, tồn đầu kỳ hoặc phiếu kiểm kê. Nếu có 2 mã hàng bị trùng nhau, hãy vào tab
+              <strong>Gợi ý ghép tên</strong> để gộp về 1 mã chuẩn duy nhất.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">4. Làm sao đảm bảo không bị mất dữ liệu khi cài lại Windows hoặc đổi trình duyệt?</div>
+            <p>
+              Vì dữ liệu lưu cục bộ trên trình duyệt của máy tính, bạn nên gắn <strong>Thư mục tự động sao lưu</strong>
+              nằm trong ổ đĩa D hoặc thư mục đồng bộ Google Drive/OneDrive, và bấm <strong>Thoát &amp; Sao lưu</strong>
+              khi kết thúc ngày làm việc. Khi đổi máy chỉ cần nạp lại file <code>.json</code> gần nhất là khôi phục đủ
+              100%.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">5. Làm sao đặt mật khẩu cho file Excel trước khi nhập hàng loạt doanh nghiệp?</div>
+            <p>
+              Trong Microsoft Excel, mở file danh sách doanh nghiệp → chọn <strong>File → Info → Protect Workbook →
+              Encrypt with Password</strong> → đặt mật khẩu và lưu định dạng <code>.xlsx</code>. Khi nạp vào phần mềm ở
+              mục <strong>Nhập hàng loạt từ Excel (có pass)</strong>, nhập đúng mật khẩu đó để giải mã ngay trên máy.
+            </p>
+          </div>
+        </section>
+
+        <div class="footer-note">
+          <span>Quản Lý Doanh Nghiệp — Tài liệu hướng dẫn sử dụng</span>
+          <span>Mẹo: Nhấn nút &ldquo;In / Lưu thành PDF (A4)&rdquo; ở góc trên hoặc Ctrl+P để lưu bản PDF</span>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>

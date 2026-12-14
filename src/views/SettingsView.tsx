@@ -1137,6 +1137,14 @@ export const SettingsView: React.FC = () => {
               <Download className="w-3.5 h-3.5 text-slate-500" />
               Mẫu Tồn đầu kỳ
             </button>
+            <a
+              href="./huong-dan-su-dung.html"
+              download="HuongDanSuDung_QuanLyDoanhNghiep.html"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Tải file Hướng dẫn sử dụng (.html / In PDF A4)
+            </a>
           </div>
         </section>
       </div>
