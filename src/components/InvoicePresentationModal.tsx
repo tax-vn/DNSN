@@ -356,11 +356,11 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void onDownloadPdf(invoice)}
-                title="Ưu tiên tải PDF trực tiếp từ nhà cung cấp HĐĐT nếu hỗ trợ; nếu NCC yêu cầu Captcha sẽ tự xuất bản PDF A4 chuẩn"
+                title="Tải file PDF gốc trực tiếp từ nhà cung cấp HĐĐT nếu NCC hỗ trợ (không tự sinh PDF A4)"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
               >
                 <FileDown className="w-3.5 h-3.5" />
-                Tải PDF (NCC)
+                Tải PDF gốc (NCC)
               </button>
             )}
 
@@ -369,7 +369,7 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void onDownloadNotice04(invoice)}
-                title="Tra cứu & tải Mẫu số 04/SS-HĐĐT Thông báo hóa đơn điện tử có sai sót (XML + PDF)"
+                title="Tra cứu & tải Thông báo Mẫu 04/SS-HĐĐT thật trên cổng Tổng cục Thuế (không tự sinh file)"
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border disabled:opacity-50 whitespace-nowrap ${
                   needsNotice04
                     ? 'text-amber-900 bg-amber-50 border-amber-300 hover:bg-amber-100'

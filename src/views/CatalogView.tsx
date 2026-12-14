@@ -1,11 +1,26 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { GitMerge, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckSquare,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  GitMerge,
+  Lock,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { useApp } from '../context/AppContext';
-import { ClassificationRule, LineType, Product, UomConversion } from '../types/inventory';
-import { formatQty, formatVND, parseLocaleDecimal } from '../utils/decimal';
+import { ClassificationRule, LineType, Product, ProductAlias, UomConversion } from '../types/inventory';
+import { D, formatQty, formatVND, parseLocaleDecimal } from '../utils/decimal';
+import { readExcelWorkbook } from '../utils/excelDecrypt';
 import {
   computeNameSimilarity,
   createId,
+  normalizeDisplayName,
   normalizeMatchKey,
   normalizeSpaces,
   normalizeUnit,
@@ -26,6 +41,9 @@ export const CatalogView: React.FC = () => {
     navigate,
     upsertProduct,
     removeProduct,
+    updateProductsBatch,
+    removeProductsBatch,
+    importProductsBatch,
     mergeProductInto,
     dismissMergeSuggestion,
     addAlias,
@@ -38,11 +56,25 @@ export const CatalogView: React.FC = () => {
     notify,
   } = useApp();
 
+  const excelImportInputRef = useRef<HTMLInputElement | null>(null);
+
   const [tab, setTab] = useState<'products' | 'merge' | 'uom' | 'rules'>('products');
   const [search, setSearch] = useState('');
   const [similarityThreshold, setSimilarityThreshold] = useState(58);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isNewProduct, setIsNewProduct] = useState(false);
+
+  // Batch selection & batch edit/delete states
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set());
+  const [showBulkEditModal, setShowBulkEditModal] = useState(false);
+  const [bulkApplyUnit, setBulkApplyUnit] = useState(false);
+  const [bulkBaseUnit, setBulkBaseUnit] = useState('');
+  const [bulkApplyMinStock, setBulkApplyMinStock] = useState(false);
+  const [bulkMinStock, setBulkMinStock] = useState('0');
+  const [bulkApplyNote, setBulkApplyNote] = useState(false);
+  const [bulkNote, setBulkNote] = useState('');
+  const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
 
   // Sub-forms inside drawer
   const [newAliasText, setNewAliasText] = useState('');
@@ -88,6 +120,21 @@ export const CatalogView: React.FC = () => {
     return map;
   }, [dataset?.invoiceLines]);
 
+  const txStatsByProduct = useMemo(() => {
+    const map = new Map<string, { invoiceLines: number; openingBalances: number; adjustments: number; total: number }>();
+    const bump = (productId: string | null | undefined, field: 'invoiceLines' | 'openingBalances' | 'adjustments') => {
+      if (!productId) return;
+      const prev = map.get(productId) ?? { invoiceLines: 0, openingBalances: 0, adjustments: 0, total: 0 };
+      prev[field] += 1;
+      prev.total += 1;
+      map.set(productId, prev);
+    };
+    for (const l of dataset?.invoiceLines ?? []) bump(l.productId, 'invoiceLines');
+    for (const o of dataset?.openingBalances ?? []) bump(o.productId, 'openingBalances');
+    for (const a of dataset?.stockAdjustments ?? []) bump(a.productId, 'adjustments');
+    return map;
+  }, [dataset?.invoiceLines, dataset?.openingBalances, dataset?.stockAdjustments]);
+
   const filteredProducts = useMemo(() => {
     if (!dataset) return [];
     const q = normalizeMatchKey(search);
@@ -125,6 +172,318 @@ export const CatalogView: React.FC = () => {
   if (!dataset) return null;
 
   const productsById = new Map(dataset.products.map((p) => [p.id, p]));
+  const validSelectedIds = Array.from(selectedProductIds).filter((id) => productsById.has(id));
+  const selectedLockedCount = validSelectedIds.filter((id) => (txStatsByProduct.get(id)?.total ?? 0) > 0).length;
+  const selectedDeletableCount = validSelectedIds.length - selectedLockedCount;
+  const allVisibleProductsSelected =
+    filteredProducts.length > 0 && filteredProducts.every((p) => selectedProductIds.has(p.id));
+
+  const toggleSelectAllProducts = () => {
+    const next = new Set(selectedProductIds);
+    if (allVisibleProductsSelected) {
+      for (const p of filteredProducts) next.delete(p.id);
+    } else {
+      for (const p of filteredProducts) next.add(p.id);
+    }
+    setSelectedProductIds(next);
+  };
+
+  const toggleSelectProduct = (productId: string) => {
+    const next = new Set(selectedProductIds);
+    if (next.has(productId)) next.delete(productId);
+    else next.add(productId);
+    setSelectedProductIds(next);
+  };
+
+  const handleBulkEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (validSelectedIds.length === 0) return;
+    if (!bulkApplyUnit && !bulkApplyMinStock && !bulkApplyNote) {
+      notify('Vui lòng tích chọn ít nhất 1 trường cần sửa hàng loạt.', 'error');
+      return;
+    }
+    const patch: { baseUnit?: string; minStock?: string; note?: string } = {};
+    if (bulkApplyUnit) {
+      if (!bulkBaseUnit.trim()) {
+        notify('Vui lòng nhập ĐVT chuẩn mới.', 'error');
+        return;
+      }
+      patch.baseUnit = bulkBaseUnit.trim();
+    }
+    if (bulkApplyMinStock) {
+      const parsed = parseLocaleDecimal(bulkMinStock);
+      if (!parsed.valid) {
+        notify('Mức tồn tối thiểu không hợp lệ.', 'error');
+        return;
+      }
+      patch.minStock = parsed.value;
+    }
+    if (bulkApplyNote) {
+      patch.note = bulkNote;
+    }
+
+    await updateProductsBatch(validSelectedIds, patch);
+    setShowBulkEditModal(false);
+    setBulkApplyUnit(false);
+    setBulkApplyMinStock(false);
+    setBulkApplyNote(false);
+    setSelectedProductIds(new Set());
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (validSelectedIds.length === 0) return;
+    setShowBulkDeleteModal(false);
+    await removeProductsBatch(validSelectedIds);
+    setSelectedProductIds(new Set());
+  };
+
+  const handleExportProductsExcel = () => {
+    if (filteredProducts.length === 0) {
+      notify('Không có mặt hàng nào để xuất Excel.', 'error');
+      return;
+    }
+    const wb = XLSX.utils.book_new();
+    const aliasesByProd = new Map<string, string[]>();
+    for (const a of dataset.productAliases) {
+      const arr = aliasesByProd.get(a.productId) ?? [];
+      arr.push(a.aliasName);
+      aliasesByProd.set(a.productId, arr);
+    }
+
+    const headers = [
+      'Mã hàng',
+      'Tên hàng hóa chuẩn',
+      'ĐVT chuẩn',
+      'Tồn hiện tại',
+      'Giá trị tồn',
+      'Tồn tối thiểu',
+      'Tên gọi khác (Alias)',
+      'Ghi chú',
+      'Số chứng từ phát sinh',
+      'Trạng thái xóa',
+    ];
+    const rows = filteredProducts.map((p) => {
+      const st = ledger.currentStockByProduct[p.id];
+      const tx = txStatsByProduct.get(p.id)?.total ?? 0;
+      return [
+        p.code,
+        p.name,
+        p.baseUnit,
+        D(st?.qty ?? '0').toNumber(),
+        D(st?.value ?? '0').toNumber(),
+        D(p.minStock || '0').toNumber(),
+        (aliasesByProd.get(p.id) ?? []).join('; '),
+        p.note ?? '',
+        tx,
+        tx > 0 ? 'Đã khóa (có chứng từ)' : 'Có thể xóa',
+      ];
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    for (let r = 1; r <= rows.length; r++) {
+      const codeRef = XLSX.utils.encode_cell({ r, c: 0 });
+      if (ws[codeRef]) {
+        ws[codeRef].t = 's';
+        ws[codeRef].z = '@';
+      }
+    }
+    ws['!cols'] = [
+      { wch: 16 },
+      { wch: 38 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 34 },
+      { wch: 24 },
+      { wch: 18 },
+      { wch: 22 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'DanhMuc_HangHoa');
+
+    const mstSlug = (dataset.company.mst || 'DN').replace(/[^a-zA-Z0-9]/g, '');
+    const stamp = new Date().toISOString().slice(0, 10);
+    const fileName = `DanhMuc_HangHoa_${mstSlug}_${stamp}.xlsx`;
+    XLSX.writeFile(wb, fileName);
+    notify(`Đã xuất ${filteredProducts.length} mặt hàng ra file "${fileName}".`);
+  };
+
+  const handleDownloadCatalogTemplate = () => {
+    const wb = XLSX.utils.book_new();
+    const headers = [
+      'Mã hàng',
+      'Tên hàng hóa chuẩn',
+      'ĐVT chuẩn',
+      'Tồn tối thiểu',
+      'Tên gọi khác (Alias)',
+      'Ghi chú',
+    ];
+    const sample = [
+      [`${dataset.company.codePrefix || 'HH'}-0001`, 'Lọc dầu động cơ chính hãng', 'Cái', 5, 'Lọc nhớt động cơ; Loc dau', 'Hàng bán chạy'],
+      [`${dataset.company.codePrefix || 'HH'}-0002`, 'Dầu nhớt tổng hợp 5W-30', 'Lít', 20, 'Nhớt 5W30', ''],
+    ];
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...sample]);
+    for (let r = 1; r <= sample.length; r++) {
+      const ref = XLSX.utils.encode_cell({ r, c: 0 });
+      if (ws[ref]) {
+        ws[ref].t = 's';
+        ws[ref].z = '@';
+      }
+    }
+    ws['!cols'] = [{ wch: 16 }, { wch: 36 }, { wch: 12 }, { wch: 14 }, { wch: 34 }, { wch: 22 }];
+    XLSX.utils.book_append_sheet(wb, ws, 'DanhMuc_HangHoa');
+    XLSX.writeFile(wb, 'Mau_Nhap_DanhMuc_HangHoa.xlsx');
+  };
+
+  const handleImportProductsExcel = async (file: File | null) => {
+    if (!file) return;
+    setImportingExcel(true);
+    try {
+      const wb = await readExcelWorkbook(file);
+      const sheetName =
+        wb.SheetNames.find((n) => {
+          const k = normalizeMatchKey(n);
+          return k.includes('danh muc') || k.includes('hang hoa') || k.includes('catalog');
+        }) || wb.SheetNames[0];
+      const ws = wb.Sheets[sheetName];
+      if (!ws) throw new Error('File Excel không có trang tính hợp lệ.');
+
+      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+        header: 1,
+        raw: false,
+        defval: '',
+      });
+      if (rawRows.length < 2) throw new Error('File Excel không có dòng dữ liệu hàng hóa nào.');
+
+      let headerIdx = 0;
+      for (let i = 0; i < Math.min(rawRows.length, 10); i++) {
+        const joined = (rawRows[i] || []).map((c) => normalizeMatchKey(String(c ?? ''))).join('|');
+        if (joined.includes('ten hang') || joined.includes('ma hang')) {
+          headerIdx = i;
+          break;
+        }
+      }
+      const headers = (rawRows[headerIdx] || []).map((c) => normalizeMatchKey(String(c ?? '')));
+      const findCol = (keys: string[]) => {
+        for (const k of keys) {
+          const idx = headers.findIndex((h) => h === k || h.includes(k));
+          if (idx >= 0) return idx;
+        }
+        return -1;
+      };
+
+      const colCode = findCol(['ma hang', 'ma vat tu', 'sku', 'code']);
+      const colName = findCol(['ten hang hoa', 'ten hang', 'ten vat tu', 'name']);
+      const colUnit = findCol(['dvt chuan', 'don vi tinh', 'dvt', 'unit']);
+      const colMin = findCol(['ton toi thieu', 'min stock', 'dinh muc']);
+      const colAlias = findCol(['alias', 'ten goi khac']);
+      const colNote = findCol(['ghi chu', 'note']);
+
+      if (colName < 0) {
+        throw new Error('Không tìm thấy cột "Tên hàng hóa chuẩn" / "Tên hàng". Hãy tải file mẫu Excel để đối chiếu.');
+      }
+
+      const existingByCode = new Map(dataset.products.map((p) => [normalizeMatchKey(p.code), p]));
+      const existingByName = new Map(dataset.products.map((p) => [p.normalizedName, p]));
+      const existingAliasKeys = new Set(
+        dataset.productAliases.map((a) => `${a.productId}|${a.normalizedAlias}`)
+      );
+      const usedCodes = new Set(dataset.products.map((p) => p.code.toUpperCase()));
+      const nowIso = new Date().toISOString();
+
+      const productsToSave: Product[] = [];
+      const aliasesToSave: ProductAlias[] = [];
+      const seenInBatchByCode = new Map<string, Product>();
+
+      for (let r = headerIdx + 1; r < rawRows.length; r++) {
+        const row = rawRows[r] || [];
+        const rawCode = colCode >= 0 ? normalizeSpaces(String(row[colCode] ?? '')) : '';
+        const rawName = normalizeSpaces(String(row[colName] ?? ''));
+        if (!rawName) continue;
+        if (normalizeMatchKey(rawName).startsWith('tong cong')) continue;
+
+        const rawUnit = colUnit >= 0 ? normalizeUnit(String(row[colUnit] ?? '')) : '';
+        const rawMin = colMin >= 0 ? String(row[colMin] ?? '').trim() : '';
+        const parsedMin = rawMin ? parseLocaleDecimal(rawMin) : { valid: true, value: '0' };
+        const rawAliasStr = colAlias >= 0 ? String(row[colAlias] ?? '') : '';
+        const rawNote = colNote >= 0 ? normalizeSpaces(String(row[colNote] ?? '')) : '';
+
+        const normCode = normalizeMatchKey(rawCode);
+        const normName = normalizeMatchKey(rawName);
+        const existing =
+          (normCode ? seenInBatchByCode.get(normCode) ?? existingByCode.get(normCode) : undefined) ??
+          existingByName.get(normName);
+
+        let target: Product;
+        if (existing) {
+          target = {
+            ...existing,
+            code: rawCode || existing.code,
+            name: normalizeDisplayName(rawName),
+            normalizedName: normName,
+            baseUnit: rawUnit || existing.baseUnit || 'Cái',
+            minStock: parsedMin.valid ? parsedMin.value : existing.minStock,
+            note: colNote >= 0 ? rawNote : existing.note,
+          };
+        } else {
+          let finalCode = rawCode;
+          if (!finalCode || usedCodes.has(finalCode.toUpperCase())) {
+            finalCode = generateNextProductCode(usedCodes);
+          } else {
+            usedCodes.add(finalCode.toUpperCase());
+          }
+          target = {
+            id: createId('prod'),
+            companyId: dataset.company.id,
+            code: finalCode,
+            name: normalizeDisplayName(rawName),
+            normalizedName: normName,
+            baseUnit: rawUnit || 'Cái',
+            minStock: parsedMin.valid ? parsedMin.value : '0',
+            note: rawNote,
+            createdAt: nowIso,
+          };
+        }
+
+        seenInBatchByCode.set(normalizeMatchKey(target.code), target);
+        existingByName.set(target.normalizedName, target);
+        productsToSave.push(target);
+
+        if (rawAliasStr.trim()) {
+          const aliasParts = rawAliasStr
+            .split(/[;\n|]+/)
+            .map((s) => normalizeSpaces(s))
+            .filter(Boolean);
+          for (const aliasText of aliasParts) {
+            const normAlias = normalizeMatchKey(aliasText);
+            if (!normAlias || normAlias === target.normalizedName) continue;
+            const dedupKey = `${target.id}|${normAlias}`;
+            if (existingAliasKeys.has(dedupKey)) continue;
+            existingAliasKeys.add(dedupKey);
+            aliasesToSave.push({
+              id: createId('alias'),
+              companyId: dataset.company.id,
+              productId: target.id,
+              aliasName: aliasText,
+              normalizedAlias: normAlias,
+              createdAt: nowIso,
+            });
+          }
+        }
+      }
+
+      if (productsToSave.length === 0) {
+        throw new Error('Không có dòng hàng hóa hợp lệ nào trong file Excel.');
+      }
+
+      await importProductsBatch(productsToSave, aliasesToSave);
+    } catch (err) {
+      notify(`Lỗi nhập khẩu danh mục Excel: ${(err as Error).message}`, 'error');
+    } finally {
+      setImportingExcel(false);
+      if (excelImportInputRef.current) excelImportInputRef.current.value = '';
+    }
+  };
 
   const openCreateProduct = () => {
     setIsNewProduct(true);
@@ -247,7 +606,7 @@ export const CatalogView: React.FC = () => {
         </div>
 
         {tab === 'products' && (
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -255,9 +614,44 @@ export const CatalogView: React.FC = () => {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Tìm mã, tên hàng, alias..."
-                className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white w-60 focus:outline-none focus:border-blue-600"
+                className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white w-52 focus:outline-none focus:border-blue-600"
               />
             </div>
+            <input
+              ref={excelImportInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              className="hidden"
+              onChange={(e) => void handleImportProductsExcel(e.target.files?.[0] ?? null)}
+            />
+            <button
+              type="button"
+              onClick={handleExportProductsExcel}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 whitespace-nowrap"
+              title="Xuất danh mục hàng hóa hiện tại ra file Excel"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Xuất Excel
+            </button>
+            <button
+              type="button"
+              disabled={importingExcel}
+              onClick={() => excelImportInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+              title="Nhập khẩu danh mục hàng hóa từ file Excel (tự cập nhật theo Mã hàng hoặc tạo mới)"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {importingExcel ? 'Đang nhập...' : 'Nhập Excel'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadCatalogTemplate}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              title="Tải file Excel mẫu nhập danh mục hàng hóa"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-slate-500" />
+              Mẫu
+            </button>
             <button
               type="button"
               onClick={openCreateProduct}
@@ -273,22 +667,79 @@ export const CatalogView: React.FC = () => {
       {/* TAB 1: Product Catalog */}
       {tab === 'products' && (
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          {validSelectedIds.length > 0 && (
+            <div className="px-4 py-3 border-b border-blue-200 bg-blue-50/70 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-blue-950">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <CheckSquare className="w-4 h-4 text-blue-700" />
+                  Đã chọn <span className="num">{validSelectedIds.length}</span> mặt hàng
+                </span>
+                {selectedLockedCount > 0 && (
+                  <span className="text-[11px] text-amber-800">
+                    ({selectedLockedCount} mã đã có chứng từ sẽ được khóa bảo vệ khi xóa)
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkEditModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-900 bg-white border border-blue-300 rounded-md hover:bg-blue-100"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Sửa hàng loạt ({validSelectedIds.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedDeletableCount === 0}
+                  onClick={() => setShowBulkDeleteModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-300 rounded-md hover:bg-red-50 disabled:opacity-45 disabled:cursor-not-allowed"
+                  title={
+                    selectedDeletableCount === 0
+                      ? 'Tất cả mặt hàng đã chọn đều đã phát sinh chứng từ nên bị khóa xóa'
+                      : `Xóa ${selectedDeletableCount} mặt hàng chưa phát sinh chứng từ`
+                  }
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Xóa hàng loạt ({selectedDeletableCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedProductIds(new Set())}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+          )}
+
           {filteredProducts.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500">
-              Chưa có mặt hàng nào. Danh mục sẽ tự sinh mã khi bạn nhập bảng kê Excel hoặc bấm &quot;Thêm mặt hàng&quot;.
+              Chưa có mặt hàng nào. Danh mục sẽ tự sinh mã khi bạn nhập bảng kê Excel, bấm &quot;Nhập Excel&quot; hoặc
+              &quot;Thêm mặt hàng&quot;.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                   <tr>
-                    <th className="text-left font-medium px-4 py-2.5">Mã hàng</th>
-                    <th className="text-left font-medium px-4 py-2.5">Tên hàng hóa chuẩn</th>
-                    <th className="text-left font-medium px-4 py-2.5">ĐVT chuẩn</th>
-                    <th className="text-right font-medium px-4 py-2.5">Tồn hiện tại</th>
-                    <th className="text-right font-medium px-4 py-2.5">Giá trị tồn</th>
-                    <th className="text-right font-medium px-4 py-2.5">Tồn tối thiểu</th>
-                    <th className="text-left font-medium px-4 py-2.5">Alias / Quy đổi</th>
+                    <th className="w-10 px-3 py-2.5 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleProductsSelected}
+                        onChange={toggleSelectAllProducts}
+                        aria-label="Chọn tất cả mặt hàng đang hiển thị"
+                        className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                      />
+                    </th>
+                    <th className="text-left font-medium px-3 py-2.5">Mã hàng</th>
+                    <th className="text-left font-medium px-3 py-2.5">Tên hàng hóa chuẩn</th>
+                    <th className="text-left font-medium px-3 py-2.5">ĐVT chuẩn</th>
+                    <th className="text-right font-medium px-3 py-2.5">Tồn hiện tại</th>
+                    <th className="text-right font-medium px-3 py-2.5">Giá trị tồn</th>
+                    <th className="text-right font-medium px-3 py-2.5">Tồn tối thiểu</th>
+                    <th className="text-left font-medium px-3 py-2.5">Alias / Quy đổi</th>
                     <th className="text-right font-medium px-4 py-2.5">Thao tác</th>
                   </tr>
                 </thead>
@@ -299,26 +750,44 @@ export const CatalogView: React.FC = () => {
                     const val = st?.value ?? '0';
                     const aliasCount = aliasCountByProduct.get(p.id) ?? 0;
                     const uomCount = uomCountByProduct.get(p.id) ?? 0;
+                    const tx = txStatsByProduct.get(p.id);
+                    const isLocked = (tx?.total ?? 0) > 0;
+                    const isSelected = selectedProductIds.has(p.id);
+                    const lockReason = tx
+                      ? `Đã khóa xóa vì có ${tx.total} phát sinh (${tx.invoiceLines} dòng HĐ, ${tx.openingBalances} tồn đầu kỳ, ${tx.adjustments} kiểm kê). Dùng chức năng Ghép mã nếu cần gộp.`
+                      : '';
                     return (
-                      <tr key={p.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5 num font-semibold text-slate-900 whitespace-nowrap">
+                      <tr
+                        key={p.id}
+                        className={isSelected ? 'bg-blue-50/40' : 'hover:bg-slate-50/70'}
+                      >
+                        <td className="px-3 py-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectProduct(p.id)}
+                            aria-label={`Chọn mặt hàng ${p.code}`}
+                            className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 num font-semibold text-slate-900 whitespace-nowrap">
                           {p.code}
                         </td>
-                        <td className="px-4 py-2.5">
+                        <td className="px-3 py-2.5">
                           <div className="font-medium text-slate-900">{p.name}</div>
                           {p.note && <div className="text-[11px] text-slate-500">{p.note}</div>}
                         </td>
-                        <td className="px-4 py-2.5 text-slate-700 whitespace-nowrap">{p.baseUnit}</td>
+                        <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{p.baseUnit}</td>
                         <td
-                          className={`px-4 py-2.5 text-right num font-medium ${
+                          className={`px-3 py-2.5 text-right num font-medium ${
                             Number(qty) < 0 ? 'text-red-600' : 'text-slate-900'
                           }`}
                         >
                           {formatQty(qty)}
                         </td>
-                        <td className="px-4 py-2.5 text-right num text-slate-800">{formatVND(val)}</td>
-                        <td className="px-4 py-2.5 text-right num text-slate-600">{formatQty(p.minStock)}</td>
-                        <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">
+                        <td className="px-3 py-2.5 text-right num text-slate-800">{formatVND(val)}</td>
+                        <td className="px-3 py-2.5 text-right num text-slate-600">{formatQty(p.minStock)}</td>
+                        <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">
                           <span className="num">{aliasCount}</span> alias · <span className="num">{uomCount}</span> quy đổi
                         </td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-3">
@@ -341,11 +810,19 @@ export const CatalogView: React.FC = () => {
                           >
                             Thẻ kho
                           </button>
-                          {(lineCountByProduct.get(p.id) ?? 0) === 0 && (
+                          {isLocked ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-slate-400 cursor-not-allowed select-none"
+                              title={lockReason}
+                            >
+                              <Lock className="w-3 h-3" />
+                              Khóa xóa
+                            </span>
+                          ) : (
                             <button
                               type="button"
                               onClick={() => void removeProduct(p.id)}
-                              className="text-red-600 hover:text-red-700"
+                              className="text-red-600 hover:text-red-700 font-medium"
                               title="Xóa mặt hàng chưa phát sinh chứng từ"
                             >
                               Xóa
@@ -881,6 +1358,150 @@ export const CatalogView: React.FC = () => {
                 className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800"
               >
                 Lưu mặt hàng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Edit Products Modal */}
+      {showBulkEditModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleBulkEditSubmit}
+            className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-5 space-y-4 shadow-lg"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">
+                Sửa hàng loạt ({validSelectedIds.length} mặt hàng)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowBulkEditModal(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Chỉ các trường bạn tích chọn bên dưới mới được cập nhật đồng loạt; các thông tin khác giữ nguyên.
+            </p>
+
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkApplyUnit}
+                    onChange={(e) => setBulkApplyUnit(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Cập nhật ĐVT chuẩn
+                </label>
+                {bulkApplyUnit && (
+                  <input
+                    type="text"
+                    value={bulkBaseUnit}
+                    onChange={(e) => setBulkBaseUnit(e.target.value)}
+                    placeholder="VD: Cái, Bộ, Hộp, Kg, Lít..."
+                    className="w-full text-xs border border-slate-300 rounded-md px-3 py-2"
+                  />
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkApplyMinStock}
+                    onChange={(e) => setBulkApplyMinStock(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Cập nhật mức tồn tối thiểu
+                </label>
+                {bulkApplyMinStock && (
+                  <input
+                    type="text"
+                    value={bulkMinStock}
+                    onChange={(e) => setBulkMinStock(e.target.value)}
+                    placeholder="VD: 5"
+                    className="w-full text-xs num border border-slate-300 rounded-md px-3 py-2"
+                  />
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkApplyNote}
+                    onChange={(e) => setBulkApplyNote(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Cập nhật ghi chú
+                </label>
+                {bulkApplyNote && (
+                  <input
+                    type="text"
+                    value={bulkNote}
+                    onChange={(e) => setBulkNote(e.target.value)}
+                    placeholder="Nhập ghi chú (để trống nếu muốn xóa ghi chú)"
+                    className="w-full text-xs border border-slate-300 rounded-md px-3 py-2"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkEditModal(false)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800"
+              >
+                Áp dụng cho {validSelectedIds.length} mặt hàng
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Confirm Bulk Delete Modal */}
+      {showBulkDeleteModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-5 space-y-4 shadow-lg">
+            <h3 className="text-base font-semibold text-slate-900">Xác nhận xóa hàng loạt mặt hàng?</h3>
+            <div className="text-xs text-slate-600 space-y-1.5 leading-relaxed">
+              <p>
+                Hệ thống sẽ xóa vĩnh viễn <strong className="num text-red-700">{selectedDeletableCount}</strong> mặt hàng
+                chưa phát sinh chứng từ khỏi danh mục.
+              </p>
+              {selectedLockedCount > 0 && (
+                <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-2">
+                  <strong>{selectedLockedCount}</strong> mặt hàng đã có phát sinh chứng từ (hóa đơn, tồn đầu kỳ hoặc
+                  kiểm kê) sẽ tự động được <strong>khóa bảo vệ và giữ nguyên</strong>.
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkDeleteModal(false)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmBulkDelete()}
+                className="px-4 py-2 text-xs font-medium text-white bg-red-600 rounded-md hover:bg-red-700"
+              >
+                Xác nhận xóa ({selectedDeletableCount})
               </button>
             </div>
           </div>

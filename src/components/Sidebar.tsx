@@ -25,23 +25,34 @@ const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ class
 ];
 
 export const Sidebar: React.FC = () => {
-  const { companies, activeCompanyId, dataset, activeView, navigate, switchCompany, ledger } = useApp();
+  const { companies, activeCompanyId, dataset, activeView, navigate, switchCompany, ledger, uiAppearance } = useApp();
   const activeCompany = dataset?.company;
   const industryPreset = activeCompany ? INDUSTRY_PRESETS[activeCompany.industryType] : null;
   const negativeCount = ledger.negativeAlerts.length;
+  const brandTitle = uiAppearance.brandName?.trim() || 'Quản Lý Doanh Nghiệp';
 
   return (
     <aside className="w-64 shrink-0 bg-white border-r border-slate-200 flex flex-col h-screen sticky top-0 select-none">
       {/* Brand mark */}
       <div className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-200">
-        <img
-          src="./favicon.svg"
-          alt="Logo Quản Lý Doanh Nghiệp"
-          className="w-7 h-7 rounded-md shrink-0 shadow-xs"
-        />
-        <span className="text-[15px] font-bold tracking-tight text-slate-900 font-[var(--font-display)] whitespace-nowrap truncate">
-          Quản Lý Doanh Nghiệp
-        </span>
+        {uiAppearance.logoDataUrl ? (
+          <img
+            src={uiAppearance.logoDataUrl}
+            alt={brandTitle}
+            className="max-h-9 max-w-[200px] w-auto object-contain"
+          />
+        ) : (
+          <>
+            <img
+              src={uiAppearance.iconDataUrl || './favicon.svg'}
+              alt={`Biểu tượng ${brandTitle}`}
+              className="w-7 h-7 rounded-md shrink-0 object-cover shadow-xs"
+            />
+            <span className="text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
+              {brandTitle}
+            </span>
+          </>
+        )}
       </div>
 
       {/* Multi-company & industry selector */}

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, Search } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { useApp } from '../context/AppContext';
 import { buildReferenceHistory } from '../engines/inventoryEngine';
 import { InvoiceLine, LineType } from '../types/inventory';
@@ -14,7 +15,7 @@ const LINE_TYPE_LABELS: Record<LineType, string> = {
 };
 
 export const VouchersView: React.FC = () => {
-  const { dataset, ledger, navContext, editInvoiceLine, navigate } = useApp();
+  const { dataset, ledger, navContext, editInvoiceLine, navigate, notify } = useApp();
   const [tab, setTab] = useState<'invoices' | 'stock' | 'reference'>('invoices');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'PURCHASE' | 'SALE'>('ALL');
   const [search, setSearch] = useState('');
@@ -174,6 +175,309 @@ export const VouchersView: React.FC = () => {
 
   if (!dataset) return null;
 
+  const handleExportVouchersExcel = () => {
+    if (filteredInvoices.length === 0 && stockVouchers.length === 0) {
+      notify('Không có chứng từ ghi sổ nào phù hợp với bộ lọc để kết xuất Excel.', 'error');
+      return;
+    }
+
+    const wb = XLSX.utils.book_new();
+    const forceTextCols = (ws: XLSX.WorkSheet, rowCount: number, colIndices: number[]) => {
+      for (let r = 1; r <= rowCount; r++) {
+        for (const c of colIndices) {
+          const ref = XLSX.utils.encode_cell({ r, c });
+          if (ws[ref] && ws[ref].v !== undefined && ws[ref].v !== '') {
+            ws[ref].t = 's';
+            ws[ref].z = '@';
+          }
+        }
+      }
+    };
+
+    // Sheet 1: TongHop_ChungTu (Filtered Invoices)
+    const invHeaders = [
+      'STT',
+      'Ngày HĐ',
+      'Loại',
+      'Mẫu số',
+      'Ký hiệu',
+      'Số HĐ',
+      'MST đối tác',
+      'Tên đối tác',
+      'Số dòng',
+      'Tiền hàng chưa thuế',
+      'Thuế GTGT',
+      'Tổng thanh toán',
+      'Trạng thái kỳ',
+    ];
+    let sumInvAmt = D(0);
+    let sumInvTax = D(0);
+    const invRows: (string | number)[][] = filteredInvoices.map((inv, idx) => {
+      sumInvAmt = add(sumInvAmt, inv.totalAmount);
+      sumInvTax = add(sumInvTax, inv.totalTax);
+      const totalLine = add(inv.totalAmount, inv.totalTax);
+      const isLocked = lockedPeriods.has(inv.invoiceDate.slice(0, 7));
+      return [
+        idx + 1,
+        formatDisplayDate(inv.invoiceDate),
+        inv.type === 'PURCHASE' ? 'Mua vào' : 'Bán ra',
+        inv.templateCode || '',
+        inv.serialNo || '',
+        inv.invoiceNo || '',
+        inv.partnerMst || '',
+        inv.partnerName || '',
+        inv.lineCount,
+        D(inv.totalAmount).toNumber(),
+        D(inv.totalTax).toNumber(),
+        totalLine.toNumber(),
+        isLocked ? 'Đã khóa sổ' : 'Đang mở',
+      ];
+    });
+    invRows.push([
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      `TỔNG CỘNG (${filteredInvoices.length} hóa đơn)`,
+      filteredInvoices.reduce((acc, i) => acc + i.lineCount, 0),
+      sumInvAmt.toNumber(),
+      sumInvTax.toNumber(),
+      add(sumInvAmt, sumInvTax).toNumber(),
+      '',
+    ]);
+    const wsInv = XLSX.utils.aoa_to_sheet([invHeaders, ...invRows]);
+    forceTextCols(wsInv, filteredInvoices.length, [3, 4, 5, 6]);
+    wsInv['!cols'] = [
+      { wch: 6 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 36 },
+      { wch: 9 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 13 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsInv, 'TongHop_ChungTu');
+
+    // Sheet 2: ChiTiet_DongGhiSo (All lines across filtered invoices)
+    const lineHeaders = [
+      'STT',
+      'Ngày HĐ',
+      'Loại',
+      'Ký hiệu / Số HĐ',
+      'MST đối tác',
+      'Tên đối tác',
+      'Dòng #',
+      'Mã hàng gốc',
+      'Tên hàng / Diễn giải',
+      'Tính chất',
+      'Phân loại ghi sổ',
+      'Mã kho ánh xạ',
+      'Tên kho chuẩn',
+      'ĐVT',
+      'Số lượng',
+      'Đơn giá',
+      'Tiền hàng chưa thuế',
+      'Thuế suất',
+      'Thuế GTGT',
+      'Tổng cộng dòng',
+      dataset.company.referenceLabel,
+    ];
+    let sumLineAmt = D(0);
+    let sumLineTax = D(0);
+    let lineStt = 0;
+    const lineRows: (string | number)[][] = [];
+    for (const inv of filteredInvoices) {
+      const invLines = linesByInvoice.get(inv.id) ?? [];
+      const invLabel = `${inv.serialNo ? `${inv.serialNo}-` : ''}${inv.invoiceNo}`;
+      for (const l of invLines) {
+        lineStt += 1;
+        sumLineAmt = add(sumLineAmt, l.amount);
+        sumLineTax = add(sumLineTax, l.taxAmount);
+        const prod = l.productId ? productsById.get(l.productId) : null;
+        lineRows.push([
+          lineStt,
+          formatDisplayDate(inv.invoiceDate),
+          inv.type === 'PURCHASE' ? 'Mua vào' : 'Bán ra',
+          invLabel,
+          inv.partnerMst || '',
+          inv.partnerName || '',
+          l.lineIndex + 1,
+          l.rawItemCode || '',
+          l.rawItemName || '',
+          l.nature || '',
+          LINE_TYPE_LABELS[l.lineType],
+          prod?.code || '',
+          prod?.name || '',
+          l.normalizedUnit || l.rawUnit || '',
+          D(l.quantity).toNumber(),
+          D(l.unitPrice).toNumber(),
+          D(l.amount).toNumber(),
+          l.taxRate || '',
+          D(l.taxAmount).toNumber(),
+          add(l.amount, l.taxAmount).toNumber(),
+          l.referenceTag || '',
+        ]);
+      }
+    }
+    const detailRowCount = lineRows.length;
+    lineRows.push([
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      `TỔNG CỘNG (${detailRowCount} dòng chứng từ)`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      sumLineAmt.toNumber(),
+      '',
+      sumLineTax.toNumber(),
+      add(sumLineAmt, sumLineTax).toNumber(),
+      '',
+    ]);
+    const wsLines = XLSX.utils.aoa_to_sheet([lineHeaders, ...lineRows]);
+    forceTextCols(wsLines, detailRowCount, [3, 4, 7, 11, 20]);
+    wsLines['!cols'] = [
+      { wch: 6 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 18 },
+      { wch: 15 },
+      { wch: 30 },
+      { wch: 8 },
+      { wch: 14 },
+      { wch: 36 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 30 },
+      { wch: 10 },
+      { wch: 11 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 18 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsLines, 'ChiTiet_DongGhiSo');
+
+    // Sheet 3: PhieuNhapXuat_Kho (Stock receipts/issues)
+    if (stockVouchers.length > 0) {
+      const stockHeaders = [
+        'STT',
+        'Ngày',
+        'Loại phiếu',
+        'Số phiếu kho',
+        'Mã hàng',
+        'Tên mặt hàng',
+        'Đối tác',
+        dataset.company.referenceLabel,
+        'SL chứng từ',
+        'ĐVT chứng từ',
+        'Hệ số QĐ',
+        'SL chuẩn kho',
+        'ĐVT kho',
+        'Đơn giá vốn',
+        'Giá trị kho',
+        'Ghi chú KM / CK',
+      ];
+      let sumStockInVal = D(0);
+      let sumStockOutVal = D(0);
+      const stockRows: (string | number)[][] = stockVouchers.map((v, idx) => {
+        if (v.kind === 'IN') sumStockInVal = add(sumStockInVal, v.value);
+        else sumStockOutVal = add(sumStockOutVal, v.value);
+        const notes: string[] = [];
+        if (v.isPromo) notes.push('Khuyến mãi (0đ)');
+        if (v.allocatedDiscount) notes.push(`Trừ CK ${formatVND(v.allocatedDiscount)}đ`);
+        return [
+          idx + 1,
+          formatDisplayDate(v.date),
+          v.kind === 'IN' ? 'Phiếu nhập kho' : 'Phiếu xuất kho',
+          v.voucherLabel,
+          v.productCode,
+          v.productName,
+          v.partnerName,
+          v.referenceTag,
+          D(v.rawQty).toNumber(),
+          v.rawUnit,
+          D(v.conversionFactor).toNumber(),
+          D(v.qty).toNumber(),
+          v.baseUnit,
+          D(v.unitCost).toNumber(),
+          D(v.value).toNumber(),
+          notes.join('; '),
+        ];
+      });
+      stockRows.push([
+        '',
+        '',
+        '',
+        '',
+        '',
+        `TỔNG GIÁ TRỊ NHẬP: ${formatVND(sumStockInVal)}đ | TỔNG GIÁ TRỊ XUẤT: ${formatVND(sumStockOutVal)}đ`,
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        add(sumStockInVal, sumStockOutVal).toNumber(),
+        '',
+      ]);
+      const wsStock = XLSX.utils.aoa_to_sheet([stockHeaders, ...stockRows]);
+      forceTextCols(wsStock, stockVouchers.length, [3, 4, 7]);
+      wsStock['!cols'] = [
+        { wch: 6 },
+        { wch: 12 },
+        { wch: 14 },
+        { wch: 20 },
+        { wch: 14 },
+        { wch: 32 },
+        { wch: 26 },
+        { wch: 16 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 10 },
+        { wch: 12 },
+        { wch: 10 },
+        { wch: 15 },
+        { wch: 16 },
+        { wch: 24 },
+      ];
+      XLSX.utils.book_append_sheet(wb, wsStock, 'PhieuNhapXuat_Kho');
+    }
+
+    const mstSlug = (dataset.company.mst || 'DN').replace(/[^a-zA-Z0-9]/g, '');
+    const stamp = new Date().toISOString().slice(0, 10);
+    const fileName = `KiemTraGhiSo_${mstSlug}_${stamp}.xlsx`;
+    XLSX.writeFile(wb, fileName);
+    notify(
+      `Đã kết xuất "${fileName}" (${filteredInvoices.length} hóa đơn, ${detailRowCount} dòng chi tiết${
+        stockVouchers.length > 0 ? `, ${stockVouchers.length} dòng phiếu kho` : ''
+      }).`
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Tabs & Search Toolbar */}
@@ -239,9 +543,19 @@ export const VouchersView: React.FC = () => {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={`Tìm số HĐ, MST, tên hàng, ${dataset.company.referenceLabel.toLowerCase()}...`}
-              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white w-72 focus:outline-none focus:border-blue-600"
+              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white w-64 focus:outline-none focus:border-blue-600"
             />
           </div>
+
+          <button
+            type="button"
+            onClick={handleExportVouchersExcel}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 whitespace-nowrap"
+            title="Xuất file Excel gồm Tổng hợp chứng từ, Chi tiết dòng ghi sổ và Phiếu nhập xuất kho để đối chiếu"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Xuất Excel kiểm tra ghi sổ
+          </button>
         </div>
       </div>
 

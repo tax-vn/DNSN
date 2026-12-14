@@ -15,7 +15,7 @@ import {
   KeyValuePair,
   mergeProviderInfo,
 } from './invoiceProviderAndNotice';
-import { createId, makeInvoiceUniqueKey, normalizeSpaces } from './normalize';
+import { createId, makeInvoiceUniqueKey, normalizeSpaces, parseVietnamInvoiceDate } from './normalize';
 
 export interface GdtCaptchaResponse {
   key: string;
@@ -41,9 +41,9 @@ export interface GdtFetchProgress {
   statusNote?: string;
 }
 
-export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v5 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
-// Hỗ trợ: Đăng nhập, tải Hóa đơn, XML gốc, Mẫu 04/SS-HĐĐT và tải trực tiếp PDF từ nhà cung cấp HĐĐT.
-// Hướng dẫn: Mở Worker tại dash.cloudflare.com -> Dán đè mã v5 này -> Deploy -> Dán URL vào app.
+export const CLOUDFLARE_WORKER_SCRIPT = `// Cloudflare Worker v6 trung chuyển riêng cho Quản Lý Doanh Nghiệp (hoadondientu.gdt.gov.vn/api)
+// Hỗ trợ: Đăng nhập, tải Hóa đơn, XML gốc, tra cứu Mẫu 04/SS-HĐĐT thật từ GDT và tải trực tiếp PDF từ nhà cung cấp HĐĐT.
+// Hướng dẫn: Mở Worker tại dash.cloudflare.com -> Dán đè mã v6 này -> Deploy -> Dán URL vào app.
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
 const ALLOWED_PDF_DOMAINS = [
   'meinvoice.vn','misa.vn','ehoadon.vn','bkav.com.vn','sinvoice.viettel.vn','vinvoice.viettel.vn',
@@ -104,7 +104,7 @@ export default {
 
     try {
       if (p === '/health' || p === '/') {
-        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 5, target: GDT_BASE }), {
+        return new Response(JSON.stringify({ ok: true, mode: 'CUSTOM_PROXY', version: 6, target: GDT_BASE }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
         });
       }
@@ -187,19 +187,20 @@ export default {
 
       if (p === '/notice-04' && request.method === 'GET') {
         const sco = url.searchParams.get('sco') === '1';
-        const qs = new URLSearchParams({
-          nbmst: url.searchParams.get('nbmst') || '',
-          khhdon: url.searchParams.get('khhdon') || '',
-          shdon: url.searchParams.get('shdon') || '',
-          khmshdon: url.searchParams.get('khmshdon') || '',
-        });
+        const nbmst = url.searchParams.get('nbmst') || '';
+        const khhdon = url.searchParams.get('khhdon') || '';
+        const shdon = url.searchParams.get('shdon') || '';
+        const khmshdon = url.searchParams.get('khmshdon') || '';
+        const qs = new URLSearchParams({ nbmst, khhdon, shdon, khmshdon });
         const detailPath = (sco ? '/sco-query/invoices/detail?' : '/query/invoices/detail?') + qs.toString();
         const relPath = (sco ? '/sco-query/invoices/related-invoices?' : '/query/invoices/related-invoices?') + qs.toString();
-        const [dRes, rRes] = await Promise.all([
+        const noticePath = (sco ? '/sco-query/notices' : '/query/notices') + '?sort=ntbao:desc&size=20&search=' + encodeURIComponent('mst==' + nbmst);
+        const [dRes, rRes, nRes] = await Promise.all([
           fetch(GDT_BASE + detailPath, { headers: gdtHeaders(auth) }),
           fetch(GDT_BASE + relPath, { headers: gdtHeaders(auth) }).catch(() => null),
+          fetch(GDT_BASE + noticePath, { headers: gdtHeaders(auth) }).catch(() => null),
         ]);
-        if (dRes.status === 401 || rRes?.status === 401) {
+        if (dRes.status === 401 || rRes?.status === 401 || nRes?.status === 401) {
           return new Response(JSON.stringify({ error: 'Phiên đăng nhập Tổng cục Thuế đã hết hạn.' }), {
             status: 401,
             headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
@@ -207,7 +208,30 @@ export default {
         }
         const detail = dRes.ok ? await dRes.json().catch(() => null) : null;
         const related = rRes && rRes.ok ? await rRes.json().catch(() => null) : null;
-        return new Response(JSON.stringify({ ok: true, detail, related }), {
+        const noticesRaw = nRes && nRes.ok ? await nRes.json().catch(() => null) : null;
+        const noticeRows = Array.isArray(noticesRaw) ? noticesRaw : (Array.isArray(noticesRaw?.datas) ? noticesRaw.datas : []);
+        const normNo = shdon.replace(/^0+/, '') || shdon;
+        const normSer = khhdon.toUpperCase();
+        const matched = noticeRows.find((n) => {
+          const items = Array.isArray(n.hdss) ? n.hdss : (Array.isArray(n.dshdon) ? n.dshdon : (Array.isArray(n.cttbss) ? n.cttbss : [n]));
+          return items.some((it) => {
+            const sNo = String(it.shdon || '').trim();
+            const sSer = String(it.khhdon || '').trim().toUpperCase();
+            return (sNo.replace(/^0+/, '') || sNo) === normNo && (!sSer || sSer === normSer || normSer.endsWith(sSer));
+          });
+        });
+        let noticeXml = null;
+        if (matched?.id) {
+          try {
+            const xPath = (sco ? '/sco-query/notices/export-xml?id=' : '/query/notices/export-xml?id=') + encodeURIComponent(String(matched.id));
+            const xRes = await fetch(GDT_BASE + xPath, { headers: gdtHeaders(auth, { Accept: 'application/xml, text/xml, */*' }) });
+            if (xRes.ok) {
+              const xTxt = await xRes.text();
+              if (xTxt.trim().startsWith('<')) noticeXml = xTxt;
+            }
+          } catch {}
+        }
+        return new Response(JSON.stringify({ ok: true, detail, related, notices: matched ? [matched] : [], noticeXml }), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
         });
       }
@@ -432,15 +456,7 @@ function toSafeDecimalStr(val: unknown): string {
 }
 
 function parseGdtIsoDate(raw?: string): string {
-  if (!raw) return '';
-  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
-  const dmy = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
-  const dt = new Date(raw);
-  if (!Number.isNaN(dt.getTime())) {
-    return dt.toISOString().slice(0, 10);
-  }
-  return '';
+  return parseVietnamInvoiceDate(raw);
 }
 
 function encodeBase64Utf8(str: string): string {
@@ -573,10 +589,10 @@ export async function checkGdtProxyHealth(
           ok: false,
           outdatedWorker: true,
           message:
-            'Cloudflare Worker của bạn đang chạy phiên bản cũ. Hãy nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v5 mới và nhấn Deploy lại trên Cloudflare!',
+            'Cloudflare Worker của bạn đang chạy phiên bản cũ. Hãy nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v6 mới và nhấn Deploy lại trên Cloudflare!',
         };
       }
-      const verLabel = data.version && data.version >= 5 ? 'v5' : `v${data.version || 4}`;
+      const verLabel = `v${data.version || 4}`;
       return {
         ok: true,
         message: `Kết nối cổng trung chuyển ${verLabel} sẵn sàng (hoadondientu.gdt.gov.vn/api).`,
@@ -887,19 +903,23 @@ export function mapRawGdtInvoiceToRecord(
     fetchedAt: new Date().toISOString(),
   };
 
+  const rawObj = raw as unknown as Record<string, unknown>;
   if (
     raw.tctbao ||
     raw.ntbao ||
-    raw.ldo ||
-    raw.shdclquan ||
-    baseRecord.gdtStatus === 'CANCELLED' ||
-    baseRecord.gdtStatus === 'REPLACED' ||
-    baseRecord.gdtStatus === 'ADJUSTED'
+    rawObj.sotbao ||
+    rawObj.tbss ||
+    rawObj.tbao ||
+    rawObj.cttbss ||
+    rawObj.hdss
   ) {
-    baseRecord.notice04 = buildNotice04FromGdtResponse(baseRecord, {
-      detail: raw as unknown as Record<string, unknown>,
+    const built04 = buildNotice04FromGdtResponse(baseRecord, {
+      detail: rawObj,
       related: null,
     });
+    if (built04.hasNotice) {
+      baseRecord.notice04 = built04;
+    }
   }
 
   return baseRecord;
@@ -1016,12 +1036,20 @@ export async function fetchGdtInvoiceDetail(
     extraPairs: collectGdtExtraPairs(data),
     noteText: data.gchu ? String(data.gchu) : undefined,
   });
-  const hasNoticeFields = Boolean(
-    data.tctbao || data.ntbao || data.ldo || data.shdclquan || data.khhdclquan
+  const rawDetailObj = data as unknown as Record<string, unknown>;
+  const hasRealNoticeFields = Boolean(
+    data.tctbao ||
+      data.ntbao ||
+      rawDetailObj.sotbao ||
+      rawDetailObj.tbss ||
+      rawDetailObj.tbao ||
+      rawDetailObj.cttbss ||
+      rawDetailObj.hdss
   );
-  const notice04: TaxInvoiceNotice04Info | undefined = hasNoticeFields
+  const notice04: TaxInvoiceNotice04Info | undefined = hasRealNoticeFields
     ? {
         hasNotice: true,
+        noticeNo: rawDetailObj.sotbao ? normalizeSpaces(String(rawDetailObj.sotbao)) : undefined,
         noticeDate: data.ntbao ? parseGdtIsoDate(String(data.ntbao)) || undefined : undefined,
         natureCode: data.tctbao ? Number(data.tctbao) : undefined,
         reason: data.ldo ? normalizeSpaces(String(data.ldo)) : undefined,
@@ -1039,7 +1067,7 @@ export async function fetchGdtInvoiceDetail(
     gdtNote: data.gchu ? normalizeSpaces(String(data.gchu)) : undefined,
     providerInfo,
     notice04,
-    rawDetail: data as unknown as Record<string, unknown>,
+    rawDetail: rawDetailObj,
   };
 }
 
@@ -1080,6 +1108,8 @@ export async function fetchGdtNotice04(
     const payload = (await res.json().catch(() => ({}))) as {
       detail?: RawGdtInvoice | null;
       related?: unknown;
+      notices?: unknown;
+      noticeXml?: string | null;
     };
     const detail = payload.detail ?? undefined;
     const providerInfo = detail
@@ -1093,6 +1123,8 @@ export async function fetchGdtNotice04(
     const notice04 = buildNotice04FromGdtResponse(inv, {
       detail: (detail as unknown as Record<string, unknown>) ?? null,
       related: payload.related ?? null,
+      notices: payload.notices ?? null,
+      noticeXml: payload.noticeXml ?? null,
     });
     return { notice04, providerInfo: mergeProviderInfo(inv.providerInfo, providerInfo) };
   }

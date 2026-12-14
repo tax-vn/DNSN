@@ -315,6 +315,15 @@ export interface CompanyDataset {
   taxInvoices?: TaxInvoiceRecord[];
 }
 
+export interface UiAppearanceSettings {
+  bgColor: string; // Hex color e.g. #f8fafc
+  fontFamily: 'PUBLIC_SANS' | 'INTER' | 'BE_VIETNAM' | 'ROBOTO' | 'SYSTEM';
+  fontSizePx: number; // 12..16
+  brandName?: string;
+  logoDataUrl?: string; // Sanitized PNG/JPEG/WebP data URL
+  iconDataUrl?: string; // Sanitized PNG/JPEG/WebP data URL for sidebar icon & favicon
+}
+
 export interface BackupPayload {
   appName: 'QuanLyDoanhNghiep' | 'SoKhoViet';
   schemaVersion: number;
@@ -322,6 +331,7 @@ export interface BackupPayload {
   scope: 'SINGLE_COMPANY' | 'ALL_COMPANIES';
   datasets: CompanyDataset[];
   gdtProxyConfig?: GdtProxyConfig;
+  uiAppearance?: UiAppearanceSettings;
 }
 
 export type BackupTriggerType =

@@ -1,16 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
   FolderCheck,
   FolderOpen,
   HardDrive,
+  Image as ImageIcon,
+  KeyRound,
+  Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Sparkles,
   Trash2,
   Unlink,
   Upload,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { downloadOpeningBalanceTemplate, downloadSampleBangkeExcel } from '../engines/excelParser';
@@ -19,12 +30,24 @@ import {
   CompanyProfile,
   CostingMethod,
   IndustryType,
+  UiAppearanceSettings,
   VatFilingCycle,
   VatMethod,
 } from '../types/inventory';
+import {
+  CompanyExcelImportRow,
+  downloadCompanyImportTemplate,
+  ExcelPasswordRequiredError,
+  parseCompaniesFromExcel,
+} from '../utils/excelDecrypt';
 import { createDefaultCompany, INDUSTRY_LIST, INDUSTRY_PRESETS } from '../utils/industryPresets';
 import { formatFileSize } from '../utils/localBackupManager';
-import { createId } from '../utils/normalize';
+import { createId, normalizeMst } from '../utils/normalize';
+import {
+  sanitizeImageFileToDataUrl,
+  UI_BG_PRESETS,
+  UI_FONT_OPTIONS,
+} from '../utils/uiAppearance';
 
 const TRIGGER_LABELS: Record<BackupTriggerType, string> = {
   EXIT_SESSION: 'Thoát phiên',
@@ -56,6 +79,10 @@ export const SettingsView: React.FC = () => {
     createCompany,
     updateCompany,
     removeCompany,
+    importCompaniesBatch,
+    uiAppearance,
+    updateUiAppearance,
+    resetUiAppearance,
     exportJsonBackup,
     restoreJsonBackup,
     notify,
@@ -75,9 +102,13 @@ export const SettingsView: React.FC = () => {
   } = useApp();
 
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const iconInputRef = useRef<HTMLInputElement | null>(null);
+  const companyExcelInputRef = useRef<HTMLInputElement | null>(null);
 
   const [form, setForm] = useState<CompanyProfile | null>(null);
   const [patternsText, setPatternsText] = useState('');
+  const [showAdvancedPatterns, setShowAdvancedPatterns] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newName, setNewName] = useState('');
   const [newMst, setNewMst] = useState('');
@@ -86,14 +117,57 @@ export const SettingsView: React.FC = () => {
   const [replaceAllOnRestore, setReplaceAllOnRestore] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  // Batch Excel company import modal states
+  const [showBatchImportModal, setShowBatchImportModal] = useState(false);
+  const [batchExcelFile, setBatchExcelFile] = useState<File | null>(null);
+  const [batchExcelPassword, setBatchExcelPassword] = useState('');
+  const [showExcelPass, setShowExcelPass] = useState(false);
+  const [batchExcelNeedsPass, setBatchExcelNeedsPass] = useState(false);
+  const [batchExcelError, setBatchExcelError] = useState('');
+  const [batchParsing, setBatchParsing] = useState(false);
+  const [batchRows, setBatchRows] = useState<CompanyExcelImportRow[]>([]);
+  const [batchTaxPin, setBatchTaxPin] = useState('');
+  const [batchRememberOnDevice, setBatchRememberOnDevice] = useState(true);
+  const [batchImporting, setBatchImporting] = useState(false);
+
+  // Local editable brand name state
+  const [brandNameDraft, setBrandNameDraft] = useState(uiAppearance.brandName || 'Quản Lý Doanh Nghiệp');
+
+  useEffect(() => {
+    setBrandNameDraft(uiAppearance.brandName || 'Quản Lý Doanh Nghiệp');
+  }, [uiAppearance.brandName]);
+
   useEffect(() => {
     if (dataset?.company) {
       setForm({ ...dataset.company });
-      setPatternsText((dataset.company.referencePatterns ?? []).join('\n'));
+      const activePatterns =
+        dataset.company.referencePatterns && dataset.company.referencePatterns.length > 0
+          ? dataset.company.referencePatterns
+          : INDUSTRY_PRESETS[dataset.company.industryType].defaultReferencePatterns;
+      setPatternsText(activePatterns.join('\n'));
     }
   }, [dataset?.company]);
 
+  const existingMstSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of companies) {
+      const m = normalizeMst(c.mst);
+      if (m) s.add(m);
+    }
+    return s;
+  }, [companies]);
+
+  const batchHasAnyTaxPassword = useMemo(
+    () => batchRows.some((r) => Boolean(r.gdtPassword)),
+    [batchRows]
+  );
+
   if (!dataset || !form) return null;
+
+  const activePatternCount = patternsText
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean).length;
 
   const handleIndustryPresetApply = (nextType: IndustryType) => {
     const preset = INDUSTRY_PRESETS[nextType];
@@ -109,15 +183,17 @@ export const SettingsView: React.FC = () => {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    const patterns = patternsText
+    const preset = INDUSTRY_PRESETS[form.industryType];
+    const parsedPatterns = patternsText
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean);
+    const patterns = parsedPatterns.length > 0 ? parsedPatterns : [...preset.defaultReferencePatterns];
     await updateCompany({
       ...form,
       name: form.name.trim() || 'Doanh nghiệp chưa đặt tên',
-      codePrefix: form.codePrefix.trim().toUpperCase() || 'HH',
-      referenceLabel: form.referenceLabel.trim() || 'Đối tượng theo dõi',
+      codePrefix: form.codePrefix.trim().toUpperCase() || preset.defaultCodePrefix,
+      referenceLabel: form.referenceLabel.trim() || preset.defaultReferenceLabel,
       referencePatterns: patterns,
     });
   };
@@ -140,6 +216,96 @@ export const SettingsView: React.FC = () => {
     setNewName('');
     setNewMst('');
     setShowCreateModal(false);
+  };
+
+  const resetBatchImportModal = () => {
+    setBatchExcelFile(null);
+    setBatchExcelPassword('');
+    setShowExcelPass(false);
+    setBatchExcelNeedsPass(false);
+    setBatchExcelError('');
+    setBatchParsing(false);
+    setBatchRows([]);
+    setBatchTaxPin('');
+    setBatchRememberOnDevice(true);
+    setBatchImporting(false);
+    if (companyExcelInputRef.current) companyExcelInputRef.current.value = '';
+  };
+
+  const parseSelectedCompanyExcel = async (file: File, password?: string) => {
+    setBatchParsing(true);
+    setBatchExcelError('');
+    try {
+      const parsed = await parseCompaniesFromExcel(file, password);
+      setBatchRows(parsed);
+      setBatchExcelNeedsPass(false);
+    } catch (err) {
+      setBatchRows([]);
+      if (err instanceof ExcelPasswordRequiredError) {
+        setBatchExcelNeedsPass(true);
+        setBatchExcelError(err.message);
+      } else {
+        setBatchExcelError((err as Error)?.message || 'Không thể đọc file Excel doanh nghiệp.');
+      }
+    } finally {
+      setBatchParsing(false);
+    }
+  };
+
+  const handlePickCompanyExcel = async (file: File | null) => {
+    if (!file) return;
+    setBatchExcelFile(file);
+    setBatchRows([]);
+    setBatchExcelError('');
+    await parseSelectedCompanyExcel(file, batchExcelPassword);
+  };
+
+  const handleConfirmBatchImportCompanies = async () => {
+    if (batchRows.length === 0) return;
+    if (batchHasAnyTaxPassword && batchTaxPin.trim().length < 4) {
+      setBatchExcelError('File có chứa mật khẩu cổng Thuế — vui lòng nhập mã PIN bảo vệ từ 4 ký tự trở lên.');
+      return;
+    }
+    setBatchImporting(true);
+    setBatchExcelError('');
+    try {
+      await importCompaniesBatch(batchRows, {
+        pinForTaxPasswords: batchTaxPin.trim(),
+        rememberPasswordsOnDevice: batchRememberOnDevice,
+      });
+      setShowBatchImportModal(false);
+      resetBatchImportModal();
+    } catch (err) {
+      setBatchExcelError((err as Error)?.message || 'Lỗi khi nạp danh sách doanh nghiệp.');
+    } finally {
+      setBatchImporting(false);
+    }
+  };
+
+  const handleLogoUpload = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const dataUrl = await sanitizeImageFileToDataUrl(file, 320, 96);
+      await updateUiAppearance({ logoDataUrl: dataUrl });
+      notify('Đã cập nhật hình ảnh Logo thương hiệu riêng.');
+    } catch (err) {
+      notify((err as Error).message, 'error');
+    } finally {
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  };
+
+  const handleIconUpload = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const dataUrl = await sanitizeImageFileToDataUrl(file, 96, 96);
+      await updateUiAppearance({ iconDataUrl: dataUrl });
+      notify('Đã cập nhật Icon thương hiệu & biểu tượng tab trình duyệt.');
+    } catch (err) {
+      notify((err as Error).message, 'error');
+    } finally {
+      if (iconInputRef.current) iconInputRef.current.value = '';
+    }
   };
 
   const handleRestoreFile = async (file: File | null) => {
@@ -167,14 +333,27 @@ export const SettingsView: React.FC = () => {
               liệu kho tách biệt độc lập.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap self-start sm:self-auto"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Thêm hồ sơ doanh nghiệp
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => {
+                resetBatchImportModal();
+                setShowBatchImportModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Nhập hàng loạt từ Excel (có pass)
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Thêm hồ sơ doanh nghiệp
+            </button>
+          </div>
         </div>
 
         <div className="divide-y divide-slate-100">
@@ -350,16 +529,58 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Biểu thức nhận diện tự động &quot;{form.referenceLabel}&quot; từ dòng ghi chú (mỗi dòng 1 mẫu Regex)
-          </label>
-          <textarea
-            rows={2}
-            value={patternsText}
-            onChange={(e) => setPatternsText(e.target.value)}
-            className="w-full text-xs num border border-slate-300 rounded-md px-3 py-2"
-          />
+        <div className="rounded-md border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-slate-700">
+              <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>
+                Biểu thức nhận diện tự động <strong>&quot;{form.referenceLabel}&quot;</strong> đã được cấu hình sẵn theo
+                loại hình <strong>{INDUSTRY_PRESETS[form.industryType].label}</strong> ({activePatternCount} mẫu). Bạn
+                chỉ cần chỉnh Tiền tố mã hàng và Nhãn đối tượng theo dõi ở trên.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAdvancedPatterns((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline shrink-0"
+            >
+              {showAdvancedPatterns ? (
+                <>
+                  Thu gọn nâng cao <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  Xem / Tùy chỉnh nâng cao <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
+          {showAdvancedPatterns && (
+            <div className="pt-2 border-t border-slate-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-slate-600">
+                  Biểu thức nhận diện tự động từ dòng ghi chú (mỗi dòng 1 mẫu Regex — tùy chọn nâng cao)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const preset = INDUSTRY_PRESETS[form.industryType];
+                    setPatternsText(preset.defaultReferencePatterns.join('\n'));
+                    setForm({ ...form, referencePatterns: [...preset.defaultReferencePatterns] });
+                  }}
+                  className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline"
+                >
+                  Khôi phục mẫu chuẩn theo ngành
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                value={patternsText}
+                onChange={(e) => setPatternsText(e.target.value)}
+                className="w-full text-xs num bg-white border border-slate-300 rounded-md px-3 py-2"
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end">
@@ -371,6 +592,255 @@ export const SettingsView: React.FC = () => {
           </button>
         </div>
       </form>
+
+      {/* UI Appearance & Custom Branding Section */}
+      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Palette className="w-4 h-4 text-slate-500" />
+              Giao diện &amp; Thương hiệu riêng (Màu nền, Font chữ, Logo, Icon)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Cá nhân hóa màu nền, phông chữ, cỡ chữ hiển thị và hình ảnh logo/icon thương hiệu của riêng doanh nghiệp
+              bạn. Cài đặt được lưu cục bộ và đi kèm trong file sao lưu JSON.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void resetUiAppearance()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 self-start sm:self-auto whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+            Khôi phục mặc định
+          </button>
+        </div>
+
+        <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Background color, Font family & Font size */}
+          <div className="space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-2">Màu nền giao diện</label>
+              <div className="flex flex-wrap items-center gap-2">
+                {UI_BG_PRESETS.map((preset) => {
+                  const active = uiAppearance.bgColor.toLowerCase() === preset.color.toLowerCase();
+                  return (
+                    <button
+                      key={preset.color}
+                      type="button"
+                      onClick={() => void updateUiAppearance({ bgColor: preset.color })}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs transition-colors ${
+                        active
+                          ? 'border-blue-600 bg-blue-50/60 text-blue-900 font-semibold'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-sm border border-slate-300 shrink-0"
+                        style={{ backgroundColor: preset.color }}
+                      />
+                      <span>{preset.label}</span>
+                    </button>
+                  );
+                })}
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-700 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="color"
+                    value={uiAppearance.bgColor}
+                    onChange={(e) => void updateUiAppearance({ bgColor: e.target.value })}
+                    className="w-4 h-4 border-0 p-0 bg-transparent cursor-pointer"
+                    aria-label="Chọn màu nền tùy ý"
+                  />
+                  <span className="num text-[11px]">{uiAppearance.bgColor.toUpperCase()}</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Phông chữ (Font chữ)</label>
+                <select
+                  value={uiAppearance.fontFamily}
+                  onChange={(e) =>
+                    void updateUiAppearance({
+                      fontFamily: e.target.value as UiAppearanceSettings['fontFamily'],
+                    })
+                  }
+                  className="w-full text-xs border border-slate-300 rounded-md px-2.5 py-2 bg-white"
+                >
+                  {UI_FONT_OPTIONS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Cỡ chữ hiển thị ({uiAppearance.fontSizePx}px)
+                </label>
+                <div className="grid grid-cols-5 gap-1">
+                  {[12, 13, 14, 15, 16].map((sz) => {
+                    const active = uiAppearance.fontSizePx === sz;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => void updateUiAppearance({ fontSizePx: sz })}
+                        className={`py-2 text-xs num rounded-md border transition-colors ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Tên thương hiệu hiển thị trên thanh menu
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={brandNameDraft}
+                  onChange={(e) => setBrandNameDraft(e.target.value)}
+                  onBlur={() => {
+                    if (brandNameDraft.trim() !== (uiAppearance.brandName || '')) {
+                      void updateUiAppearance({ brandName: brandNameDraft.trim() || 'Quản Lý Doanh Nghiệp' });
+                    }
+                  }}
+                  placeholder="VD: Kế Toán Nội Bộ Minh Anh"
+                  className="flex-1 text-xs border border-slate-300 rounded-md px-3 py-2"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void updateUiAppearance({ brandName: brandNameDraft.trim() || 'Quản Lý Doanh Nghiệp' });
+                    notify('Đã cập nhật tên thương hiệu hiển thị.');
+                  }}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 shrink-0"
+                >
+                  Áp dụng
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Custom Logo & Brand Icon uploads */}
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
+                    Logo thương hiệu (Header menu trái)
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Ảnh ngang PNG / JPG / WebP (khuyên dùng nền trong suốt, tự động tối ưu kích thước).
+                  </p>
+                </div>
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => void handleLogoUpload(e.target.files?.[0] ?? null)}
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => logoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Tải Logo
+                  </button>
+                  {uiAppearance.logoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void updateUiAppearance({ logoDataUrl: undefined })}
+                      className="px-2 py-1.5 text-xs text-slate-500 hover:text-red-600"
+                      title="Xóa logo tùy chỉnh"
+                    >
+                      Xóa
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="h-12 px-3 rounded-md border border-slate-200 bg-white flex items-center">
+                {uiAppearance.logoDataUrl ? (
+                  <img
+                    src={uiAppearance.logoDataUrl}
+                    alt="Xem trước Logo"
+                    className="max-h-9 max-w-[220px] w-auto object-contain"
+                  />
+                ) : (
+                  <span className="text-[11px] text-slate-400">
+                    Đang dùng Icon + Tên thương hiệu (chưa tải ảnh Logo ngang)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
+                    Icon thương hiệu (Biểu tượng vuông &amp; Favicon tab)
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Ảnh vuông PNG / JPG / WebP (hiển thị trên tab trình duyệt và góc trái khi không dùng Logo ngang).
+                  </p>
+                </div>
+                <input
+                  ref={iconInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => void handleIconUpload(e.target.files?.[0] ?? null)}
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => iconInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Tải Icon
+                  </button>
+                  {uiAppearance.iconDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void updateUiAppearance({ iconDataUrl: undefined })}
+                      className="px-2 py-1.5 text-xs text-slate-500 hover:text-red-600"
+                      title="Xóa icon tùy chỉnh"
+                    >
+                      Xóa
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-3 px-3 py-2 rounded-md border border-slate-200 bg-white">
+                <img
+                  src={uiAppearance.iconDataUrl || './favicon.svg'}
+                  alt="Xem trước Icon"
+                  className="w-8 h-8 rounded-md object-cover border border-slate-200 shrink-0"
+                />
+                <span className="text-xs font-semibold text-slate-800 truncate">{brandNameDraft || 'Quản Lý Doanh Nghiệp'}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Auto-Backup Local Folder & 1-Year Retention Section */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -743,6 +1213,227 @@ export const SettingsView: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Batch Import Companies from Excel (with Password support) Modal */}
+      {showBatchImportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-lg max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-lg">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                  Nhập hàng loạt hồ sơ doanh nghiệp từ Excel (hỗ trợ file có mật khẩu)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Hỗ trợ giải mã trực tiếp file Excel (.xlsx) đặt mật khẩu bảo vệ ngay trên máy tính. Nếu trùng Mã số
+                  thuế sẽ tự cập nhật hồ sơ, chưa có sẽ tạo mới.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBatchImportModal(false);
+                  resetBatchImportModal();
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              {/* Step 1: Download template + Select file + Optional Excel password */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+                <div className="md:col-span-5">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Chọn file Excel danh sách doanh nghiệp (.xlsx / .xls)
+                  </label>
+                  <input
+                    ref={companyExcelInputRef}
+                    type="file"
+                    accept=".xlsx,.xls"
+                    onChange={(e) => void handlePickCompanyExcel(e.target.files?.[0] ?? null)}
+                    className="w-full text-xs border border-slate-300 rounded-md px-2.5 py-1.5 bg-white"
+                  />
+                </div>
+
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Mật khẩu mở file Excel {batchExcelNeedsPass ? '(Bắt buộc)' : '(nếu file có đặt pass)'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showExcelPass ? 'text' : 'password'}
+                      value={batchExcelPassword}
+                      onChange={(e) => setBatchExcelPassword(e.target.value)}
+                      placeholder="Nhập mật khẩu mở file Excel..."
+                      className={`w-full text-xs border rounded-md pl-3 pr-8 py-2 bg-white ${
+                        batchExcelNeedsPass ? 'border-amber-500 ring-2 ring-amber-200' : 'border-slate-300'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowExcelPass((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      {showExcelPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="md:col-span-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!batchExcelFile || batchParsing}
+                    onClick={() => batchExcelFile && void parseSelectedCompanyExcel(batchExcelFile, batchExcelPassword)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {batchParsing ? 'Đang giải mã...' : 'Đọc file'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadCompanyImportTemplate}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 shrink-0"
+                    title="Tải file Excel mẫu chuẩn cột"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-500" />
+                    Mẫu
+                  </button>
+                </div>
+              </div>
+
+              {batchExcelError && (
+                <div className="px-3.5 py-2.5 rounded-md border border-amber-300 bg-amber-50 text-xs text-amber-900">
+                  {batchExcelError}
+                </div>
+              )}
+
+              {batchRows.length > 0 && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Xem trước {batchRows.length} hồ sơ doanh nghiệp đã đọc từ &quot;{batchExcelFile?.name}&quot;
+                    </span>
+                    <span className="text-slate-500">
+                      Tạo mới:{' '}
+                      <strong className="text-emerald-700">
+                        {batchRows.filter((r) => !r.mst || !existingMstSet.has(normalizeMst(r.mst))).length}
+                      </strong>{' '}
+                      · Cập nhật theo MST:{' '}
+                      <strong className="text-blue-700">
+                        {batchRows.filter((r) => r.mst && existingMstSet.has(normalizeMst(r.mst))).length}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg max-h-64 overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+                        <tr>
+                          <th className="text-left font-medium px-3 py-2">Dòng</th>
+                          <th className="text-left font-medium px-3 py-2">Tên doanh nghiệp</th>
+                          <th className="text-left font-medium px-3 py-2">MST</th>
+                          <th className="text-left font-medium px-3 py-2">Loại hình</th>
+                          <th className="text-left font-medium px-3 py-2">Tiền tố / Đối tượng</th>
+                          <th className="text-left font-medium px-3 py-2">Cổng Thuế</th>
+                          <th className="text-right font-medium px-3 py-2">Xử lý</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {batchRows.map((r) => {
+                          const isUpdate = Boolean(r.mst && existingMstSet.has(normalizeMst(r.mst)));
+                          return (
+                            <tr key={`${r.rowNumber}-${r.mst}-${r.name}`} className="hover:bg-slate-50/70">
+                              <td className="px-3 py-2 num text-slate-400">{r.rowNumber}</td>
+                              <td className="px-3 py-2 font-medium text-slate-900 max-w-[240px] truncate" title={r.name}>
+                                {r.name}
+                              </td>
+                              <td className="px-3 py-2 num text-slate-700">{r.mst || '—'}</td>
+                              <td className="px-3 py-2 text-slate-600">
+                                {INDUSTRY_PRESETS[r.industryType].shortLabel}
+                              </td>
+                              <td className="px-3 py-2 text-slate-600">
+                                <span className="num font-medium">{r.codePrefix}</span> · {r.referenceLabel}
+                              </td>
+                              <td className="px-3 py-2 text-slate-600">
+                                {r.gdtPassword ? (
+                                  <span className="text-emerald-700 font-medium">Có mật khẩu (sẽ mã hóa)</span>
+                                ) : (
+                                  <span className="text-slate-400">Chưa nhập</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-right whitespace-nowrap">
+                                {isUpdate ? (
+                                  <span className="text-blue-700 font-medium">Cập nhật</span>
+                                ) : (
+                                  <span className="text-emerald-700 font-medium">Tạo mới</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {batchHasAnyTaxPassword && (
+                    <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/60 space-y-2.5">
+                      <div className="text-xs font-semibold text-blue-900">
+                        Bảo vệ mật khẩu cổng Thuế bằng mã hóa cục bộ AES-256
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            Mã PIN bảo vệ (tối thiểu 4 ký tự)
+                          </label>
+                          <input
+                            type="password"
+                            value={batchTaxPin}
+                            onChange={(e) => setBatchTaxPin(e.target.value)}
+                            placeholder="VD: 123456"
+                            className="w-full text-xs border border-slate-300 rounded-md px-3 py-2 bg-white"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-4">
+                          <input
+                            type="checkbox"
+                            checked={batchRememberOnDevice}
+                            onChange={(e) => setBatchRememberOnDevice(e.target.checked)}
+                            className="rounded border-slate-300"
+                          />
+                          Ghi nhớ mật khẩu trên máy này để tự động đăng nhập cổng Thuế
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBatchImportModal(false);
+                  resetBatchImportModal();
+                }}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={batchRows.length === 0 || batchImporting}
+                onClick={() => void handleConfirmBatchImportCompanies()}
+                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50"
+              >
+                {batchImporting ? 'Đang nạp hồ sơ...' : `Nạp ${batchRows.length} hồ sơ doanh nghiệp`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

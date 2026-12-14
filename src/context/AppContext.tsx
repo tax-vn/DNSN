@@ -17,6 +17,7 @@ import {
   ProductAlias,
   StockAdjustment,
   TaxInvoiceRecord,
+  UiAppearanceSettings,
   UomConversion,
 } from '../types/inventory';
 import * as db from '../db/indexedDb';
@@ -28,7 +29,16 @@ import {
   loadLocalDevicePassword,
   saveLocalDevicePassword,
 } from '../utils/credentialVault';
-import { createId, normalizeMatchKey, normalizeSpaces, normalizeUnit } from '../utils/normalize';
+import { CompanyExcelImportRow } from '../utils/excelDecrypt';
+import { createDefaultCompany, INDUSTRY_PRESETS } from '../utils/industryPresets';
+import { createId, normalizeMatchKey, normalizeMst, normalizeSpaces, normalizeUnit } from '../utils/normalize';
+import {
+  applyUiAppearanceToDocument,
+  DEFAULT_UI_APPEARANCE,
+  loadCachedUiAppearance,
+  sanitizeUiAppearance,
+  saveCachedUiAppearance,
+} from '../utils/uiAppearance';
 import {
   BACKUP_RETENTION_DAYS,
   checkDirectoryPermission,
@@ -84,6 +94,13 @@ interface AppContextValue {
   createCompany: (company: CompanyProfile) => Promise<void>;
   updateCompany: (company: CompanyProfile) => Promise<void>;
   removeCompany: (companyId: string) => Promise<void>;
+  importCompaniesBatch: (
+    rows: CompanyExcelImportRow[],
+    options?: { pinForTaxPasswords?: string; rememberPasswordsOnDevice?: boolean }
+  ) => Promise<{ createdCount: number; updatedCount: number; encryptedTaxCount: number }>;
+  uiAppearance: UiAppearanceSettings;
+  updateUiAppearance: (patch: Partial<UiAppearanceSettings>) => Promise<void>;
+  resetUiAppearance: () => Promise<void>;
   commitImport: (params: {
     batch: ImportBatch;
     invoices: Invoice[];
@@ -94,6 +111,12 @@ interface AppContextValue {
   cancelImportBatch: (batchId: string) => Promise<void>;
   upsertProduct: (product: Product) => Promise<void>;
   removeProduct: (productId: string) => Promise<void>;
+  updateProductsBatch: (
+    productIds: string[],
+    patch: { baseUnit?: string; minStock?: string; note?: string }
+  ) => Promise<number>;
+  removeProductsBatch: (productIds: string[]) => Promise<{ deletedCount: number; lockedCount: number }>;
+  importProductsBatch: (products: Product[], aliases: ProductAlias[]) => Promise<void>;
   mergeProductInto: (sourceId: string, targetId: string) => Promise<void>;
   dismissMergeSuggestion: (productAId: string, productBId: string) => Promise<void>;
   addAlias: (productId: string, aliasName: string) => Promise<void>;
@@ -208,6 +231,7 @@ const META_BACKUP_DIR_HANDLE = 'backupDirectoryHandle';
 const META_BACKUP_FOLDER_NAME = 'backupFolderName';
 const META_AUTO_BACKUP_ENABLED = 'autoBackupEnabled';
 const META_GDT_PROXY_CONFIG = 'gdtProxyConfig';
+const META_UI_APPEARANCE = 'uiAppearance';
 
 const DEFAULT_GDT_PROXY_CONFIG: GdtProxyConfig = {
   mode: 'BUILTIN_PROXY',
@@ -222,7 +246,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [navContext, setNavContext] = useState<NavigationTarget>({ view: 'dashboard' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [gdtProxyConfig, setGdtProxyConfig] = useState<GdtProxyConfig>(DEFAULT_GDT_PROXY_CONFIG);
+  const [uiAppearance, setUiAppearance] = useState<UiAppearanceSettings>(() => loadCachedUiAppearance());
   const [pendingImportPreview, setPendingImportPreview] = useState<ImportPreviewResult | null>(null);
+
+  useEffect(() => {
+    applyUiAppearanceToDocument(uiAppearance);
+  }, [uiAppearance]);
 
   // Local folder auto-backup & first-run/exit modal states
   const directoryPickerSupported = useMemo(() => isDirectoryPickerSupported(), []);
@@ -295,8 +324,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, targetId);
       await loadForCompany(targetId);
 
-      // Load local backup configuration, saved directory handle, proxy config, and history
-      const [firstRunDone, hasBizData, savedHandle, savedFolderName, savedAutoEnabled, hist, savedProxy] =
+      // Load local backup configuration, saved directory handle, proxy config, UI appearance, and history
+      const [firstRunDone, hasBizData, savedHandle, savedFolderName, savedAutoEnabled, hist, savedProxy, savedUi] =
         await Promise.all([
           db.getAppMeta<boolean>(META_FIRST_RUN),
           db.hasExistingBusinessData(),
@@ -305,6 +334,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           db.getAppMeta<boolean>(META_AUTO_BACKUP_ENABLED),
           db.getBackupHistory(),
           db.getAppMeta<GdtProxyConfig>(META_GDT_PROXY_CONFIG),
+          db.getAppMeta<UiAppearanceSettings>(META_UI_APPEARANCE),
         ]);
 
       setBackupHistory(hist);
@@ -314,6 +344,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           mode: savedProxy.mode,
           customProxyUrl: savedProxy.customProxyUrl || '',
         });
+      }
+      if (savedUi) {
+        const cleanUi = sanitizeUiAppearance(savedUi);
+        setUiAppearance(cleanUi);
+        saveCachedUiAppearance(cleanUi);
       }
 
       if (savedHandle && typeof savedHandle === 'object' && savedHandle.kind === 'directory') {
@@ -877,6 +912,128 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [companies.length, loadForCompany, markSessionDirty, notify]
   );
 
+  const importCompaniesBatch = useCallback(
+    async (
+      rows: CompanyExcelImportRow[],
+      options?: { pinForTaxPasswords?: string; rememberPasswordsOnDevice?: boolean }
+    ): Promise<{ createdCount: number; updatedCount: number; encryptedTaxCount: number }> => {
+      const existingList = await db.ensureCompaniesInitialized();
+      const byMst = new Map<string, CompanyProfile>();
+      for (const c of existingList) {
+        const cleanMst = normalizeMst(c.mst);
+        if (cleanMst) byMst.set(cleanMst, c);
+      }
+
+      const pin = (options?.pinForTaxPasswords || '').trim();
+      const rememberOnDevice = options?.rememberPasswordsOnDevice !== false;
+      const hasAnyTaxPass = rows.some((r) => Boolean(r.gdtPassword));
+      if (hasAnyTaxPass && pin.length < 4) {
+        throw new Error('Vui lòng nhập mã PIN bảo vệ (tối thiểu 4 ký tự) để mã hóa mật khẩu cổng Thuế.');
+      }
+
+      const toSave: CompanyProfile[] = [];
+      const deviceCredQueue: { companyId: string; username: string; password: string }[] = [];
+      let createdCount = 0;
+      let updatedCount = 0;
+      let encryptedTaxCount = 0;
+      const nowIso = new Date().toISOString();
+
+      for (const row of rows) {
+        const cleanMst = normalizeMst(row.mst);
+        const existing = cleanMst ? byMst.get(cleanMst) : undefined;
+        const preset = INDUSTRY_PRESETS[row.industryType];
+
+        let target: CompanyProfile;
+        if (existing) {
+          target = {
+            ...existing,
+            name: row.name || existing.name,
+            mst: cleanMst || existing.mst,
+            address: row.address || existing.address,
+            industryType: row.industryType,
+            vatMethod: row.vatMethod,
+            vatFilingCycle: row.vatFilingCycle,
+            costingMethod: row.costingMethod,
+            codePrefix: row.codePrefix || existing.codePrefix,
+            referenceLabel: row.referenceLabel || existing.referenceLabel,
+            referencePatterns: [...preset.defaultReferencePatterns],
+          };
+          updatedCount += 1;
+        } else {
+          target = createDefaultCompany({
+            id: createId('comp'),
+            name: row.name,
+            mst: cleanMst,
+            address: row.address,
+            industryType: row.industryType,
+            vatMethod: row.vatMethod,
+            vatFilingCycle: row.vatFilingCycle,
+            costingMethod: row.costingMethod,
+            codePrefix: row.codePrefix,
+            referenceLabel: row.referenceLabel,
+            referencePatterns: [...preset.defaultReferencePatterns],
+          });
+          createdCount += 1;
+        }
+
+        if (row.gdtPassword && (row.gdtUsername || target.mst)) {
+          const username = row.gdtUsername || target.mst;
+          const encryptedPassword = await encryptSecretWithPin(row.gdtPassword, pin);
+          target = {
+            ...target,
+            gdtSavedAccount: {
+              username,
+              encryptedPassword,
+              savedAt: existing?.gdtSavedAccount?.savedAt ?? nowIso,
+              updatedAt: nowIso,
+            },
+          };
+          encryptedTaxCount += 1;
+          if (rememberOnDevice) {
+            deviceCredQueue.push({ companyId: target.id, username, password: row.gdtPassword });
+          }
+        }
+
+        if (cleanMst) byMst.set(cleanMst, target);
+        toSave.push(target);
+      }
+
+      await db.saveCompaniesBulk(toSave);
+      for (const cred of deviceCredQueue) {
+        await saveLocalDevicePassword(cred.companyId, cred.username, cred.password);
+      }
+
+      await refreshAndMarkDirty();
+      notify(
+        `Đã nạp ${rows.length} hồ sơ doanh nghiệp (${createdCount} tạo mới, ${updatedCount} cập nhật${
+          encryptedTaxCount > 0 ? `, ${encryptedTaxCount} tài khoản Thuế đã mã hóa` : ''
+        }).`
+      );
+      return { createdCount, updatedCount, encryptedTaxCount };
+    },
+    [notify, refreshAndMarkDirty]
+  );
+
+  const updateUiAppearance = useCallback(
+    async (patch: Partial<UiAppearanceSettings>) => {
+      const merged = sanitizeUiAppearance({ ...uiAppearance, ...patch });
+      setUiAppearance(merged);
+      saveCachedUiAppearance(merged);
+      await db.setAppMeta(META_UI_APPEARANCE, merged);
+      markSessionDirty();
+    },
+    [markSessionDirty, uiAppearance]
+  );
+
+  const resetUiAppearance = useCallback(async () => {
+    const def = { ...DEFAULT_UI_APPEARANCE };
+    setUiAppearance(def);
+    saveCachedUiAppearance(def);
+    await db.setAppMeta(META_UI_APPEARANCE, def);
+    markSessionDirty();
+    notify('Đã khôi phục giao diện và thương hiệu về mặc định.', 'info');
+  }, [markSessionDirty, notify]);
+
   const commitImport = useCallback(
     async (params: {
       batch: ImportBatch;
@@ -934,9 +1091,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const removeProduct = useCallback(
     async (productId: string) => {
       if (!dataset) return;
-      const usedCount = dataset.invoiceLines.filter((l) => l.productId === productId).length;
-      if (usedCount > 0) {
-        notify(`Không thể xóa vì mặt hàng đang gắn với ${usedCount} dòng hóa đơn. Hãy dùng chức năng Ghép mã.`, 'error');
+      const lineCount = dataset.invoiceLines.filter((l) => l.productId === productId).length;
+      const obCount = dataset.openingBalances.filter((o) => o.productId === productId).length;
+      const adjCount = dataset.stockAdjustments.filter((a) => a.productId === productId).length;
+      const totalUsed = lineCount + obCount + adjCount;
+      if (totalUsed > 0) {
+        notify(
+          `Không thể xóa vì mặt hàng đã phát sinh ${totalUsed} chứng từ (${lineCount} dòng hóa đơn, ${obCount} tồn đầu kỳ, ${adjCount} kiểm kê). Hãy dùng chức năng Ghép mã.`,
+          'error'
+        );
         return;
       }
       await db.deleteProduct(productId);
@@ -944,6 +1107,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Đã xóa mặt hàng khỏi danh mục.', 'info');
     },
     [dataset, refreshAndMarkDirty, notify]
+  );
+
+  const updateProductsBatch = useCallback(
+    async (
+      productIds: string[],
+      patch: { baseUnit?: string; minStock?: string; note?: string }
+    ): Promise<number> => {
+      if (!dataset || productIds.length === 0) return 0;
+      const idSet = new Set(productIds);
+      const updated: Product[] = [];
+      for (const p of dataset.products) {
+        if (!idSet.has(p.id)) continue;
+        updated.push({
+          ...p,
+          ...(patch.baseUnit !== undefined && patch.baseUnit.trim()
+            ? { baseUnit: normalizeUnit(patch.baseUnit) || p.baseUnit }
+            : {}),
+          ...(patch.minStock !== undefined ? { minStock: patch.minStock.trim() } : {}),
+          ...(patch.note !== undefined ? { note: patch.note.trim() } : {}),
+        });
+      }
+      if (updated.length === 0) return 0;
+      await db.saveProductsBulk(updated);
+      await refreshAndMarkDirty();
+      notify(`Đã cập nhật hàng loạt ${updated.length} mặt hàng.`);
+      return updated.length;
+    },
+    [dataset, notify, refreshAndMarkDirty]
+  );
+
+  const removeProductsBatch = useCallback(
+    async (productIds: string[]): Promise<{ deletedCount: number; lockedCount: number }> => {
+      if (!dataset || productIds.length === 0) {
+        return { deletedCount: 0, lockedCount: 0 };
+      }
+      const lockedSet = new Set<string>();
+      for (const l of dataset.invoiceLines) if (l.productId) lockedSet.add(l.productId);
+      for (const o of dataset.openingBalances) if (o.productId) lockedSet.add(o.productId);
+      for (const a of dataset.stockAdjustments) if (a.productId) lockedSet.add(a.productId);
+
+      const deletableIds: string[] = [];
+      let lockedCount = 0;
+      for (const id of productIds) {
+        if (lockedSet.has(id)) {
+          lockedCount += 1;
+        } else {
+          deletableIds.push(id);
+        }
+      }
+
+      if (deletableIds.length > 0) {
+        await db.deleteProductsBulk(deletableIds);
+        await refreshAndMarkDirty();
+      }
+
+      if (deletableIds.length > 0 && lockedCount > 0) {
+        notify(
+          `Đã xóa ${deletableIds.length} mặt hàng chưa phát sinh chứng từ; giữ nguyên ${lockedCount} mặt hàng đã có chứng từ (được khóa bảo vệ).`,
+          'info'
+        );
+      } else if (deletableIds.length > 0) {
+        notify(`Đã xóa hàng loạt ${deletableIds.length} mặt hàng khỏi danh mục.`, 'info');
+      } else if (lockedCount > 0) {
+        notify(
+          `Không thể xóa: cả ${lockedCount} mặt hàng đã chọn đều đã có phát sinh chứng từ. Hãy dùng chức năng Ghép mã.`,
+          'error'
+        );
+      }
+
+      return { deletedCount: deletableIds.length, lockedCount };
+    },
+    [dataset, notify, refreshAndMarkDirty]
+  );
+
+  const importProductsBatch = useCallback(
+    async (products: Product[], aliases: ProductAlias[]) => {
+      if (products.length === 0 && aliases.length === 0) return;
+      await db.importProductsAndAliasesBulk(products, aliases);
+      await refreshAndMarkDirty();
+      notify(
+        `Đã nhập khẩu ${products.length} mặt hàng${aliases.length > 0 ? ` và ${aliases.length} tên gọi khác (Alias)` : ''} từ Excel.`
+      );
+    },
+    [notify, refreshAndMarkDirty]
   );
 
   const mergeProductInto = useCallback(
@@ -1212,12 +1459,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await db.setAppMeta(META_FIRST_RUN, true);
       setShowFirstRunModal(false);
 
-      const restoredProxy = await db.getAppMeta<GdtProxyConfig>(META_GDT_PROXY_CONFIG);
+      const [restoredProxy, restoredUi] = await Promise.all([
+        db.getAppMeta<GdtProxyConfig>(META_GDT_PROXY_CONFIG),
+        db.getAppMeta<UiAppearanceSettings>(META_UI_APPEARANCE),
+      ]);
       if (restoredProxy && (restoredProxy.mode === 'BUILTIN_PROXY' || restoredProxy.mode === 'CUSTOM_PROXY')) {
         setGdtProxyConfig({
           mode: restoredProxy.mode,
           customProxyUrl: restoredProxy.customProxyUrl || '',
         });
+      }
+      if (restoredUi) {
+        const cleanUi = sanitizeUiAppearance(restoredUi);
+        setUiAppearance(cleanUi);
+        saveCachedUiAppearance(cleanUi);
       }
 
       const list = await db.ensureCompaniesInitialized();
@@ -1269,10 +1524,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createCompany,
         updateCompany,
         removeCompany,
+        importCompaniesBatch,
+        uiAppearance,
+        updateUiAppearance,
+        resetUiAppearance,
         commitImport,
         cancelImportBatch,
         upsertProduct,
         removeProduct,
+        updateProductsBatch,
+        removeProductsBatch,
+        importProductsBatch,
         mergeProductInto,
         dismissMergeSuggestion,
         addAlias,

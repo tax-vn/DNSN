@@ -17,7 +17,7 @@ const WorkspaceShell: React.FC = () => {
   const { loading, activeView, toasts, dismissToast } = useApp();
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex bg-[var(--app-bg)] text-slate-900">
       <Sidebar />
 
       <div className="flex-1 min-w-0 flex flex-col">

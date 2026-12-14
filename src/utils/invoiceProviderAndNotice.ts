@@ -6,7 +6,7 @@ import {
   TaxInvoiceRecord,
 } from '../types/inventory';
 import { formatQty, formatVND } from './decimal';
-import { formatDisplayDate, normalizeSpaces } from './normalize';
+import { formatDisplayDate, normalizeSpaces, parseVietnamInvoiceDate } from './normalize';
 
 interface ProviderRegistryEntry {
   mst: string[];
@@ -386,24 +386,23 @@ export function hasOrNeedsNotice04(inv: TaxInvoiceRecord): boolean {
 }
 
 function parseLooseIsoDate(raw?: unknown): string | undefined {
-  if (!raw) return undefined;
-  const s = String(raw).trim();
-  if (!s) return undefined;
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const dmy = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
-  const dt = new Date(s);
-  if (!Number.isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
-  return undefined;
+  const parsed = parseVietnamInvoiceDate(raw);
+  return parsed || undefined;
 }
 
 /**
- * Extract Form 04/SS-HĐĐT error-notice metadata from GDT `/api/gdt/notice-04` JSON payload
- * (which combines GDT `detail` + `related-invoices` responses).
+ * Extract genuine Form 04/SS-HĐĐT error-notice metadata from GDT `/api/gdt/notice-04` JSON payload
+ * (which queries GDT `notices`, `notices/export-xml`, `detail`, and `related-invoices`).
+ * NEVER fabricates a notice when GDT does not have an actual Form 04/SS record.
  */
 export function buildNotice04FromGdtResponse(
   inv: TaxInvoiceRecord,
-  payload: { detail?: Record<string, unknown> | null; related?: unknown }
+  payload: {
+    detail?: Record<string, unknown> | null;
+    related?: unknown;
+    notices?: unknown;
+    noticeXml?: string | null;
+  }
 ): TaxInvoiceNotice04Info {
   const detail = (payload.detail ?? {}) as Record<string, unknown>;
   const relatedList: Record<string, unknown>[] = Array.isArray(payload.related)
@@ -412,25 +411,59 @@ export function buildNotice04FromGdtResponse(
     ? ((payload.related as { datas: Record<string, unknown>[] }).datas)
     : [];
 
+  const noticeList: Record<string, unknown>[] = Array.isArray(payload.notices)
+    ? (payload.notices as Record<string, unknown>[])
+    : Array.isArray((payload.notices as { datas?: unknown[] } | null)?.datas)
+    ? ((payload.notices as { datas: Record<string, unknown>[] }).datas)
+    : [];
+  const primaryNotice = noticeList[0];
+
   // Look for nested tbss / hdss / tbao objects if GDT returns them
   const nestedNotice =
+    primaryNotice ||
     (detail.tbss as Record<string, unknown> | undefined) ||
     (detail.tbao as Record<string, unknown> | undefined) ||
     (Array.isArray(detail.cttbss) ? (detail.cttbss[0] as Record<string, unknown> | undefined) : undefined) ||
     (Array.isArray(detail.hdss) ? (detail.hdss[0] as Record<string, unknown> | undefined) : undefined);
 
+  // Extract inner invoice item inside a matched notice if present
+  const nestedLine = (() => {
+    if (!nestedNotice) return undefined;
+    const arr =
+      (Array.isArray(nestedNotice.hdss) && (nestedNotice.hdss as Record<string, unknown>[])) ||
+      (Array.isArray(nestedNotice.dshdon) && (nestedNotice.dshdon as Record<string, unknown>[])) ||
+      (Array.isArray(nestedNotice.cttbss) && (nestedNotice.cttbss as Record<string, unknown>[])) ||
+      [];
+    if (arr.length === 0) return undefined;
+    const normNo = (inv.invoiceNo || '').replace(/^0+/, '') || inv.invoiceNo;
+    return (
+      arr.find((it) => {
+        const sNo = String(it.shdon ?? '').trim();
+        return (sNo.replace(/^0+/, '') || sNo) === normNo;
+      }) || arr[0]
+    );
+  })();
+
   const rawNatureCode =
-    Number(detail.tctbao ?? nestedNotice?.tctbao ?? nestedNotice?.tchat) || undefined;
+    Number(
+      nestedLine?.tctbao ??
+        nestedNotice?.tctbao ??
+        nestedNotice?.tchat ??
+        detail.tctbao
+    ) || undefined;
   const noticeDate =
-    parseLooseIsoDate(detail.ntbao ?? nestedNotice?.ntbao ?? detail.ncnhat) || undefined;
-  const reason = normalizeSpaces(
-    String(detail.ldo ?? nestedNotice?.ldo ?? detail.gchu ?? inv.gdtNote ?? '')
-  ) || undefined;
-  const noticeNo = normalizeSpaces(String(nestedNotice?.so ?? detail.sotbao ?? '')) || undefined;
+    parseLooseIsoDate(nestedNotice?.ntbao ?? nestedNotice?.ntbccqt ?? detail.ntbao) || undefined;
+  const reason =
+    normalizeSpaces(
+      String(nestedLine?.ldo ?? nestedNotice?.ldo ?? detail.ldo ?? '')
+    ) || undefined;
+  const noticeNo =
+    normalizeSpaces(String(nestedNotice?.so ?? nestedNotice?.sotbao ?? detail.sotbao ?? '')) ||
+    undefined;
   const taxAuthorityName =
-    normalizeSpaces(String(detail.tencqt ?? nestedNotice?.tcqt ?? detail.cqt ?? '')) || undefined;
+    normalizeSpaces(String(nestedNotice?.tcqt ?? detail.tencqt ?? detail.cqt ?? '')) || undefined;
   const taxAuthorityCode =
-    normalizeSpaces(String(detail.mcqt ?? detail.mcqtc ?? nestedNotice?.mcqt ?? '')) || undefined;
+    normalizeSpaces(String(nestedNotice?.mcqt ?? detail.mcqt ?? detail.mcqtc ?? '')) || undefined;
 
   const firstRelated = relatedList[0];
   const relatedSerialNo =
@@ -439,44 +472,45 @@ export function buildNotice04FromGdtResponse(
     normalizeSpaces(String(detail.shdclquan ?? firstRelated?.shdon ?? '')) || undefined;
   const relatedInvoiceDate = parseLooseIsoDate(detail.tdhdclquan ?? firstRelated?.tdlap);
 
-  const effectiveNature = rawNatureCode || inferNotice04NatureFromStatus(inv);
-  const hasNotice =
-    Boolean(rawNatureCode) ||
-    Boolean(nestedNotice) ||
-    Boolean(detail.ntbao) ||
-    Boolean(detail.ldo) ||
-    relatedList.length > 0 ||
-    hasOrNeedsNotice04(inv);
+  const rawNoticeXml =
+    typeof payload.noticeXml === 'string' && payload.noticeXml.trim().startsWith('<')
+      ? payload.noticeXml.trim()
+      : undefined;
+
+  // STRICT: hasNotice is true ONLY if GDT actually returned a real Form 04/SS notice record,
+  // explicit GDT notice fields (sotbao / ntbao / tctbao / tbss / tbao / cttbss / hdss), or genuine notice XML.
+  const hasNotice = Boolean(
+    rawNoticeXml ||
+      primaryNotice ||
+      nestedNotice ||
+      rawNatureCode ||
+      noticeNo ||
+      noticeDate ||
+      (detail.ldo && normalizeSpaces(String(detail.ldo)))
+  );
+
+  const effectiveNature = rawNatureCode || (hasNotice ? inferNotice04NatureFromStatus(inv) : undefined);
 
   const cqtStatus = hasNotice
-    ? Number(detail.ttxly ?? inv.gdtProcessingCode) === 5 || Number(detail.ttxly ?? inv.gdtProcessingCode) === 8
-      ? 'Cơ quan thuế đã tiếp nhận thông tin xử lý trên hệ thống GDT'
-      : 'Đã ghi nhận thông tin sai sót / liên quan từ cổng Tổng cục Thuế'
-    : 'Hóa đơn chưa ghi nhận thông báo sai sót (có thể tạo Mẫu 04/SS-HĐĐT khi cần)';
+    ? rawNoticeXml
+      ? 'Đã tải được Thông báo Mẫu 04/SS-HĐĐT gốc (XML) từ cổng Tổng cục Thuế'
+      : 'Đã tìm thấy thông tin Thông báo Mẫu 04/SS-HĐĐT trên cổng Tổng cục Thuế'
+    : 'Không tìm thấy Thông báo Mẫu 04/SS-HĐĐT trên cổng Tổng cục Thuế';
 
   return {
     hasNotice,
     noticeNo,
-    noticeDate: noticeDate || inv.invoiceDate || new Date().toISOString().slice(0, 10),
+    noticeDate,
     natureCode: effectiveNature,
-    natureLabel: getNotice04NatureLabel(effectiveNature),
-    reason:
-      reason ||
-      (relatedInvoiceNo
-        ? `${getNotice04NatureLabel(effectiveNature)} liên quan HĐ ${relatedSerialNo || ''}-${relatedInvoiceNo}`
-        : inv.gdtStatus === 'CANCELLED'
-        ? 'Hóa đơn điện tử đã bị hủy trên hệ thống Tổng cục Thuế'
-        : inv.gdtStatus === 'REPLACED' || inv.gdtStatus === 'REPLACEMENT'
-        ? 'Hóa đơn điện tử thay thế theo Nghị định 123/2020/NĐ-CP'
-        : inv.gdtStatus === 'ADJUSTED' || inv.gdtStatus === 'ADJUSTMENT'
-        ? 'Hóa đơn điện tử điều chỉnh theo Nghị định 123/2020/NĐ-CP'
-        : 'Giải trình thông tin hóa đơn điện tử'),
+    natureLabel: effectiveNature ? getNotice04NatureLabel(effectiveNature) : undefined,
+    reason,
     taxAuthorityName,
     taxAuthorityCode,
     cqtStatus,
     relatedSerialNo,
     relatedInvoiceNo,
     relatedInvoiceDate,
+    rawNoticeXml,
     fetchedAt: new Date().toISOString(),
   };
 }

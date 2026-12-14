@@ -20,6 +20,10 @@ export function normalizeMatchKey(input: unknown): string {
   return removeVietnameseTones(normalizeSpaces(input)).toLowerCase();
 }
 
+export function normalizeMst(input: unknown): string {
+  return normalizeSpaces(input).replace(/[^0-9-]/g, '');
+}
+
 const UNIT_CANONICAL_MAP: Record<string, string> = {
   cai: 'Cái',
   chiec: 'Chiếc',
@@ -213,6 +217,87 @@ export function parseVietnameseDate(raw: unknown): string | null {
   }
 
   return null;
+}
+
+/**
+ * Parse GDT API (`tdlap`, `ntbao`) or Circular 78 XML (`<NLap>`) date/timestamp into exact Vietnam (UTC+7) YYYY-MM-DD.
+ * Prevents the critical 1-day backward date shift when GDT returns UTC timestamps like "2026-11-30T17:00:00Z"
+ * representing midnight "2026-12-01 00:00:00+07:00" in Vietnam.
+ */
+export function parseVietnamInvoiceDate(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+
+  const formatUtcPlus7 = (epochMs: number): string => {
+    const vn = new Date(epochMs + 7 * 60 * 60 * 1000);
+    const y = vn.getUTCFullYear();
+    const m = vn.getUTCMonth() + 1;
+    const d = vn.getUTCDate();
+    if (y < 1990 || y > 2100) return '';
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  };
+
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw > 1e11) return formatUtcPlus7(raw);
+    if (raw > 1e8) return formatUtcPlus7(raw * 1000);
+    return '';
+  }
+
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return formatUtcPlus7(raw.getTime());
+  }
+
+  const s = normalizeSpaces(raw);
+  if (!s) return '';
+
+  // 1. ISO datetime with explicit timezone suffix (Z or ±HH:MM or ±HHMM) -> shift accurately to Vietnam UTC+7
+  if (/^\d{4}-\d{1,2}-\d{1,2}[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const normalizedIso = s.replace(' ', 'T').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+    const parsedMs = Date.parse(normalizedIso);
+    if (!Number.isNaN(parsedMs)) {
+      return formatUtcPlus7(parsedMs);
+    }
+  }
+
+  // 2. Date-only or naive local YYYY-MM-DD / YYYY/MM/DD (no timezone suffix -> already Vietnam local date)
+  const ymd = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?:$|[\sT])/);
+  if (ymd) {
+    const year = parseInt(ymd[1], 10);
+    const month = parseInt(ymd[2], 10);
+    const day = parseInt(ymd[3], 10);
+    if (year >= 1990 && year <= 2100 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  // 3. Vietnamese DD/MM/YYYY or D/M/YYYY or DD-MM-YYYY (with optional time)
+  const dmy = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:$|[\sT])/);
+  if (dmy) {
+    const day = parseInt(dmy[1], 10);
+    const month = parseInt(dmy[2], 10);
+    let year = parseInt(dmy[3], 10);
+    if (year < 100) year += 2000;
+    if (year >= 1990 && year <= 2100 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  // 4. Compact YYYYMMDD
+  const compact = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (compact) {
+    const year = parseInt(compact[1], 10);
+    const month = parseInt(compact[2], 10);
+    const day = parseInt(compact[3], 10);
+    if (year >= 1990 && year <= 2100 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${compact[1]}-${compact[2]}-${compact[3]}`;
+    }
+  }
+
+  // 5. Fallback Date.parse shifted to Vietnam UTC+7
+  const fallbackMs = Date.parse(s);
+  if (!Number.isNaN(fallbackMs)) {
+    return formatUtcPlus7(fallbackMs);
+  }
+  return '';
 }
 
 export function formatDisplayDate(isoDate: string | null | undefined): string {

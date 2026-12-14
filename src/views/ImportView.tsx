@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  CheckSquare,
   Download,
   FileSpreadsheet,
   RotateCcw,
@@ -58,6 +59,7 @@ export const ImportView: React.FC = () => {
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
   const [rowFilter, setRowFilter] = useState<'ALL' | 'INVENTORY' | 'NON_INVENTORY' | 'ISSUES'>('ALL');
   const [rememberEdited, setRememberEdited] = useState(true);
+  const [selectedRowNumbers, setSelectedRowNumbers] = useState<Set<number>>(new Set());
   const [confirmCancelBatch, setConfirmCancelBatch] = useState<ImportBatch | null>(null);
 
   useEffect(() => {
@@ -65,6 +67,7 @@ export const ImportView: React.FC = () => {
       setImportType(pendingImportPreview.type);
       setPreview(pendingImportPreview);
       setRowFilter('ALL');
+      setSelectedRowNumbers(new Set());
       consumePendingImportPreview();
     }
   }, [pendingImportPreview, consumePendingImportPreview]);
@@ -80,6 +83,7 @@ export const ImportView: React.FC = () => {
       const result = await parseBangkeExcel(file, importType, dataset);
       setPreview(result);
       setRowFilter('ALL');
+      setSelectedRowNumbers(new Set());
       if (result.fatalError) {
         notify(result.fatalError, 'error');
       } else {
@@ -96,14 +100,16 @@ export const ImportView: React.FC = () => {
     }
   };
 
-  const handleLineTypeChange = (rowNumber: number, nextType: LineType) => {
-    if (!preview) return;
+  const applyLineTypeToRows = (targetRows: Set<number>, nextType: LineType) => {
+    if (!preview || targetRows.size === 0) return;
     const productByCode = new Map(dataset.products.map((p) => [normalizeMatchKey(p.code), p.id]));
     const productByNormName = new Map(dataset.products.map((p) => [p.normalizedName, p.id]));
     const productByAlias = new Map(dataset.productAliases.map((a) => [a.normalizedAlias, a.productId]));
 
+    let changedCount = 0;
     const nextLines = preview.lines.map((line) => {
-      if (line.rowNumber !== rowNumber) return line;
+      if (!targetRows.has(line.rowNumber)) return line;
+      changedCount += 1;
       let matchedProductId = line.matchedProductId;
       let matchedBy = line.matchedBy;
 
@@ -138,6 +144,29 @@ export const ImportView: React.FC = () => {
     });
 
     setPreview(recomputePreviewSummary({ ...preview, lines: nextLines }));
+    if (changedCount > 1) {
+      notify(`Đã cập nhật phân loại ${changedCount} dòng sang "${LINE_TYPE_LABELS[nextType]}".`);
+    }
+  };
+
+  const handleLineTypeChange = (rowNumber: number, nextType: LineType) => {
+    applyLineTypeToRows(new Set([rowNumber]), nextType);
+  };
+
+  const handleBatchRememberChange = (remember: boolean) => {
+    if (!preview || selectedRowNumbers.size === 0) return;
+    setPreview({
+      ...preview,
+      lines: preview.lines.map((l) =>
+        selectedRowNumbers.has(l.rowNumber) ? { ...l, rememberRule: remember } : l
+      ),
+    });
+    notify(
+      remember
+        ? `Đã bật "Ghi nhớ quy tắc" cho ${selectedRowNumbers.size} dòng đã chọn.`
+        : `Đã tắt "Ghi nhớ quy tắc" cho ${selectedRowNumbers.size} dòng đã chọn.`,
+      'info'
+    );
   };
 
   const handleProductMatchChange = (rowNumber: number, productId: string) => {
@@ -355,6 +384,29 @@ export const ImportView: React.FC = () => {
       return true;
     });
   }, [preview, rowFilter]);
+
+  const allVisibleSelected =
+    filteredPreviewLines.length > 0 &&
+    filteredPreviewLines.every((l) => selectedRowNumbers.has(l.rowNumber));
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      const next = new Set(selectedRowNumbers);
+      for (const l of filteredPreviewLines) next.delete(l.rowNumber);
+      setSelectedRowNumbers(next);
+    } else {
+      const next = new Set(selectedRowNumbers);
+      for (const l of filteredPreviewLines) next.add(l.rowNumber);
+      setSelectedRowNumbers(next);
+    }
+  };
+
+  const toggleSelectRow = (rowNumber: number) => {
+    const next = new Set(selectedRowNumbers);
+    if (next.has(rowNumber)) next.delete(rowNumber);
+    else next.add(rowNumber);
+    setSelectedRowNumbers(next);
+  };
 
   return (
     <div className="space-y-6">
@@ -625,6 +677,70 @@ export const ImportView: React.FC = () => {
                 </div>
               </div>
 
+              {/* Batch Classification Bar when rows are checked */}
+              {selectedRowNumbers.size > 0 && (
+                <div className="px-5 py-3 border-b border-blue-200 bg-blue-50/70 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-blue-900">
+                      <CheckSquare className="w-4 h-4 text-blue-700" />
+                      Đã tích chọn <span className="num">{selectedRowNumbers.size}</span> dòng:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => applyLineTypeToRows(selectedRowNumbers, 'INVENTORY')}
+                      className="px-2.5 py-1.5 rounded-md bg-white border border-blue-300 text-blue-900 font-medium hover:bg-blue-100 whitespace-nowrap"
+                    >
+                      Đổi sang Hàng tồn kho
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyLineTypeToRows(selectedRowNumbers, 'EXPENSE')}
+                      className="px-2.5 py-1.5 rounded-md bg-white border border-amber-300 text-amber-900 font-medium hover:bg-amber-50 whitespace-nowrap"
+                    >
+                      Đổi sang Chi phí, dùng ngay
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyLineTypeToRows(selectedRowNumbers, 'SERVICE')}
+                      className="px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-slate-800 font-medium hover:bg-slate-100 whitespace-nowrap"
+                    >
+                      Đổi sang Dịch vụ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyLineTypeToRows(selectedRowNumbers, 'NOTE')}
+                      className="px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 whitespace-nowrap"
+                    >
+                      Đổi sang Ghi chú
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBatchRememberChange(true)}
+                      className="px-2 py-1.5 text-[11px] font-medium text-blue-800 hover:underline whitespace-nowrap"
+                    >
+                      Ghi nhớ tất cả
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRowNumbers(new Set())}
+                      className="px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                    >
+                      Bỏ chọn
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={committing || preview.summary.validInvoices === 0}
+                    onClick={() => void handleCommit()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50 self-start xl:self-auto whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Ghi sổ ngay ({preview.summary.validInvoices} HĐ hợp lệ)
+                  </button>
+                </div>
+              )}
+
               {/* Preview Data Grid */}
               <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
                 <table className="w-full text-xs border-collapse">
@@ -635,7 +751,18 @@ export const ImportView: React.FC = () => {
                       <th className="text-left font-medium px-3 py-2.5 min-w-[210px]">Tên hàng / Diễn giải</th>
                       <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">SL / ĐVT</th>
                       <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Tiền hàng / Thuế</th>
-                      <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">Phân loại dòng</th>
+                      <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={allVisibleSelected}
+                            onChange={toggleSelectAllVisible}
+                            className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                            title="Tích chọn tất cả các dòng đang hiển thị để đổi phân loại hàng loạt"
+                          />
+                          <span>Phân loại dòng</span>
+                        </label>
+                      </th>
                       <th className="text-left font-medium px-3 py-2.5 whitespace-nowrap">
                         {dataset.company.referenceLabel}
                       </th>
@@ -646,10 +773,13 @@ export const ImportView: React.FC = () => {
                   <tbody className="divide-y divide-slate-100">
                     {filteredPreviewLines.map((line) => {
                       const rowHasError = line.errors.length > 0 || line.isLockedPeriod;
+                      const isRowSelected = selectedRowNumbers.has(line.rowNumber);
                       const rowBg = rowHasError
                         ? 'bg-red-50/50'
                         : line.isDuplicateInvoice
                         ? 'bg-amber-50/50'
+                        : isRowSelected
+                        ? 'bg-blue-50/40'
                         : 'hover:bg-slate-50/70';
 
                       return (
@@ -700,20 +830,29 @@ export const ImportView: React.FC = () => {
                             <div className="num text-slate-500">Thuế: {formatVND(line.taxAmount)}</div>
                           </td>
                           <td className="px-3 py-2 align-top">
-                            <select
-                              value={line.lineType}
-                              onChange={(e) =>
-                                handleLineTypeChange(line.rowNumber, e.target.value as LineType)
-                              }
-                              className="text-xs border border-slate-300 rounded px-2 py-1 bg-white text-slate-900 focus:outline-none focus:border-blue-600"
-                            >
-                              {(Object.keys(LINE_TYPE_LABELS) as LineType[]).map((lt) => (
-                                <option key={lt} value={lt}>
-                                  {LINE_TYPE_LABELS[lt]}
-                                </option>
-                              ))}
-                            </select>
-                            <label className="mt-1 flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={isRowSelected}
+                                onChange={() => toggleSelectRow(line.rowNumber)}
+                                aria-label={`Chọn dòng ${line.rowNumber}`}
+                                className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0"
+                              />
+                              <select
+                                value={line.lineType}
+                                onChange={(e) =>
+                                  handleLineTypeChange(line.rowNumber, e.target.value as LineType)
+                                }
+                                className="text-xs border border-slate-300 rounded px-2 py-1 bg-white text-slate-900 focus:outline-none focus:border-blue-600"
+                              >
+                                {(Object.keys(LINE_TYPE_LABELS) as LineType[]).map((lt) => (
+                                  <option key={lt} value={lt}>
+                                    {LINE_TYPE_LABELS[lt]}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <label className="mt-1 ml-5 flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={line.rememberRule}

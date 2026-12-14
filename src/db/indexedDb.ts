@@ -16,10 +16,12 @@ import {
   ProductAlias,
   StockAdjustment,
   TaxInvoiceRecord,
+  UiAppearanceSettings,
   UomConversion,
 } from '../types/inventory';
 import { createDefaultCompany } from '../utils/industryPresets';
 import { createId, normalizeMatchKey, normalizeSpaces } from '../utils/normalize';
+import { sanitizeUiAppearance } from '../utils/uiAppearance';
 
 const DB_NAME = 'SoKhoVietDB';
 const DB_VERSION = 3;
@@ -197,6 +199,16 @@ export async function saveCompany(company: CompanyProfile): Promise<void> {
   await db.put('companies', company);
 }
 
+export async function saveCompaniesBulk(companies: CompanyProfile[]): Promise<void> {
+  if (companies.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('companies', 'readwrite');
+  for (const c of companies) {
+    await tx.objectStore('companies').put(c);
+  }
+  await tx.done;
+}
+
 export async function deleteCompanyAndData(companyId: string): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(
@@ -357,6 +369,32 @@ export async function saveProduct(product: Product): Promise<void> {
   await db.put('products', product);
 }
 
+export async function saveProductsBulk(products: Product[]): Promise<void> {
+  if (products.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('products', 'readwrite');
+  for (const p of products) {
+    await tx.objectStore('products').put(p);
+  }
+  await tx.done;
+}
+
+export async function importProductsAndAliasesBulk(
+  products: Product[],
+  aliases: ProductAlias[]
+): Promise<void> {
+  if (products.length === 0 && aliases.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction(['products', 'productAliases'], 'readwrite');
+  for (const p of products) {
+    await tx.objectStore('products').put(p);
+  }
+  for (const a of aliases) {
+    await tx.objectStore('productAliases').put(a);
+  }
+  await tx.done;
+}
+
 export async function deleteProduct(productId: string): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(['products', 'productAliases', 'uomConversions', 'openingBalances'], 'readwrite');
@@ -367,6 +405,22 @@ export async function deleteProduct(productId: string): Promise<void> {
   for (const k of uomKeys) await tx.objectStore('uomConversions').delete(k);
   const obKeys = await tx.objectStore('openingBalances').index('by-product').getAllKeys(productId);
   for (const k of obKeys) await tx.objectStore('openingBalances').delete(k);
+  await tx.done;
+}
+
+export async function deleteProductsBulk(productIds: string[]): Promise<void> {
+  if (productIds.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction(['products', 'productAliases', 'uomConversions', 'openingBalances'], 'readwrite');
+  for (const productId of productIds) {
+    await tx.objectStore('products').delete(productId);
+    const aliasKeys = await tx.objectStore('productAliases').index('by-product').getAllKeys(productId);
+    for (const k of aliasKeys) await tx.objectStore('productAliases').delete(k);
+    const uomKeys = await tx.objectStore('uomConversions').index('by-product').getAllKeys(productId);
+    for (const k of uomKeys) await tx.objectStore('uomConversions').delete(k);
+    const obKeys = await tx.objectStore('openingBalances').index('by-product').getAllKeys(productId);
+    for (const k of obKeys) await tx.objectStore('openingBalances').delete(k);
+  }
   await tx.done;
 }
 
@@ -552,8 +606,12 @@ export async function exportBackup(companyId?: string): Promise<BackupPayload> {
     if (ds) datasets.push(ds);
   }
 
-  const proxyMeta = await db.get('appMeta', 'gdtProxyConfig');
+  const [proxyMeta, uiMeta] = await Promise.all([
+    db.get('appMeta', 'gdtProxyConfig'),
+    db.get('appMeta', 'uiAppearance'),
+  ]);
   const savedProxy = proxyMeta?.value as GdtProxyConfig | undefined;
+  const savedUi = uiMeta?.value as UiAppearanceSettings | undefined;
 
   return {
     appName: 'QuanLyDoanhNghiep',
@@ -569,6 +627,7 @@ export async function exportBackup(companyId?: string): Promise<BackupPayload> {
           },
         }
       : {}),
+    ...(savedUi ? { uiAppearance: sanitizeUiAppearance(savedUi) } : {}),
   };
 }
 
@@ -661,6 +720,14 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
         mode: safeCustomUrl ? payload.gdtProxyConfig.mode : 'BUILTIN_PROXY',
         customProxyUrl: safeCustomUrl,
       },
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  if (payload.uiAppearance && typeof payload.uiAppearance === 'object') {
+    await db.put('appMeta', {
+      key: 'uiAppearance',
+      value: sanitizeUiAppearance(payload.uiAppearance),
       updatedAt: new Date().toISOString(),
     });
   }

@@ -6,16 +6,22 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --app-bg: #f8fafc;
+  --app-font-sans: "Public Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --app-font-size: 14px;
+}
+
 @layer base {
   html {
-    font-family: var(--font-sans);
-    font-size: 14px;
+    font-family: var(--app-font-sans);
+    font-size: var(--app-font-size);
     color: #0f172a;
-    background-color: #f8fafc;
+    background-color: var(--app-bg);
   }
 
   h1, h2, h3, h4 {
-    font-family: var(--font-display);
+    font-family: var(--app-font-sans);
     text-wrap: balance;
   }
 }

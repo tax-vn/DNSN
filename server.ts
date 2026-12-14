@@ -154,7 +154,7 @@ async function startServer() {
     res.json({
       ok: true,
       mode: 'BUILTIN_PROXY',
-      version: 5,
+      version: 6,
       target: 'https://hoadondientu.gdt.gov.vn/api',
     });
   });
@@ -326,7 +326,7 @@ async function startServer() {
     }
   });
 
-  // 7. Query Form 04/SS-HĐĐT error notices & related replacement/adjustment invoices from GDT
+  // 7. Query real Form 04/SS-HĐĐT error notices & related replacement/adjustment invoices from GDT
   app.get('/api/gdt/notice-04', async (req, res) => {
     const auth = extractBearer(req);
     if (!auth) {
@@ -353,25 +353,76 @@ async function startServer() {
     const params = new URLSearchParams({ nbmst, khhdon, shdon, khmshdon });
     const detailPath = `${sco ? '/sco-query/invoices/detail' : '/query/invoices/detail'}?${params.toString()}`;
     const relatedPath = `${sco ? '/sco-query/invoices/related-invoices' : '/query/invoices/related-invoices'}?${params.toString()}`;
+    const noticeSearch = `mst==${nbmst}`;
+    const noticesPath = `${sco ? '/sco-query/notices' : '/query/notices'}?sort=ntbao:desc&size=20&search=${encodeURIComponent(noticeSearch)}`;
 
     try {
-      const [detailRes, relatedRes] = await Promise.all([
+      const [detailRes, relatedRes, noticesRes] = await Promise.all([
         fetchGdt(detailPath, { method: 'GET', headers: buildGdtHeaders(auth) }),
         fetchGdt(relatedPath, { method: 'GET', headers: buildGdtHeaders(auth) }).catch(() => null),
+        fetchGdt(noticesPath, { method: 'GET', headers: buildGdtHeaders(auth) }).catch(() => null),
       ]);
 
-      if (detailRes.status === 401 || relatedRes?.status === 401) {
+      if (detailRes.status === 401 || relatedRes?.status === 401 || noticesRes?.status === 401) {
         res.status(401).json({ error: 'Phiên đăng nhập Tổng cục Thuế đã hết hạn.' });
         return;
       }
 
       const detailJson = detailRes.ok ? await detailRes.json().catch(() => null) : null;
       const relatedJson = relatedRes && relatedRes.ok ? await relatedRes.json().catch(() => null) : null;
+      const noticesJson = noticesRes && noticesRes.ok ? await noticesRes.json().catch(() => null) : null;
+
+      // If GDT returned a real notice matching this invoice and it has an id, attempt to fetch genuine notice XML
+      let noticeXml: string | null = null;
+      const noticeRows: Record<string, unknown>[] = Array.isArray(noticesJson)
+        ? (noticesJson as Record<string, unknown>[])
+        : Array.isArray((noticesJson as { datas?: unknown[] } | null)?.datas)
+        ? ((noticesJson as { datas: Record<string, unknown>[] }).datas)
+        : [];
+
+      const normShdon = shdon.replace(/^0+/, '') || shdon;
+      const normKhhdon = khhdon.toUpperCase();
+      const matchedNotice = noticeRows.find((n) => {
+        const items = Array.isArray(n.hdss)
+          ? (n.hdss as Record<string, unknown>[])
+          : Array.isArray(n.dshdon)
+          ? (n.dshdon as Record<string, unknown>[])
+          : Array.isArray(n.cttbss)
+          ? (n.cttbss as Record<string, unknown>[])
+          : [n];
+        return items.some((it) => {
+          const sNo = String(it.shdon ?? '').trim();
+          const sSer = String(it.khhdon ?? '').trim().toUpperCase();
+          const sNoNorm = sNo.replace(/^0+/, '') || sNo;
+          return sNoNorm === normShdon && (!sSer || sSer === normKhhdon || normKhhdon.endsWith(sSer));
+        });
+      });
+
+      const noticeId = matchedNotice?.id ? String(matchedNotice.id).trim() : '';
+      if (noticeId && /^[A-Za-z0-9._\-]{1,80}$/.test(noticeId)) {
+        try {
+          const exportPath = `${sco ? '/sco-query/notices/export-xml' : '/query/notices/export-xml'}?id=${encodeURIComponent(noticeId)}`;
+          const xmlRes = await fetchGdt(exportPath, {
+            method: 'GET',
+            headers: buildGdtHeaders(auth, { Accept: 'application/xml, text/xml, application/zip, */*' }),
+          });
+          if (xmlRes.ok) {
+            const rawText = await xmlRes.text();
+            if (rawText.trim().startsWith('<')) {
+              noticeXml = rawText;
+            }
+          }
+        } catch {
+          // Optional genuine notice XML export — never fabricate fallback XML
+        }
+      }
 
       res.json({
         ok: true,
         detail: detailJson,
         related: relatedJson,
+        notices: matchedNotice ? [matchedNotice] : [],
+        noticeXml,
       });
     } catch (err) {
       handleUpstreamError(res, err);
@@ -477,7 +528,7 @@ async function startServer() {
         return;
       }
       res.status(422).json({
-        error: 'Không thể tải trực tiếp PDF từ cổng nhà cung cấp (sẽ chuyển sang bản thể hiện TT78).',
+        error: 'Không thể tải trực tiếp file PDF gốc từ cổng nhà cung cấp hóa đơn điện tử (có thể yêu cầu xác nhận Captcha trên cổng NCC).',
         requiresPortal: true,
       });
     } finally {

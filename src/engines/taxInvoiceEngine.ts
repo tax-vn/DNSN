@@ -23,7 +23,6 @@ import {
   buildTaxInvoicePdfFileName,
   extractProviderInfoFromXmlDoc,
   generateNotice04PdfBlob,
-  generateNotice04Xml,
   getNotice04NatureLabel,
   getTaxInvoicePdfSubFolder,
 } from '../utils/invoiceProviderAndNotice';
@@ -34,27 +33,79 @@ import {
   normalizeMatchKey,
   normalizeSpaces,
   normalizeUnit,
+  parseVietnamInvoiceDate,
 } from '../utils/normalize';
 
-function getFirstTagText(parent: Element | Document | null, tagNames: string[]): string {
+function localNameOf(el: Element): string {
+  return (el.localName || el.nodeName.replace(/^[^:]+:/, '')).toLowerCase();
+}
+
+function findElementsByLocalName(parent: Element | Document | null, tagName: string): Element[] {
+  if (!parent) return [];
+  const target = tagName.toLowerCase();
+  const all = parent.getElementsByTagName('*');
+  const result: Element[] = [];
+  for (let i = 0; i < all.length; i++) {
+    if (localNameOf(all[i]) === target) result.push(all[i]);
+  }
+  return result;
+}
+
+function getDirectChildElement(parent: Element | Document | null, tagNames: string[]): Element | null {
+  if (!parent) return null;
+  const targets = tagNames.map((t) => t.toLowerCase());
+  // 1. Strictly search direct element children first (avoids matching nested <TTHDLQuan>/<NLHDCLQuan> or <SigningTime>)
+  if (parent instanceof Element) {
+    for (const target of targets) {
+      for (let i = 0; i < parent.children.length; i++) {
+        const child = parent.children[i];
+        if (localNameOf(child) === target) return child;
+      }
+    }
+  }
+  // 2. Fallback: namespace-agnostic descendant lookup (e.g. when wrapped in <TDiep><DLieu><HDon>)
+  const all = parent.getElementsByTagName('*');
+  for (const target of targets) {
+    for (let i = 0; i < all.length; i++) {
+      if (localNameOf(all[i]) === target) return all[i];
+    }
+  }
+  return null;
+}
+
+function getDirectChildText(parent: Element | null, tagNames: string[]): string {
   if (!parent) return '';
-  for (const tag of tagNames) {
-    const els = parent.getElementsByTagName(tag);
-    if (els.length > 0) {
-      const txt = els[0].textContent?.trim();
-      if (txt) return txt;
+  const targets = tagNames.map((t) => t.toLowerCase());
+  for (const target of targets) {
+    for (let i = 0; i < parent.children.length; i++) {
+      const child = parent.children[i];
+      if (localNameOf(child) === target) {
+        const txt = child.textContent?.trim();
+        if (txt) return txt;
+      }
     }
   }
   return '';
 }
 
-function getDirectChildElement(parent: Element | Document | null, tagNames: string[]): Element | null {
-  if (!parent) return null;
-  for (const tag of tagNames) {
-    const els = parent.getElementsByTagName(tag);
-    if (els.length > 0) return els[0];
+function getFirstTagText(parent: Element | Document | null, tagNames: string[]): string {
+  if (!parent) return '';
+  // Prefer direct child text when parent is an Element to prevent matching nested tags
+  if (parent instanceof Element) {
+    const direct = getDirectChildText(parent, tagNames);
+    if (direct) return direct;
   }
-  return null;
+  const all = parent.getElementsByTagName('*');
+  for (const tag of tagNames) {
+    const target = tag.toLowerCase();
+    for (let i = 0; i < all.length; i++) {
+      if (localNameOf(all[i]) === target) {
+        const txt = all[i].textContent?.trim();
+        if (txt) return txt;
+      }
+    }
+  }
+  return '';
 }
 
 function toDecStr(raw: string): string {
@@ -88,11 +139,29 @@ function mapTchatCodeToNature(code: number): string {
 }
 
 function parseXmlInvoiceDate(raw: string): string {
-  const s = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const dmy = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
-  return '';
+  return parseVietnamInvoiceDate(raw);
+}
+
+/**
+ * Extract the legally authoritative invoice date (<TTChung>/<NLap>) from raw GDT Circular 78 XML.
+ * Returns empty string if XML cannot be parsed or lacks <NLap>.
+ */
+export function extractInvoiceDateFromRawXml(xmlText: string): string {
+  if (!xmlText || !xmlText.trim()) return '';
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xmlText, 'text/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) return '';
+    const hDon = getDirectChildElement(doc, ['HDon']) ?? doc.documentElement;
+    const dlHDon = getDirectChildElement(hDon, ['DLHDon']) ?? hDon;
+    const ttChung = getDirectChildElement(dlHDon, ['TTChung']);
+    const rawDate =
+      getDirectChildText(ttChung, ['NLap', 'TDLap', 'NgayLap']) ||
+      getFirstTagText(ttChung, ['NLap', 'TDLap']);
+    return parseXmlInvoiceDate(rawDate);
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -111,17 +180,21 @@ export function parseSingleInvoiceXml(
     throw new Error('Cấu trúc XML không hợp lệ hoặc bị hỏng.');
   }
 
-  const dlHDon = getDirectChildElement(doc, ['DLHDon', 'HDon']) ?? doc.documentElement;
+  const hDon = getDirectChildElement(doc, ['HDon']) ?? doc.documentElement;
+  const dlHDon = getDirectChildElement(hDon, ['DLHDon']) ?? hDon;
   const ttChung = getDirectChildElement(dlHDon, ['TTChung']);
   const ndHDon = getDirectChildElement(dlHDon, ['NDHDon']) ?? dlHDon;
   const nBan = getDirectChildElement(ndHDon, ['NBan']);
   const nMua = getDirectChildElement(ndHDon, ['NMua']);
   const tToan = getDirectChildElement(ndHDon, ['TToan']);
 
-  const templateCode = getFirstTagText(ttChung, ['KHMSHDon', 'MSHDon']) || '1';
-  const serialNo = getFirstTagText(ttChung, ['KHHDon']).toUpperCase();
-  const invoiceNo = getFirstTagText(ttChung, ['SHDon']);
-  const invoiceDate = parseXmlInvoiceDate(getFirstTagText(ttChung, ['NLap']));
+  const templateCode = getDirectChildText(ttChung, ['KHMSHDon', 'MSHDon']) || getFirstTagText(ttChung, ['KHMSHDon', 'MSHDon']) || '1';
+  const serialNo = (getDirectChildText(ttChung, ['KHHDon']) || getFirstTagText(ttChung, ['KHHDon'])).toUpperCase();
+  const invoiceNo = getDirectChildText(ttChung, ['SHDon']) || getFirstTagText(ttChung, ['SHDon']);
+  const rawInvoiceDate =
+    getDirectChildText(ttChung, ['NLap', 'TDLap', 'NgayLap']) ||
+    getFirstTagText(ttChung, ['NLap', 'TDLap']);
+  const invoiceDate = parseXmlInvoiceDate(rawInvoiceDate);
 
   if (!invoiceNo && !serialNo) {
     throw new Error('File XML không chứa thẻ thông tin hóa đơn chuẩn Nghị định 123 (TTChung / SHDon).');
@@ -173,8 +246,8 @@ export function parseSingleInvoiceXml(
     gdtNote = refNo ? `Điều chỉnh cho HĐ ${refSer}-${refNo}` : 'Hóa đơn điều chỉnh';
   }
 
-  // Parse itemized lines <DSHHDVu><HHDVu>
-  const hhNodes = Array.from(ndHDon.getElementsByTagName('HHDVu'));
+  // Parse itemized lines <DSHHDVu><HHDVu> (namespace-agnostic)
+  const hhNodes = findElementsByLocalName(ndHDon, 'HHDVu');
   const lines: TaxInvoiceLineItem[] = hhNodes.map((node, idx) => {
     const tchatCode = Number(getFirstTagText(node, ['TChat'])) || 1;
     const itemCode = normalizeSpaces(getFirstTagText(node, ['MHHDVu']));
@@ -188,7 +261,7 @@ export function parseSingleInvoiceXml(
     // Check explicit TThue or TTKhac/TTin for line VAT
     let taxAmount = toDecStr(getFirstTagText(node, ['TThue']));
     if (D(taxAmount).isZero()) {
-      const ttinNodes = Array.from(node.getElementsByTagName('TTin'));
+      const ttinNodes = findElementsByLocalName(node, 'TTin');
       for (const t of ttinNodes) {
         const field = normalizeMatchKey(getFirstTagText(t, ['TTruong']));
         if (field.includes('tien thue') || field === 'tthue' || field === 'vatamount') {
@@ -953,8 +1026,8 @@ export function downloadBlobFile(blob: Blob, fileName: string): void {
 }
 
 /**
- * Package Form 04/SS-HĐĐT files (both XML & PDF per invoice plus a combined summary XML/PDF)
- * into a single ZIP archive when no local backup folder is connected.
+ * Package ONLY genuine GDT Form 04/SS-HĐĐT records into a ZIP archive when no local backup folder is connected.
+ * NEVER fabricates fake XML files — only includes genuine rawNoticeXml returned from GDT alongside PDF summary.
  */
 export async function downloadNotice04BundleZip(params: {
   invoices: TaxInvoiceRecord[];
@@ -962,21 +1035,15 @@ export async function downloadNotice04BundleZip(params: {
   taxpayerMst: string;
 }): Promise<number> {
   const { invoices, taxpayerName, taxpayerMst } = params;
-  if (invoices.length === 0) return 0;
+  const genuine = invoices.filter((inv) => Boolean(inv.notice04?.hasNotice));
+  if (genuine.length === 0) return 0;
 
   const zip = new JSZip();
   const safeRootMst = (taxpayerMst || '').trim().replace(/[^A-Za-z0-9-]/g, '');
   const dirPrefix = safeRootMst ? `${safeRootMst}/Mau04_TBSS` : 'Mau04_TBSS';
   const used = new Set<string>();
 
-  for (const inv of invoices) {
-    const xmlStr =
-      inv.notice04?.rawNoticeXml ||
-      generateNotice04Xml({
-        invoices: [inv],
-        taxpayerName: inv.sellerName || taxpayerName,
-        taxpayerMst: inv.sellerMst || taxpayerMst,
-      });
+  for (const inv of genuine) {
     const pdfBlob = generateNotice04PdfBlob({
       invoices: [inv],
       taxpayerName: inv.sellerName || taxpayerName,
@@ -988,22 +1055,22 @@ export async function downloadNotice04BundleZip(params: {
     let xmlPath = `${dirPrefix}/${xmlName}`;
     let pdfPath = `${dirPrefix}/${pdfName}`;
     let dup = 2;
-    while (used.has(xmlPath)) {
+    while (used.has(pdfPath)) {
       xmlPath = `${dirPrefix}/${xmlName.replace(/\.xml$/i, '')}_${dup}.xml`;
       pdfPath = `${dirPrefix}/${pdfName.replace(/\.pdf$/i, '')}_${dup}.pdf`;
       dup++;
     }
-    used.add(xmlPath);
-    zip.file(xmlPath, xmlStr);
+    used.add(pdfPath);
+    if (inv.notice04?.rawNoticeXml) {
+      zip.file(xmlPath, inv.notice04.rawNoticeXml);
+    }
     zip.file(pdfPath, pdfBlob);
   }
 
-  // Also include a combined Form 04/SS-HĐĐT summary XML & PDF if multiple invoices selected
-  if (invoices.length > 1) {
+  // Also include a combined Form 04/SS-HĐĐT summary PDF if multiple genuine notices exist
+  if (genuine.length > 1) {
     const stamp = new Date().toISOString().slice(0, 10);
-    const combinedXml = generateNotice04Xml({ invoices, taxpayerName, taxpayerMst });
-    const combinedPdf = generateNotice04PdfBlob({ invoices, taxpayerName, taxpayerMst });
-    zip.file(`${dirPrefix}/04SS_TongHop_${safeRootMst || 'DN'}_${stamp}.xml`, combinedXml);
+    const combinedPdf = generateNotice04PdfBlob({ invoices: genuine, taxpayerName, taxpayerMst });
     zip.file(`${dirPrefix}/04SS_TongHop_${safeRootMst || 'DN'}_${stamp}.pdf`, combinedPdf);
   }
 
@@ -1013,7 +1080,7 @@ export async function downloadNotice04BundleZip(params: {
     zipBlob,
     safeRootMst ? `Mau04_TBSS_${safeRootMst}_${stamp}.zip` : `Mau04_TBSS_${stamp}.zip`
   );
-  return invoices.length;
+  return genuine.length;
 }
 
 /**
