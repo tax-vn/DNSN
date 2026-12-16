@@ -911,20 +911,6 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                 {invoice.amountInWords || `${formatVndInWords(invoice.totalPayment)}.`}
               </span>
             </div>
-
-            {invoice.extraFields && invoice.extraFields.length > 0 && (
-              <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 text-[11px] space-y-1">
-                <div className="font-semibold text-slate-600">Thông tin bổ sung trên hóa đơn</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-                  {invoice.extraFields.map((ef, idx) => (
-                    <div key={`${ef.label}-${idx}`} className="text-slate-700">
-                      <span className="text-slate-500">{ef.label}:</span>{' '}
-                      <span className="font-medium text-slate-900">{ef.value}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Official E-Invoice Digital Signatures Block (Buyer / Seller / Tax Authority) */}
