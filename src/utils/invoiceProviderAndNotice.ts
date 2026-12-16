@@ -5,7 +5,7 @@ import {
   TaxInvoiceProviderInfo,
   TaxInvoiceRecord,
 } from '../types/inventory';
-import { formatQty, formatVND } from './decimal';
+import { D, formatQty, formatVND } from './decimal';
 import { formatDisplayDate, normalizeSpaces, parseVietnamInvoiceDate } from './normalize';
 
 interface ProviderRegistryEntry {
@@ -1019,16 +1019,95 @@ function getStatusBannerText(invoice: TaxInvoiceRecord): { bg: string; border: s
   }
 }
 
+function getDirectChildXmlText(parent: Element | null, tagNames: string[]): string {
+  if (!parent) return '';
+  const targets = tagNames.map((t) => t.toLowerCase());
+  for (const target of targets) {
+    for (let i = 0; i < parent.children.length; i++) {
+      const child = parent.children[i];
+      const ln = (child.localName || child.nodeName.replace(/^[^:]+:/, '')).toLowerCase();
+      if (ln === target) {
+        const txt = child.textContent?.trim();
+        if (txt) return txt;
+      }
+    }
+  }
+  return '';
+}
+
+function hydrateInvoiceFieldsFromRawXmlForPdf(raw: TaxInvoiceRecord): TaxInvoiceRecord {
+  if (!raw.rawXml || !raw.rawXml.trim()) return raw;
+  try {
+    const doc = new DOMParser().parseFromString(raw.rawXml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) return raw;
+    const dlHDon = findFirstXmlElByLocalName(doc, 'DLHDon') ?? doc.documentElement;
+    const ttChung = findFirstXmlElByLocalName(dlHDon, 'TTChung');
+    const ndHDon = findFirstXmlElByLocalName(dlHDon, 'NDHDon') ?? dlHDon;
+    const nBan = findFirstXmlElByLocalName(ndHDon, 'NBan');
+    const nMua = findFirstXmlElByLocalName(ndHDon, 'NMua');
+    const tToan = findFirstXmlElByLocalName(ndHDon, 'TToan');
+
+    const xmlBuyerOrg = normalizeSpaces(getDirectChildXmlText(nMua, ['Ten']));
+    const xmlBuyerPerson = normalizeSpaces(getDirectChildXmlText(nMua, ['HVTNMHang', 'TenNMua'])) || undefined;
+    const buyerPersonName = raw.buyerPersonName || xmlBuyerPerson;
+    const buyerName = raw.buyerName || xmlBuyerOrg || buyerPersonName || '';
+
+    return {
+      ...raw,
+      invoiceTitle: raw.invoiceTitle || normalizeSpaces(getDirectChildXmlText(ttChung, ['THDon'])) || undefined,
+      paymentMethod: raw.paymentMethod || normalizeSpaces(getDirectChildXmlText(ttChung, ['HTTToan'])) || undefined,
+      currencyCode:
+        raw.currencyCode || normalizeSpaces(getDirectChildXmlText(ttChung, ['DVTTe'])).toUpperCase() || undefined,
+      exchangeRate: raw.exchangeRate || normalizeSpaces(getDirectChildXmlText(ttChung, ['TGia'])) || undefined,
+      sellerName: raw.sellerName || normalizeSpaces(getDirectChildXmlText(nBan, ['Ten'])) || '',
+      sellerAddress: raw.sellerAddress || normalizeSpaces(getDirectChildXmlText(nBan, ['DChi'])) || undefined,
+      sellerPhone: raw.sellerPhone || normalizeSpaces(getDirectChildXmlText(nBan, ['SDThoai'])) || undefined,
+      sellerEmail: raw.sellerEmail || normalizeSpaces(getDirectChildXmlText(nBan, ['DCTDTu'])) || undefined,
+      sellerBankAccount: raw.sellerBankAccount || normalizeSpaces(getDirectChildXmlText(nBan, ['STKNHang'])) || undefined,
+      sellerBankName: raw.sellerBankName || normalizeSpaces(getDirectChildXmlText(nBan, ['TNHang'])) || undefined,
+      sellerFax: raw.sellerFax || normalizeSpaces(getDirectChildXmlText(nBan, ['Fax'])) || undefined,
+      sellerWebsite: raw.sellerWebsite || normalizeSpaces(getDirectChildXmlText(nBan, ['Website'])) || undefined,
+      buyerMst: raw.buyerMst || normalizeSpaces(getDirectChildXmlText(nMua, ['MST'])) || '',
+      buyerName,
+      buyerPersonName,
+      buyerAddress: raw.buyerAddress || normalizeSpaces(getDirectChildXmlText(nMua, ['DChi'])) || undefined,
+      buyerCustomerCode: raw.buyerCustomerCode || normalizeSpaces(getDirectChildXmlText(nMua, ['MKHang'])) || undefined,
+      buyerIdNumber:
+        raw.buyerIdNumber ||
+        normalizeSpaces(getDirectChildXmlText(nMua, ['CCCDan', 'SHChieu', 'SGTTo'])) ||
+        undefined,
+      buyerBudgetCode:
+        raw.buyerBudgetCode || normalizeSpaces(getDirectChildXmlText(nMua, ['MDVQHNSach'])) || undefined,
+      buyerPhone: raw.buyerPhone || normalizeSpaces(getDirectChildXmlText(nMua, ['SDThoai'])) || undefined,
+      buyerEmail: raw.buyerEmail || normalizeSpaces(getDirectChildXmlText(nMua, ['DCTDTu'])) || undefined,
+      buyerBankAccount: raw.buyerBankAccount || normalizeSpaces(getDirectChildXmlText(nMua, ['STKNHang'])) || undefined,
+      buyerBankName: raw.buyerBankName || normalizeSpaces(getDirectChildXmlText(nMua, ['TNHang'])) || undefined,
+      totalDiscount: raw.totalDiscount || normalizeSpaces(getDirectChildXmlText(tToan, ['TTCKTMai'])) || undefined,
+      totalFee: raw.totalFee || normalizeSpaces(getDirectChildXmlText(tToan, ['TTPhi'])) || undefined,
+      amountInWords: raw.amountInWords || normalizeSpaces(getDirectChildXmlText(tToan, ['TgTTTBChu'])) || undefined,
+    };
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * Render one Vietnamese Electronic Invoice onto 1 or more crisp A4 Canvas pages.
  */
 function renderInvoicePresentationCanvases(
-  invoice: TaxInvoiceRecord,
+  rawInvoice: TaxInvoiceRecord,
   options: InvoiceA4PdfOptions = {}
 ): HTMLCanvasElement[] {
+  const invoice = hydrateInvoiceFieldsFromRawXmlForPdf(rawInvoice);
   const showDigitalSignature = options.showDigitalSignature !== false;
   const showCqtStamp = options.showCqtStamp !== false;
   const showAmountInWords = options.showAmountInWords !== false;
+
+  const currencyCode = (invoice.currencyCode || 'VND').toUpperCase();
+  const currencySuffix = currencyCode === 'VND' ? 'đ' : currencyCode;
+  const hasForeignCurrency = currencyCode !== 'VND';
+  const hasTotalDiscount = Boolean(invoice.totalDiscount && !D(invoice.totalDiscount).isZero());
+  const hasTotalFee = Boolean(invoice.totalFee && !D(invoice.totalFee).isZero());
 
   const pages: HTMLCanvasElement[] = [];
   let { canvas, ctx } = createPageCanvas();
@@ -1065,10 +1144,11 @@ function renderInvoicePresentationCanvases(
   }
 
   // Header block
+  const invoiceHeading = (invoice.invoiceTitle || 'HÓA ĐƠN GIÁ TRỊ GIA TĂNG').toUpperCase();
   ctx.fillStyle = '#0f172a';
-  ctx.font = `700 30px ${FONT_FAMILY}`;
+  ctx.font = `700 ${invoiceHeading.length > 32 ? '24px' : '28px'} ${FONT_FAMILY}`;
   ctx.textAlign = 'left';
-  ctx.fillText('HÓA ĐƠN GIÁ TRỊ GIA TĂNG', MARGIN_X, y);
+  ctx.fillText(invoiceHeading, MARGIN_X, y);
 
   // Right metadata block
   ctx.textAlign = 'right';
@@ -1089,16 +1169,23 @@ function renderInvoicePresentationCanvases(
     y + 38
   );
   ctx.fillStyle = '#0f172a';
-  ctx.font = `600 17px ${FONT_FAMILY}`;
-  ctx.fillText(
+  ctx.font = `600 16px ${FONT_FAMILY}`;
+  const headerMetaParts: string[] = [
     `Ngày lập: ${invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—'}`,
-    MARGIN_X,
-    y + 62
+  ];
+  if (invoice.paymentMethod) {
+    headerMetaParts.push(`HTTT: ${invoice.paymentMethod}`);
+  }
+  headerMetaParts.push(
+    hasForeignCurrency && invoice.exchangeRate
+      ? `Tiền tệ: ${currencyCode} (TG: ${formatVND(invoice.exchangeRate)})`
+      : `Tiền tệ: ${currencyCode}`
   );
+  ctx.fillText(headerMetaParts.join('   ·   '), MARGIN_X, y + 63);
   if (invoice.gdtInvoiceCode) {
     ctx.fillStyle = '#475569';
     ctx.font = `500 15px ${FONT_FAMILY}`;
-    ctx.fillText(`Mã của CQT: ${invoice.gdtInvoiceCode}`, MARGIN_X, y + 86);
+    ctx.fillText(`Mã của CQT: ${invoice.gdtInvoiceCode}`, MARGIN_X, y + 87);
     y += 114;
   } else {
     y += 94;
@@ -1113,31 +1200,86 @@ function renderInvoicePresentationCanvases(
   ctx.stroke();
   y += 16;
 
-  // Seller & Buyer info boxes
+  // Seller & Buyer info boxes (complete ND123 / TT78 / ND70 fields)
   const boxGap = 20;
   const boxW = (CONTENT_W - boxGap) / 2;
+  const maxInnerW = boxW - 28;
 
-  ctx.font = `700 17px ${FONT_FAMILY}`;
-  const sellerNameLines = wrapCanvasText(ctx, invoice.sellerName || '—', boxW - 28);
-  const buyerNameLines = wrapCanvasText(ctx, invoice.buyerName || '—', boxW - 28);
-  ctx.font = `400 15px ${FONT_FAMILY}`;
-  const sellerAddrLines = invoice.sellerAddress
-    ? wrapCanvasText(ctx, `Địa chỉ: ${invoice.sellerAddress}`, boxW - 28)
-    : [];
-  const buyerAddrLines = invoice.buyerAddress
-    ? wrapCanvasText(ctx, `Địa chỉ: ${invoice.buyerAddress}`, boxW - 28)
-    : [];
+  const displayBuyerOrg =
+    invoice.buyerName && invoice.buyerName !== invoice.buyerPersonName ? invoice.buyerName : '';
+  const displayBuyerPerson = invoice.buyerPersonName || '';
+  const buyerHeadingText = displayBuyerOrg || displayBuyerPerson || invoice.buyerName || '—';
 
-  const sellerBoxH = 64 + sellerNameLines.length * 22 + sellerAddrLines.length * 20;
-  const buyerBoxH = 64 + buyerNameLines.length * 22 + buyerAddrLines.length * 20;
-  const infoBoxH = Math.max(sellerBoxH, buyerBoxH, 122);
+  const buildPartyDetailLines = (items: string[]): string[] => {
+    ctx.font = `400 14px ${FONT_FAMILY}`;
+    const out: string[] = [];
+    for (const rawItem of items) {
+      if (!rawItem) continue;
+      out.push(...wrapCanvasText(ctx, rawItem, maxInnerW));
+    }
+    return out;
+  };
+
+  ctx.font = `700 16px ${FONT_FAMILY}`;
+  const sellerNameLines = wrapCanvasText(ctx, invoice.sellerName || '—', maxInnerW);
+  const buyerNameLines = wrapCanvasText(ctx, buyerHeadingText, maxInnerW);
+
+  const sellerExtraItems: string[] = [];
+  if (invoice.sellerAddress) sellerExtraItems.push(`Địa chỉ: ${invoice.sellerAddress}`);
+  const sellerContacts = [
+    invoice.sellerPhone ? `ĐT: ${invoice.sellerPhone}` : '',
+    invoice.sellerFax ? `Fax: ${invoice.sellerFax}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (sellerContacts) sellerExtraItems.push(sellerContacts);
+  if (invoice.sellerEmail) sellerExtraItems.push(`Email: ${invoice.sellerEmail}`);
+  if (invoice.sellerWebsite) sellerExtraItems.push(`Website: ${invoice.sellerWebsite}`);
+  if (invoice.sellerBankAccount || invoice.sellerBankName) {
+    sellerExtraItems.push(
+      `STK: ${invoice.sellerBankAccount || '—'}${invoice.sellerBankName ? ` — ${invoice.sellerBankName}` : ''}`
+    );
+  }
+
+  const buyerExtraItems: string[] = [];
+  if (displayBuyerOrg && displayBuyerPerson) {
+    buyerExtraItems.push(`Họ tên người mua hàng: ${displayBuyerPerson}`);
+  } else if (!displayBuyerOrg && displayBuyerPerson) {
+    buyerExtraItems.push('Họ và tên người mua hàng (Cá nhân)');
+  }
+  if (invoice.buyerIdNumber) buyerExtraItems.push(`CCCD / Hộ chiếu: ${invoice.buyerIdNumber}`);
+  if (invoice.buyerCustomerCode) buyerExtraItems.push(`Mã khách hàng: ${invoice.buyerCustomerCode}`);
+  if (invoice.buyerBudgetCode) buyerExtraItems.push(`Mã ĐVQHNS: ${invoice.buyerBudgetCode}`);
+  if (invoice.buyerAddress) buyerExtraItems.push(`Địa chỉ: ${invoice.buyerAddress}`);
+  const buyerContacts = [
+    invoice.buyerPhone ? `ĐT: ${invoice.buyerPhone}` : '',
+    invoice.buyerEmail ? `Email: ${invoice.buyerEmail}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (buyerContacts) buyerExtraItems.push(buyerContacts);
+  if (invoice.buyerBankAccount || invoice.buyerBankName) {
+    buyerExtraItems.push(
+      `STK: ${invoice.buyerBankAccount || '—'}${invoice.buyerBankName ? ` — ${invoice.buyerBankName}` : ''}`
+    );
+  }
+  if (invoice.paymentMethod) {
+    buyerExtraItems.push(`Hình thức thanh toán: ${invoice.paymentMethod}`);
+  }
+
+  const sellerDetailLines = buildPartyDetailLines(sellerExtraItems);
+  const buyerDetailLines = buildPartyDetailLines(buyerExtraItems);
+
+  const sellerBoxH = 66 + sellerNameLines.length * 22 + sellerDetailLines.length * 19;
+  const buyerBoxH = 66 + buyerNameLines.length * 22 + buyerDetailLines.length * 19;
+  const infoBoxH = Math.max(sellerBoxH, buyerBoxH, 126);
 
   const drawPartyBox = (
     bx: number,
     title: string,
     nameLines: string[],
     mst: string,
-    addrLines: string[]
+    detailLines: string[]
   ) => {
     ctx.fillStyle = '#f8fafc';
     ctx.strokeStyle = '#cbd5e1';
@@ -1152,27 +1294,33 @@ function renderInvoicePresentationCanvases(
     ty += 20;
 
     ctx.fillStyle = '#0f172a';
-    ctx.font = `700 17px ${FONT_FAMILY}`;
+    ctx.font = `700 16px ${FONT_FAMILY}`;
     nameLines.forEach((ln) => {
       ctx.fillText(ln, bx + 14, ty);
       ty += 22;
     });
 
     ctx.fillStyle = '#334155';
-    ctx.font = `600 15px ${FONT_FAMILY}`;
+    ctx.font = `600 14px ${FONT_FAMILY}`;
     ctx.fillText(`Mã số thuế: ${mst || '—'}`, bx + 14, ty);
-    ty += 22;
+    ty += 21;
 
     ctx.fillStyle = '#475569';
     ctx.font = `400 14px ${FONT_FAMILY}`;
-    addrLines.forEach((ln) => {
+    detailLines.forEach((ln) => {
       ctx.fillText(ln, bx + 14, ty);
-      ty += 20;
+      ty += 19;
     });
   };
 
-  drawPartyBox(MARGIN_X, 'ĐƠN VỊ BÁN HÀNG', sellerNameLines, invoice.sellerMst, sellerAddrLines);
-  drawPartyBox(MARGIN_X + boxW + boxGap, 'ĐƠN VỊ MUA HÀNG', buyerNameLines, invoice.buyerMst, buyerAddrLines);
+  drawPartyBox(MARGIN_X, 'ĐƠN VỊ BÁN HÀNG', sellerNameLines, invoice.sellerMst, sellerDetailLines);
+  drawPartyBox(
+    MARGIN_X + boxW + boxGap,
+    displayBuyerOrg ? 'ĐƠN VỊ MUA HÀNG' : 'NGƯỜI MUA HÀNG',
+    buyerNameLines,
+    invoice.buyerMst,
+    buyerDetailLines
+  );
   y += infoBoxH + 20;
 
   // Table definition
@@ -1242,11 +1390,14 @@ function renderInvoicePresentationCanvases(
   for (let i = 0; i < linesToRender.length; i++) {
     const ln = linesToRender[i];
     ctx.font = `400 15px ${FONT_FAMILY}`;
-    const nameLines = wrapCanvasText(
-      ctx,
-      ln.itemCode ? `${ln.itemName} (Mã: ${ln.itemCode})` : ln.itemName,
-      cols[1].w - 16
-    );
+    const discountNote =
+      ln.discountAmount && !D(ln.discountAmount).isZero()
+        ? ` [CK: ${formatVND(ln.discountAmount)}]`
+        : ln.discountRate && !D(ln.discountRate).isZero()
+        ? ` [CK: ${ln.discountRate}%]`
+        : '';
+    const fullItemLabel = `${ln.itemCode ? `${ln.itemName} (Mã: ${ln.itemCode})` : ln.itemName}${discountNote}`;
+    const nameLines = wrapCanvasText(ctx, fullItemLabel, cols[1].w - 16);
     const rowH = Math.max(35, nameLines.length * 20 + 14);
 
     if (y + rowH > A4_PX_H - 96) {
@@ -1315,16 +1466,19 @@ function renderInvoicePresentationCanvases(
   const hasBuyerSigBox = showDigitalSignature && !isCancelled && xmlSigs.buyer.present;
   const sigTotalHeight = (showDigitalSignature ? 175 : 0) + (hasCqtBox && hasBuyerSigBox ? 132 : 0);
 
-  ensureSpace(175 + (showAmountInWords ? 36 : 0) + sigTotalHeight);
+  const extraTotalRows = (hasTotalDiscount ? 1 : 0) + (hasTotalFee ? 1 : 0);
+  const totalBoxH = 114 + extraTotalRows * 28;
+
+  ensureSpace(totalBoxH + 64 + (showAmountInWords ? 36 : 0) + sigTotalHeight);
   y += 18;
 
-  const totalBoxW = 470;
+  const totalBoxW = 480;
   const totalBoxX = A4_PX_W - MARGIN_X - totalBoxW;
   ctx.fillStyle = '#f8fafc';
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.5;
-  ctx.fillRect(totalBoxX, y, totalBoxW, 114);
-  ctx.strokeRect(totalBoxX, y, totalBoxW, 114);
+  ctx.fillRect(totalBoxX, y, totalBoxW, totalBoxH);
+  ctx.strokeRect(totalBoxX, y, totalBoxW, totalBoxH);
 
   const drawTotalLine = (label: string, val: string, ly: number, bold = false) => {
     ctx.textAlign = 'left';
@@ -1337,20 +1491,33 @@ function renderInvoicePresentationCanvases(
     ctx.fillText(val, totalBoxX + totalBoxW - 16, ly);
   };
 
-  drawTotalLine('Cộng tiền hàng (chưa thuế GTGT):', `${formatVND(invoice.totalAmount)} đ`, y + 14);
-  drawTotalLine('Tiền thuế GTGT:', `${formatVND(invoice.totalTax)} đ`, y + 44);
+  let totY = y + 14;
+  drawTotalLine('Cộng tiền hàng (chưa thuế GTGT):', `${formatVND(invoice.totalAmount)} ${currencySuffix}`, totY);
+  totY += 28;
+  if (hasTotalDiscount) {
+    drawTotalLine('Tổng chiết khấu thương mại:', `-${formatVND(invoice.totalDiscount!)} ${currencySuffix}`, totY);
+    totY += 28;
+  }
+  if (hasTotalFee) {
+    drawTotalLine('Tổng tiền phí khác:', `${formatVND(invoice.totalFee!)} ${currencySuffix}`, totY);
+    totY += 28;
+  }
+  drawTotalLine('Tiền thuế GTGT:', `${formatVND(invoice.totalTax)} ${currencySuffix}`, totY);
+  totY += 28;
   ctx.strokeStyle = '#cbd5e1';
   ctx.beginPath();
-  ctx.moveTo(totalBoxX + 12, y + 72);
-  ctx.lineTo(totalBoxX + totalBoxW - 12, y + 72);
+  ctx.moveTo(totalBoxX + 12, totY);
+  ctx.lineTo(totalBoxX + totalBoxW - 12, totY);
   ctx.stroke();
-  drawTotalLine('Tổng cộng tiền thanh toán:', `${formatVND(invoice.totalPayment)} đ`, y + 82, true);
+  drawTotalLine('Tổng cộng tiền thanh toán:', `${formatVND(invoice.totalPayment)} ${currencySuffix}`, totY + 10, true);
   ctx.textAlign = 'left';
-  y += 126;
+  y += totalBoxH + 12;
 
   // Amount in Vietnamese words
   if (showAmountInWords) {
-    const wordsText = `Số tiền viết bằng chữ: ${formatVndInWords(invoice.totalPayment)}.`;
+    const wordsText = `Số tiền viết bằng chữ: ${
+      invoice.amountInWords || `${formatVndInWords(invoice.totalPayment)}.`
+    }`;
     ctx.font = `italic 600 15px ${FONT_FAMILY}`;
     const wordLines = wrapCanvasText(ctx, wordsText, CONTENT_W);
     ctx.fillStyle = '#1e293b';
@@ -1395,7 +1562,7 @@ function renderInvoicePresentationCanvases(
       drawSignatureBoxOnCanvas(ctx, MARGIN_X, y, sigBoxW, sigBoxH, {
         badgeTitle: 'Signature Valid',
         caption: 'Xác thực từ XML gốc',
-        signerName: xmlSigs.buyer.signerName || invoice.buyerName || 'Đơn vị mua hàng',
+        signerName: xmlSigs.buyer.signerName || buyerHeadingText || 'Đơn vị mua hàng',
         signingDate:
           xmlSigs.buyer.signingDate || (invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—'),
         serialNumber: xmlSigs.buyer.serialNumber,

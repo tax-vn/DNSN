@@ -7,6 +7,7 @@ import {
   TaxInvoiceNotice04Info,
   TaxInvoiceProviderInfo,
   TaxInvoiceRecord,
+  TaxInvoiceTaxRateSummary,
 } from '../types/inventory';
 import { add, D, parseLocaleDecimal, roundVND, toStr } from './decimal';
 import {
@@ -15,7 +16,13 @@ import {
   KeyValuePair,
   mergeProviderInfo,
 } from './invoiceProviderAndNotice';
-import { createId, makeInvoiceUniqueKey, normalizeSpaces, parseVietnamInvoiceDate } from './normalize';
+import {
+  createId,
+  makeInvoiceUniqueKey,
+  normalizeMatchKey,
+  normalizeSpaces,
+  parseVietnamInvoiceDate,
+} from './normalize';
 
 export interface GdtCaptchaResponse {
   key: string;
@@ -762,6 +769,7 @@ interface RawGdtLine {
   ltsuat?: string;
   tsuat?: number | string;
   tthue?: number | string;
+  tlckhau?: number | string;
   stckhau?: number | string;
 }
 
@@ -771,20 +779,56 @@ interface RawGdtExtraItem {
   dlieu?: unknown;
 }
 
+interface RawGdtTaxSummaryItem {
+  tsuat?: string | number;
+  ltsuat?: string;
+  thtien?: number | string;
+  tthue?: number | string;
+}
+
 interface RawGdtInvoice {
+  thdon?: string;
   nbmst?: string;
   nbten?: string;
   nbdchi?: string;
+  nbsdthoai?: string;
+  nbdctdtu?: string;
+  nbstknhang?: string;
+  nbtnhang?: string;
+  nbfax?: string;
+  nbwebsite?: string;
   nmmst?: string;
   nmten?: string;
+  nmtnmua?: string; // Họ và tên người mua hàng (đặc biệt cho hóa đơn xuất cho cá nhân!)
   nmdchi?: string;
+  nmmkhang?: string;
+  mkhang?: string;
+  nmcccd?: string;
+  cccdan?: string;
+  nmgto?: string;
+  shchieu?: string;
+  nmdvqhnsach?: string;
+  mdvqhnsach?: string;
+  nmsdthoai?: string;
+  nmdctdtu?: string;
+  nmstknhang?: string;
+  nmtnhang?: string;
   khmshdon?: number | string;
   khhdon?: string;
   shdon?: number | string;
   tdlap?: string;
+  nky?: string;
+  thtttoan?: string;
+  htttoan?: string;
+  dvtte?: string;
+  tgia?: number | string;
   tgtcthue?: number | string;
   tgtthue?: number | string;
+  ttcktmai?: number | string;
+  ttphi?: number | string;
   tgtttbso?: number | string;
+  tgtttbchu?: string;
+  thttltsuat?: RawGdtTaxSummaryItem[];
   tthai?: number;
   ttxly?: number;
   mhdon?: string;
@@ -792,6 +836,8 @@ interface RawGdtInvoice {
   msttcgp?: string;
   ttkhac?: RawGdtExtraItem[];
   nbttkhac?: RawGdtExtraItem[];
+  nmttkhac?: RawGdtExtraItem[];
+  thttkhac?: RawGdtExtraItem[];
   tctbao?: number;
   ntbao?: string;
   ldo?: string;
@@ -816,7 +862,197 @@ function collectGdtExtraPairs(raw: RawGdtInvoice): KeyValuePair[] {
   };
   pushArr(raw.ttkhac);
   pushArr(raw.nbttkhac);
+  pushArr(raw.nmttkhac);
+  pushArr(raw.thttkhac);
   return pairs;
+}
+
+function extractUsefulGdtExtraFields(pairs: KeyValuePair[]): { label: string; value: string }[] {
+  const out: { label: string; value: string }[] = [];
+  const seen = new Set<string>();
+  const noisy = [
+    'signature',
+    'hash',
+    'fkey',
+    'transactionid',
+    'reservationcode',
+    'secretcode',
+    'lookup',
+    'portal',
+    'link',
+    'url',
+    'website',
+    'msttcgp',
+    'ma tra cuu',
+    'ma nhan hoa don',
+    'ma bi mat',
+    'tvan',
+    'xml',
+    'pdf',
+    'uuid',
+    'guid',
+    'token',
+    'tien thue',
+    'tthue',
+    'vatamount',
+  ];
+  for (const p of pairs) {
+    const label = normalizeSpaces(p.key);
+    const value = normalizeSpaces(p.value);
+    if (!label || !value || value.length > 180) continue;
+    if (/^https?:\/\//i.test(value)) continue;
+    const norm = normalizeMatchKey(label);
+    if (!norm || noisy.some((k) => norm === k || norm.includes(k))) continue;
+    const key = `${norm}|${normalizeMatchKey(value)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ label, value });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function mapGdtTaxSummary(rawList?: RawGdtTaxSummaryItem[]): TaxInvoiceTaxRateSummary[] | undefined {
+  if (!Array.isArray(rawList) || rawList.length === 0) return undefined;
+  const out: TaxInvoiceTaxRateSummary[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rate = normalizeGdtTaxRate(
+      item.ltsuat ?? (typeof item.tsuat === 'string' ? item.tsuat : undefined),
+      item.tsuat
+    );
+    const taxableAmount = toSafeDecimalStr(item.thtien);
+    const taxAmount = toSafeDecimalStr(item.tthue);
+    if (!rate && D(taxableAmount).isZero() && D(taxAmount).isZero()) continue;
+    out.push({
+      taxRate: rate === 'KCT' || /kct|kkknt/i.test(rate) ? rate : `${rate}%`,
+      taxableAmount,
+      taxAmount,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function cleanOptStr(val: unknown): string | undefined {
+  if (val === null || val === undefined) return undefined;
+  const s = normalizeSpaces(String(val));
+  return s || undefined;
+}
+
+function cleanNonZeroDec(val: unknown): string | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  const s = toSafeDecimalStr(val as number | string);
+  return D(s).isZero() ? undefined : s;
+}
+
+function extractExtraBuyerField(pairs: KeyValuePair[], patterns: string[]): string | undefined {
+  for (const p of pairs) {
+    const norm = normalizeMatchKey(p.key);
+    if (!norm || !p.value) continue;
+    if (patterns.some((pat) => norm.includes(pat))) {
+      const cleaned = normalizeSpaces(p.value);
+      if (cleaned) return cleaned;
+    }
+  }
+  return undefined;
+}
+
+interface ExtractedGdtMetadataFields {
+  invoiceTitle?: string;
+  signingDate?: string;
+  paymentMethod?: string;
+  currencyCode?: string;
+  exchangeRate?: string;
+  sellerName?: string;
+  sellerAddress?: string;
+  sellerPhone?: string;
+  sellerEmail?: string;
+  sellerBankAccount?: string;
+  sellerBankName?: string;
+  sellerFax?: string;
+  sellerWebsite?: string;
+  buyerMst?: string;
+  buyerOrgName?: string;
+  buyerPersonName?: string;
+  buyerAddress?: string;
+  buyerCustomerCode?: string;
+  buyerIdNumber?: string;
+  buyerBudgetCode?: string;
+  buyerPhone?: string;
+  buyerEmail?: string;
+  buyerBankAccount?: string;
+  buyerBankName?: string;
+  totalDiscount?: string;
+  totalFee?: string;
+  amountInWords?: string;
+  taxSummary?: TaxInvoiceTaxRateSummary[];
+  extraFields?: { label: string; value: string }[];
+  gdtNote?: string;
+  gdtInvoiceCode?: string;
+}
+
+function extractGdtInvoiceFields(raw: RawGdtInvoice): ExtractedGdtMetadataFields {
+  const extraPairs = collectGdtExtraPairs(raw);
+  const rawObj = raw as unknown as Record<string, unknown>;
+  const buyerPersonName =
+    cleanOptStr(raw.nmtnmua) ||
+    cleanOptStr(rawObj.hvtnmhang) ||
+    extractExtraBuyerField(extraPairs, ['ho ten nguoi mua', 'nguoi mua hang', 'hvtnmhang']);
+  const buyerIdNumber =
+    cleanOptStr(raw.nmcccd) ||
+    cleanOptStr(raw.cccdan) ||
+    cleanOptStr(raw.shchieu) ||
+    cleanOptStr(raw.nmgto) ||
+    cleanOptStr(rawObj.sgtto) ||
+    extractExtraBuyerField(extraPairs, ['cccd', 'cmnd', 'can cuoc', 'ho chieu', 'so dinh danh']);
+  const buyerCustomerCode =
+    cleanOptStr(raw.nmmkhang) ||
+    cleanOptStr(raw.mkhang) ||
+    extractExtraBuyerField(extraPairs, ['ma khach hang', 'mkhang']);
+  const buyerBudgetCode =
+    cleanOptStr(raw.nmdvqhnsach) ||
+    cleanOptStr(raw.mdvqhnsach) ||
+    extractExtraBuyerField(extraPairs, ['ma dvqhns', 'quan he ngan sach', 'mdvqhnsach']);
+  const usefulExtras = extractUsefulGdtExtraFields(extraPairs);
+  const currencyRaw = cleanOptStr(raw.dvtte)?.toUpperCase();
+  const rawExRate =
+    raw.tgia !== null && raw.tgia !== undefined && raw.tgia !== ''
+      ? toSafeDecimalStr(raw.tgia)
+      : undefined;
+
+  return {
+    invoiceTitle: cleanOptStr(raw.thdon),
+    signingDate: cleanOptStr(raw.nky),
+    paymentMethod: cleanOptStr(raw.thtttoan) || cleanOptStr(raw.htttoan),
+    currencyCode: currencyRaw,
+    exchangeRate: rawExRate && !D(rawExRate).isZero() ? rawExRate : undefined,
+    sellerName: cleanOptStr(raw.nbten),
+    sellerAddress: cleanOptStr(raw.nbdchi),
+    sellerPhone: cleanOptStr(raw.nbsdthoai),
+    sellerEmail: cleanOptStr(raw.nbdctdtu),
+    sellerBankAccount: cleanOptStr(raw.nbstknhang),
+    sellerBankName: cleanOptStr(raw.nbtnhang),
+    sellerFax: cleanOptStr(raw.nbfax),
+    sellerWebsite: cleanOptStr(raw.nbwebsite),
+    buyerMst: cleanOptStr(raw.nmmst),
+    buyerOrgName: cleanOptStr(raw.nmten),
+    buyerPersonName,
+    buyerAddress: cleanOptStr(raw.nmdchi),
+    buyerCustomerCode,
+    buyerIdNumber,
+    buyerBudgetCode,
+    buyerPhone: cleanOptStr(raw.nmsdthoai),
+    buyerEmail: cleanOptStr(raw.nmdctdtu),
+    buyerBankAccount: cleanOptStr(raw.nmstknhang),
+    buyerBankName: cleanOptStr(raw.nmtnhang),
+    totalDiscount: cleanNonZeroDec(raw.ttcktmai),
+    totalFee: cleanNonZeroDec(raw.ttphi),
+    amountInWords: cleanOptStr(raw.tgtttbchu),
+    taxSummary: mapGdtTaxSummary(raw.thttltsuat),
+    extraFields: usefulExtras.length > 0 ? usefulExtras : undefined,
+    gdtNote: cleanOptStr(raw.gchu),
+    gdtInvoiceCode: cleanOptStr(raw.mhdon),
+  };
 }
 
 export function mapGdtLines(rawLines?: RawGdtLine[]): TaxInvoiceLineItem[] {
@@ -844,6 +1080,8 @@ export function mapGdtLines(rawLines?: RawGdtLine[]): TaxInvoiceLineItem[] {
       taxAmount,
       nature: mapTchatCodeToText(tchatCode),
       tchatCode,
+      discountRate: cleanNonZeroDec(item.tlckhau),
+      discountAmount: cleanNonZeroDec(item.stckhau),
     };
   });
 }
@@ -853,10 +1091,12 @@ export function mapRawGdtInvoiceToRecord(
   companyId: string,
   type: InvoiceType
 ): TaxInvoiceRecord {
+  const fields = extractGdtInvoiceFields(raw);
   const sellerMst = String(raw.nbmst ?? '').trim();
-  const sellerName = normalizeSpaces(String(raw.nbten ?? ''));
-  const buyerMst = String(raw.nmmst ?? '').trim();
-  const buyerName = normalizeSpaces(String(raw.nmten ?? ''));
+  const sellerName = fields.sellerName || '';
+  const buyerMst = fields.buyerMst || '';
+  const buyerPersonName = fields.buyerPersonName;
+  const buyerName = fields.buyerOrgName || buyerPersonName || '';
   const partnerMst = type === 'PURCHASE' ? sellerMst : buyerMst;
   const partnerName = type === 'PURCHASE' ? sellerName : buyerName;
   const templateCode = String(raw.khmshdon ?? '').trim();
@@ -896,26 +1136,50 @@ export function mapRawGdtInvoiceToRecord(
     uniqueKey: makeInvoiceUniqueKey(companyId, type, partnerMst, serialNo, invoiceNo),
     type,
     source: 'GDT_API',
+    invoiceTitle: fields.invoiceTitle,
     templateCode,
     serialNo,
     invoiceNo,
     invoiceDate,
+    signingDate: fields.signingDate,
+    paymentMethod: fields.paymentMethod,
+    currencyCode: fields.currencyCode,
+    exchangeRate: fields.exchangeRate,
     sellerMst,
     sellerName,
-    sellerAddress: normalizeSpaces(String(raw.nbdchi ?? '')) || undefined,
+    sellerAddress: fields.sellerAddress,
+    sellerPhone: fields.sellerPhone,
+    sellerEmail: fields.sellerEmail,
+    sellerBankAccount: fields.sellerBankAccount,
+    sellerBankName: fields.sellerBankName,
+    sellerFax: fields.sellerFax,
+    sellerWebsite: fields.sellerWebsite,
     buyerMst,
     buyerName,
-    buyerAddress: normalizeSpaces(String(raw.nmdchi ?? '')) || undefined,
+    buyerPersonName,
+    buyerAddress: fields.buyerAddress,
+    buyerCustomerCode: fields.buyerCustomerCode,
+    buyerIdNumber: fields.buyerIdNumber,
+    buyerBudgetCode: fields.buyerBudgetCode,
+    buyerPhone: fields.buyerPhone,
+    buyerEmail: fields.buyerEmail,
+    buyerBankAccount: fields.buyerBankAccount,
+    buyerBankName: fields.buyerBankName,
     partnerMst,
     partnerName,
     totalAmount,
     totalTax,
+    totalDiscount: fields.totalDiscount,
+    totalFee: fields.totalFee,
     totalPayment,
+    amountInWords: fields.amountInWords,
+    taxSummary: fields.taxSummary,
+    extraFields: fields.extraFields,
     gdtStatus: mapGdtStatusCode(raw.tthai),
     gdtStatusCode: raw.tthai !== undefined ? Number(raw.tthai) : undefined,
     gdtProcessingCode: raw.ttxly !== undefined ? Number(raw.ttxly) : undefined,
-    gdtInvoiceCode: raw.mhdon ? String(raw.mhdon) : undefined,
-    gdtNote: raw.gchu ? normalizeSpaces(String(raw.gchu)) : undefined,
+    gdtInvoiceCode: fields.gdtInvoiceCode,
+    gdtNote: fields.gdtNote,
     hasDetailLines: lines.length > 0,
     lines,
     providerInfo,
@@ -1005,6 +1269,91 @@ async function fetchGdtWithRetry(
   return fetch(url, { ...init, signal });
 }
 
+export interface GdtInvoiceDetailResult {
+  lines: TaxInvoiceLineItem[];
+  fields: ExtractedGdtMetadataFields;
+  sellerAddress?: string;
+  buyerAddress?: string;
+  gdtNote?: string;
+  providerInfo?: TaxInvoiceProviderInfo;
+  notice04?: TaxInvoiceNotice04Info;
+  rawDetail?: Record<string, unknown>;
+}
+
+/**
+ * Merge a GDT `/invoice-detail` response into a TaxInvoiceRecord without losing existing XML or user classifications.
+ */
+export function applyGdtDetailToRecord(
+  inv: TaxInvoiceRecord,
+  detail: GdtInvoiceDetailResult
+): TaxInvoiceRecord {
+  const f = detail.fields;
+  const buyerPersonName = f.buyerPersonName || inv.buyerPersonName;
+  const buyerOrgName = f.buyerOrgName || (inv.buyerName && inv.buyerName !== inv.buyerPersonName ? inv.buyerName : '');
+  const resolvedBuyerName = buyerOrgName || buyerPersonName || inv.buyerName || '';
+  const resolvedSellerName = f.sellerName || inv.sellerName || '';
+  const resolvedPartnerName =
+    inv.type === 'PURCHASE'
+      ? resolvedSellerName || inv.partnerName
+      : resolvedBuyerName || inv.partnerName;
+
+  const updated: TaxInvoiceRecord = {
+    ...inv,
+    invoiceTitle: f.invoiceTitle || inv.invoiceTitle,
+    signingDate: f.signingDate || inv.signingDate,
+    paymentMethod: f.paymentMethod || inv.paymentMethod,
+    currencyCode: f.currencyCode || inv.currencyCode,
+    exchangeRate: f.exchangeRate || inv.exchangeRate,
+    sellerName: resolvedSellerName,
+    sellerAddress: f.sellerAddress || detail.sellerAddress || inv.sellerAddress,
+    sellerPhone: f.sellerPhone || inv.sellerPhone,
+    sellerEmail: f.sellerEmail || inv.sellerEmail,
+    sellerBankAccount: f.sellerBankAccount || inv.sellerBankAccount,
+    sellerBankName: f.sellerBankName || inv.sellerBankName,
+    sellerFax: f.sellerFax || inv.sellerFax,
+    sellerWebsite: f.sellerWebsite || inv.sellerWebsite,
+    buyerMst: f.buyerMst || inv.buyerMst,
+    buyerName: resolvedBuyerName,
+    buyerPersonName,
+    buyerAddress: f.buyerAddress || detail.buyerAddress || inv.buyerAddress,
+    buyerCustomerCode: f.buyerCustomerCode || inv.buyerCustomerCode,
+    buyerIdNumber: f.buyerIdNumber || inv.buyerIdNumber,
+    buyerBudgetCode: f.buyerBudgetCode || inv.buyerBudgetCode,
+    buyerPhone: f.buyerPhone || inv.buyerPhone,
+    buyerEmail: f.buyerEmail || inv.buyerEmail,
+    buyerBankAccount: f.buyerBankAccount || inv.buyerBankAccount,
+    buyerBankName: f.buyerBankName || inv.buyerBankName,
+    partnerName: resolvedPartnerName,
+    totalDiscount: f.totalDiscount || inv.totalDiscount,
+    totalFee: f.totalFee || inv.totalFee,
+    amountInWords: f.amountInWords || inv.amountInWords,
+    taxSummary: f.taxSummary && f.taxSummary.length > 0 ? f.taxSummary : inv.taxSummary,
+    extraFields: f.extraFields && f.extraFields.length > 0 ? f.extraFields : inv.extraFields,
+    gdtInvoiceCode: f.gdtInvoiceCode || inv.gdtInvoiceCode,
+    gdtNote: f.gdtNote || detail.gdtNote || inv.gdtNote,
+    lines: detail.lines.length > 0 ? detail.lines : inv.lines,
+    hasDetailLines: detail.lines.length > 0 || inv.hasDetailLines,
+    providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
+  };
+
+  if (
+    detail.rawDetail &&
+    (detail.rawDetail.tctbao ||
+      detail.rawDetail.ntbao ||
+      detail.rawDetail.ldo ||
+      detail.rawDetail.shdclquan)
+  ) {
+    updated.notice04 = buildNotice04FromGdtResponse(updated, {
+      detail: detail.rawDetail,
+      related: null,
+    });
+  } else if (detail.notice04) {
+    updated.notice04 = detail.notice04;
+  }
+
+  return updated;
+}
+
 export async function fetchGdtInvoiceDetail(
   config: GdtProxyConfig,
   token: string,
@@ -1012,15 +1361,7 @@ export async function fetchGdtInvoiceDetail(
   sco = false,
   signal?: AbortSignal,
   onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void
-): Promise<{
-  lines: TaxInvoiceLineItem[];
-  sellerAddress?: string;
-  buyerAddress?: string;
-  gdtNote?: string;
-  providerInfo?: TaxInvoiceProviderInfo;
-  notice04?: TaxInvoiceNotice04Info;
-  rawDetail?: Record<string, unknown>;
-}> {
+): Promise<GdtInvoiceDetailResult> {
   const base = getProxyBaseUrl(config);
   const qs = new URLSearchParams({
     nbmst: inv.sellerMst,
@@ -1049,6 +1390,7 @@ export async function fetchGdtInvoiceDetail(
     throw new Error(`Không tải được chi tiết hóa đơn ${inv.serialNo}-${inv.invoiceNo} (HTTP ${res.status}).`);
   }
   const data = (await res.json()) as RawGdtInvoice;
+  const fields = extractGdtInvoiceFields(data);
   const providerInfo = extractProviderInfoFromFields({
     providerMst: data.msttcgp ? String(data.msttcgp) : undefined,
     sellerMst: inv.sellerMst,
@@ -1081,9 +1423,10 @@ export async function fetchGdtInvoiceDetail(
     : undefined;
   return {
     lines: mapGdtLines(data.hdhhdvu),
-    sellerAddress: data.nbdchi ? normalizeSpaces(String(data.nbdchi)) : undefined,
-    buyerAddress: data.nmdchi ? normalizeSpaces(String(data.nmdchi)) : undefined,
-    gdtNote: data.gchu ? normalizeSpaces(String(data.gchu)) : undefined,
+    fields,
+    sellerAddress: fields.sellerAddress,
+    buyerAddress: fields.buyerAddress,
+    gdtNote: fields.gdtNote,
     providerInfo,
     notice04,
     rawDetail: rawDetailObj,
@@ -1542,26 +1885,7 @@ export async function fetchGdtInvoicesRange(params: {
             });
           }
         );
-        target.record.lines = detail.lines;
-        target.record.hasDetailLines = detail.lines.length > 0;
-        if (detail.sellerAddress) target.record.sellerAddress = detail.sellerAddress;
-        if (detail.buyerAddress) target.record.buyerAddress = detail.buyerAddress;
-        if (detail.gdtNote) target.record.gdtNote = detail.gdtNote;
-        if (detail.providerInfo) {
-          target.record.providerInfo = mergeProviderInfo(target.record.providerInfo, detail.providerInfo);
-        }
-        if (
-          detail.rawDetail &&
-          (detail.rawDetail.tctbao ||
-            detail.rawDetail.ntbao ||
-            detail.rawDetail.ldo ||
-            detail.rawDetail.shdclquan)
-        ) {
-          target.record.notice04 = buildNotice04FromGdtResponse(target.record, {
-            detail: detail.rawDetail,
-            related: null,
-          });
-        }
+        target.record = applyGdtDetailToRecord(target.record, detail);
       } catch (err) {
         if ((err as Error)?.name === 'AbortError' || signal?.aborted) {
           aborted = true;

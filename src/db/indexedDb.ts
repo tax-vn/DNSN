@@ -19,9 +19,102 @@ import {
   UiAppearanceSettings,
   UomConversion,
 } from '../types/inventory';
+import { enrichTaxInvoiceFromRawXml, getDisplayPartnerName } from '../engines/taxInvoiceEngine';
 import { createDefaultCompany } from '../utils/industryPresets';
 import { createId, normalizeMatchKey, normalizeSpaces } from '../utils/normalize';
 import { sanitizeUiAppearance } from '../utils/uiAppearance';
+
+const PLACEHOLDER_PARTNER_KEYS = new Set([
+  '',
+  '-',
+  'khach le',
+  'khong co ten',
+  '(khong co ten)',
+  'khach hang le',
+]);
+
+function isMissingPartnerName(name?: string): boolean {
+  const norm = normalizeMatchKey(name || '');
+  return !norm || PLACEHOLDER_PARTNER_KEYS.has(norm);
+}
+
+function makeLooseInvoiceNoKey(type: string, serialNo: string, invoiceNo: string): string {
+  const ser = (serialNo || '').trim().toUpperCase().replace(/\s+/g, '');
+  const no = (invoiceNo || '').trim().replace(/^0+/, '') || '0';
+  return `${type}|${ser}|${no}`;
+}
+
+function mergeTaxInvoiceRecord(existing: TaxInvoiceRecord, incoming: TaxInvoiceRecord): TaxInvoiceRecord {
+  const pickStr = (inc?: string, ex?: string): string | undefined => {
+    const a = normalizeSpaces(inc || '');
+    if (a) return a;
+    const b = normalizeSpaces(ex || '');
+    return b || undefined;
+  };
+  const pickMeaningfulName = (inc?: string, ex?: string): string => {
+    if (!isMissingPartnerName(inc)) return normalizeSpaces(inc || '');
+    if (!isMissingPartnerName(ex)) return normalizeSpaces(ex || '');
+    return normalizeSpaces(inc || ex || '');
+  };
+
+  const buyerPersonName = pickStr(incoming.buyerPersonName, existing.buyerPersonName);
+  const buyerName = pickMeaningfulName(incoming.buyerName, existing.buyerName) || buyerPersonName || '';
+  const sellerName = pickMeaningfulName(incoming.sellerName, existing.sellerName);
+  const partnerName =
+    incoming.type === 'PURCHASE'
+      ? sellerName || pickMeaningfulName(incoming.partnerName, existing.partnerName)
+      : buyerName || pickMeaningfulName(incoming.partnerName, existing.partnerName);
+
+  const merged: TaxInvoiceRecord = {
+    ...existing,
+    ...incoming,
+    id: existing.id,
+    invoiceTitle: pickStr(incoming.invoiceTitle, existing.invoiceTitle),
+    invoiceDate: pickStr(incoming.invoiceDate, existing.invoiceDate) || '',
+    signingDate: pickStr(incoming.signingDate, existing.signingDate),
+    paymentMethod: pickStr(incoming.paymentMethod, existing.paymentMethod),
+    currencyCode: pickStr(incoming.currencyCode, existing.currencyCode),
+    exchangeRate: pickStr(incoming.exchangeRate, existing.exchangeRate),
+    sellerMst: pickStr(incoming.sellerMst, existing.sellerMst) || '',
+    sellerName,
+    sellerAddress: pickStr(incoming.sellerAddress, existing.sellerAddress),
+    sellerPhone: pickStr(incoming.sellerPhone, existing.sellerPhone),
+    sellerEmail: pickStr(incoming.sellerEmail, existing.sellerEmail),
+    sellerBankAccount: pickStr(incoming.sellerBankAccount, existing.sellerBankAccount),
+    sellerBankName: pickStr(incoming.sellerBankName, existing.sellerBankName),
+    sellerFax: pickStr(incoming.sellerFax, existing.sellerFax),
+    sellerWebsite: pickStr(incoming.sellerWebsite, existing.sellerWebsite),
+    buyerMst: pickStr(incoming.buyerMst, existing.buyerMst) || '',
+    buyerName,
+    buyerPersonName,
+    buyerAddress: pickStr(incoming.buyerAddress, existing.buyerAddress),
+    buyerCustomerCode: pickStr(incoming.buyerCustomerCode, existing.buyerCustomerCode),
+    buyerIdNumber: pickStr(incoming.buyerIdNumber, existing.buyerIdNumber),
+    buyerBudgetCode: pickStr(incoming.buyerBudgetCode, existing.buyerBudgetCode),
+    buyerPhone: pickStr(incoming.buyerPhone, existing.buyerPhone),
+    buyerEmail: pickStr(incoming.buyerEmail, existing.buyerEmail),
+    buyerBankAccount: pickStr(incoming.buyerBankAccount, existing.buyerBankAccount),
+    buyerBankName: pickStr(incoming.buyerBankName, existing.buyerBankName),
+    partnerMst: pickStr(incoming.partnerMst, existing.partnerMst) || '',
+    partnerName,
+    totalDiscount: pickStr(incoming.totalDiscount, existing.totalDiscount),
+    totalFee: pickStr(incoming.totalFee, existing.totalFee),
+    amountInWords: pickStr(incoming.amountInWords, existing.amountInWords),
+    taxSummary:
+      incoming.taxSummary && incoming.taxSummary.length > 0 ? incoming.taxSummary : existing.taxSummary,
+    extraFields:
+      incoming.extraFields && incoming.extraFields.length > 0 ? incoming.extraFields : existing.extraFields,
+    gdtInvoiceCode: pickStr(incoming.gdtInvoiceCode, existing.gdtInvoiceCode),
+    gdtNote: pickStr(incoming.gdtNote, existing.gdtNote),
+    hasDetailLines: incoming.hasDetailLines || existing.hasDetailLines,
+    lines: incoming.lines.length > 0 ? incoming.lines : existing.lines,
+    rawXml: incoming.rawXml || existing.rawXml,
+    notice04: incoming.notice04 ?? existing.notice04,
+    providerInfo: incoming.providerInfo ?? existing.providerInfo,
+  };
+
+  return merged;
+}
 
 const DB_NAME = 'SoKhoVietDB';
 const DB_VERSION = 3;
@@ -291,10 +384,33 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     db.getAllFromIndex('taxInvoices', 'by-company', companyId),
   ]);
 
+  const enrichedTaxInvoices = taxInvoices
+    .map((t) => (t.rawXml ? enrichTaxInvoiceFromRawXml(t) : t))
+    .sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate) || b.invoiceNo.localeCompare(a.invoiceNo));
+
+  // Build lookup of known partner names from taxInvoices so any recorded Invoice with blank/placeholder
+  // partnerName (e.g. individual buyer before nmtnmua/HVTNMHang fix) immediately displays its real name in Reports & Vouchers.
+  const taxNameByUniqueKey = new Map<string, string>();
+  const taxNameByLooseKey = new Map<string, string>();
+  for (const t of enrichedTaxInvoices) {
+    const resolved = getDisplayPartnerName(t);
+    if (isMissingPartnerName(resolved)) continue;
+    taxNameByUniqueKey.set(t.uniqueKey, resolved);
+    taxNameByLooseKey.set(makeLooseInvoiceNoKey(t.type, t.serialNo, t.invoiceNo), resolved);
+  }
+
+  const hydratedInvoices = invoices.map((inv) => {
+    if (!isMissingPartnerName(inv.partnerName)) return inv;
+    const matchedName =
+      taxNameByUniqueKey.get(inv.uniqueKey) ??
+      taxNameByLooseKey.get(makeLooseInvoiceNoKey(inv.type, inv.serialNo, inv.invoiceNo));
+    return matchedName ? { ...inv, partnerName: matchedName } : inv;
+  });
+
   return {
     company,
     importBatches: importBatches.sort((a, b) => b.importedAt.localeCompare(a.importedAt)),
-    invoices,
+    invoices: hydratedInvoices,
     invoiceLines,
     products: products.sort((a, b) => a.code.localeCompare(b.code)),
     productAliases,
@@ -304,9 +420,7 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     stockAdjustments: stockAdjustments.sort((a, b) => b.adjustmentDate.localeCompare(a.adjustmentDate)),
     closedPeriods: closedPeriods.sort((a, b) => a.periodKey.localeCompare(b.periodKey)),
     dismissedMergePairs,
-    taxInvoices: taxInvoices.sort(
-      (a, b) => b.invoiceDate.localeCompare(a.invoiceDate) || b.invoiceNo.localeCompare(a.invoiceNo)
-    ),
+    taxInvoices: enrichedTaxInvoices,
   };
 }
 
@@ -738,27 +852,51 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
 export async function upsertTaxInvoicesBulk(records: TaxInvoiceRecord[]): Promise<void> {
   if (records.length === 0) return;
   const db = await getDb();
-  const tx = db.transaction('taxInvoices', 'readwrite');
+  const tx = db.transaction(['taxInvoices', 'invoices'], 'readwrite');
   const store = tx.objectStore('taxInvoices');
+  const invStore = tx.objectStore('invoices');
   const byKeyIdx = store.index('by-uniqueKey');
 
-  for (const rec of records) {
+  const resolvedNameByUniqueKey = new Map<string, string>();
+  const resolvedNameByLooseKey = new Map<string, string>();
+  const companyIds = new Set<string>();
+
+  for (const rawRec of records) {
+    const rec = rawRec.rawXml ? enrichTaxInvoiceFromRawXml(rawRec) : rawRec;
+    companyIds.add(rec.companyId);
     const existing = await byKeyIdx.get(rec.uniqueKey);
-    if (existing) {
-      // Preserve previously fetched detail lines or rawXml if incoming summary lacks them
-      const merged: TaxInvoiceRecord = {
-        ...existing,
-        ...rec,
-        id: existing.id,
-        hasDetailLines: rec.hasDetailLines || existing.hasDetailLines,
-        lines: rec.lines.length > 0 ? rec.lines : existing.lines,
-        rawXml: rec.rawXml || existing.rawXml,
-      };
-      await store.put(merged);
-    } else {
-      await store.put(rec);
+    const finalRec = existing ? mergeTaxInvoiceRecord(existing, rec) : rec;
+    await store.put(finalRec);
+
+    const resolvedName = getDisplayPartnerName(finalRec);
+    if (!isMissingPartnerName(resolvedName)) {
+      resolvedNameByUniqueKey.set(finalRec.uniqueKey, resolvedName);
+      resolvedNameByLooseKey.set(
+        `${finalRec.companyId}|${makeLooseInvoiceNoKey(finalRec.type, finalRec.serialNo, finalRec.invoiceNo)}`,
+        resolvedName
+      );
     }
   }
+
+  // Backfill blank/placeholder partnerName on any already-recorded Invoice matching these tax invoices
+  if (resolvedNameByUniqueKey.size > 0) {
+    const invByComp = invStore.index('by-company');
+    for (const compId of companyIds) {
+      const compInvoices = await invByComp.getAll(compId);
+      for (const inv of compInvoices) {
+        if (!isMissingPartnerName(inv.partnerName)) continue;
+        const matchedName =
+          resolvedNameByUniqueKey.get(inv.uniqueKey) ??
+          resolvedNameByLooseKey.get(
+            `${compId}|${makeLooseInvoiceNoKey(inv.type, inv.serialNo, inv.invoiceNo)}`
+          );
+        if (matchedName) {
+          await invStore.put({ ...inv, partnerName: matchedName });
+        }
+      }
+    }
+  }
+
   await tx.done;
 }
 

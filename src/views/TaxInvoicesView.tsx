@@ -49,8 +49,9 @@ import {
   downloadNotice04BundleZip,
   downloadSingleInvoiceXml,
   downloadTaxInvoicesXmlZip,
+  enrichTaxInvoiceFromRawXml,
   exportTaxInvoicesToBangkeExcel,
-  extractInvoiceDateFromRawXml,
+  getDisplayPartnerName,
   getTaxInvoiceXmlSubFolder,
   parseTaxInvoiceFiles,
   reconcileTaxInvoicesWithLedger,
@@ -62,12 +63,12 @@ import {
   InvoiceType,
   LineType,
   TaxInvoiceGdtStatus,
-  TaxInvoiceProviderInfo,
   TaxInvoiceRecord,
   TaxReconcileStatus,
 } from '../types/inventory';
 import { add, D, formatQty, formatVND, toStr } from '../utils/decimal';
 import {
+  applyGdtDetailToRecord,
   authenticateGdt,
   checkGdtProxyHealth,
   classifyGdtAuthError,
@@ -89,7 +90,6 @@ import {
 import {
   buildNotice04FileName,
   buildTaxInvoicePdfFileName,
-  extractProviderInfoFromXmlDoc,
   generateBatchIndividualInvoicesA4Pdfs,
   generateInvoicePresentationPdfBlob,
   generateMergedInvoicesA4PdfBlob,
@@ -108,16 +108,6 @@ type FetchPeriodMode = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
 type TablePeriodMode = 'ALL' | 'MONTH' | 'QUARTER' | 'YEAR';
 type TableViewTab = 'SUMMARY' | 'DETAILS';
 type DetailPurposeFilter = 'ALL' | 'INVENTORY' | 'MIXED' | 'EXPENSE' | 'SALE' | 'UNRECORDED';
-
-function extractProviderFromRawXml(rawXml: string, sellerMst?: string): TaxInvoiceProviderInfo | undefined {
-  try {
-    const doc = new DOMParser().parseFromString(rawXml, 'application/xml');
-    if (doc.getElementsByTagName('parsererror').length > 0) return undefined;
-    return extractProviderInfoFromXmlDoc(doc, sellerMst);
-  } catch {
-    return undefined;
-  }
-}
 
 const makeTaxLineKey = (invoiceId: string, lineIdx: number) => `${invoiceId}::${lineIdx}`;
 
@@ -356,7 +346,38 @@ export const TaxInvoicesView: React.FC = () => {
     };
   }, [gdtProxyConfig]);
 
-  const taxInvoices = useMemo(() => dataset?.taxInvoices ?? [], [dataset?.taxInvoices]);
+  const taxInvoices = useMemo(
+    () => (dataset?.taxInvoices ?? []).map((inv) => enrichTaxInvoiceFromRawXml(inv)),
+    [dataset?.taxInvoices]
+  );
+
+  // One-time silent background backfill: if existing stored invoices have rawXml but lacked
+  // individual buyer name (HVTNMHang) or full ND123 fields, persist the enriched data so Reports & Vouchers also sync.
+  const backfilledTaxIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const rawList = dataset?.taxInvoices ?? [];
+    if (rawList.length === 0) return;
+    const toPersist: TaxInvoiceRecord[] = [];
+    for (const raw of rawList) {
+      if (!raw.rawXml || backfilledTaxIdsRef.current.has(raw.id)) continue;
+      const enriched = enrichTaxInvoiceFromRawXml(raw);
+      const improved =
+        (enriched.partnerName && enriched.partnerName !== raw.partnerName) ||
+        (enriched.buyerName && enriched.buyerName !== raw.buyerName) ||
+        (enriched.buyerPersonName && enriched.buyerPersonName !== raw.buyerPersonName) ||
+        (enriched.paymentMethod && !raw.paymentMethod) ||
+        (enriched.invoiceTitle && !raw.invoiceTitle) ||
+        (enriched.buyerIdNumber && !raw.buyerIdNumber) ||
+        (enriched.amountInWords && !raw.amountInWords);
+      backfilledTaxIdsRef.current.add(raw.id);
+      if (improved) {
+        toPersist.push(enriched);
+      }
+    }
+    if (toPersist.length > 0) {
+      void upsertTaxInvoices(toPersist, true);
+    }
+  }, [dataset?.taxInvoices, upsertTaxInvoices]);
 
   const availableYears = useMemo(() => {
     const years = new Set<number>();
@@ -504,7 +525,7 @@ export const TaxInvoicesView: React.FC = () => {
 
       if (q) {
         const lineText = inv.lines.map((l) => `${l.itemCode} ${l.itemName}`).join(' ');
-        const hay = `${inv.partnerMst} ${inv.partnerName} ${inv.serialNo} ${inv.invoiceNo} ${inv.gdtNote ?? ''} ${lineText}`.toLowerCase();
+        const hay = `${inv.partnerMst} ${inv.partnerName} ${inv.buyerName} ${inv.buyerPersonName ?? ''} ${inv.buyerIdNumber ?? ''} ${inv.buyerCustomerCode ?? ''} ${inv.serialNo} ${inv.invoiceNo} ${inv.gdtNote ?? ''} ${lineText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
@@ -1245,14 +1266,10 @@ export const TaxInvoicesView: React.FC = () => {
                 false,
                 controller.signal
               );
-              const xmlProvider = extractProviderFromRawXml(xml, inv.sellerMst);
-              const xmlDate = extractInvoiceDateFromRawXml(xml);
-              const withXml: TaxInvoiceRecord = {
+              const withXml = enrichTaxInvoiceFromRawXml({
                 ...inv,
-                invoiceDate: xmlDate || inv.invoiceDate,
                 rawXml: xml,
-                providerInfo: mergeProviderInfo(inv.providerInfo, xmlProvider),
-              };
+              });
               allFetched[xIdx] = withXml;
               xmlFetchedRecords.push(withXml);
               fetchedXmlCount++;
@@ -1717,16 +1734,7 @@ export const TaxInvoicesView: React.FC = () => {
           setBusyActionLabel(`Đang tải chi tiết ${i + 1}/${missingDetailTargets.length} HĐ...`);
           try {
             const detail = await fetchGdtInvoiceDetail(gdtProxyConfig, gdtToken, inv);
-            enrichedMap.set(inv.id, {
-              ...inv,
-              lines: detail.lines,
-              hasDetailLines: detail.lines.length > 0,
-              sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
-              buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
-              gdtNote: detail.gdtNote ?? inv.gdtNote,
-              providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
-              notice04: detail.notice04 ?? inv.notice04,
-            });
+            enrichedMap.set(inv.id, applyGdtDetailToRecord(inv, detail));
           } catch {
             // Keep existing record if single detail fetch fails
           }
@@ -2136,14 +2144,10 @@ export const TaxInvoicesView: React.FC = () => {
           setBusyActionLabel(`Đang tải XML ${fetchIndex}/${needFetchCount}...`);
           try {
             const xml = await fetchGdtInvoiceXml(gdtProxyConfig, gdtToken, inv);
-            const xmlProvider = extractProviderFromRawXml(xml, inv.sellerMst);
-            const xmlDate = extractInvoiceDateFromRawXml(xml);
-            const enriched: TaxInvoiceRecord = {
+            const enriched = enrichTaxInvoiceFromRawXml({
               ...inv,
-              invoiceDate: xmlDate || inv.invoiceDate,
               rawXml: xml,
-              providerInfo: mergeProviderInfo(inv.providerInfo, xmlProvider),
-            };
+            });
             prepared.push(enriched);
             fetchedToSave.push(enriched);
           } catch {
@@ -2218,22 +2222,11 @@ export const TaxInvoicesView: React.FC = () => {
     setBusyAction(true);
     try {
       const detail = await fetchGdtInvoiceDetail(gdtProxyConfig, gdtToken, inv);
-      await upsertTaxInvoices(
-        [
-          {
-            ...inv,
-            lines: detail.lines,
-            hasDetailLines: detail.lines.length > 0,
-            sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
-            buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
-            gdtNote: detail.gdtNote ?? inv.gdtNote,
-            providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
-            notice04: detail.notice04 ?? inv.notice04,
-          },
-        ],
-        true
+      const updated = applyGdtDetailToRecord(inv, detail);
+      await upsertTaxInvoices([updated], true);
+      notify(
+        `Đã cập nhật đầy đủ thông tin & ${detail.lines.length} dòng hàng cho HĐ ${inv.serialNo}-${inv.invoiceNo}.`
       );
-      notify(`Đã tải ${detail.lines.length} dòng hàng hóa cho HĐ ${inv.serialNo}-${inv.invoiceNo}.`);
     } catch (err) {
       notify((err as Error).message, 'error');
     } finally {
@@ -2274,14 +2267,10 @@ export const TaxInvoicesView: React.FC = () => {
     setBusyAction(true);
     try {
       const xml = await fetchGdtInvoiceXml(gdtProxyConfig, gdtToken, inv);
-      const xmlProvider = extractProviderFromRawXml(xml, inv.sellerMst);
-      const xmlDate = extractInvoiceDateFromRawXml(xml);
-      const updated: TaxInvoiceRecord = {
+      const updated = enrichTaxInvoiceFromRawXml({
         ...inv,
-        invoiceDate: xmlDate || inv.invoiceDate,
         rawXml: xml,
-        providerInfo: mergeProviderInfo(inv.providerInfo, xmlProvider),
-      };
+      });
       await upsertTaxInvoices([updated], true);
       await handleSaveOrDownloadSingleXml(updated);
     } catch (err) {
@@ -2488,9 +2477,9 @@ export const TaxInvoicesView: React.FC = () => {
 
         // Enrich provider metadata from rawXml if not yet extracted
         if (!inv.providerInfo?.directPdfUrl && inv.rawXml) {
-          const fromXml = extractProviderFromRawXml(inv.rawXml, inv.sellerMst);
-          if (fromXml) {
-            inv = { ...inv, providerInfo: mergeProviderInfo(inv.providerInfo, fromXml) };
+          const fromXml = enrichTaxInvoiceFromRawXml(inv);
+          if (fromXml.providerInfo?.directPdfUrl || fromXml.partnerName !== inv.partnerName) {
+            inv = fromXml;
             enrichedToSave.push(inv);
           }
         }
@@ -2499,16 +2488,7 @@ export const TaxInvoicesView: React.FC = () => {
         if (gdtToken && !inv.providerInfo?.directPdfUrl) {
           try {
             const detail = await fetchGdtInvoiceDetail(gdtProxyConfig, gdtToken, inv);
-            inv = {
-              ...inv,
-              lines: detail.lines.length > 0 ? detail.lines : inv.lines,
-              hasDetailLines: inv.hasDetailLines || detail.lines.length > 0,
-              sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
-              buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
-              gdtNote: detail.gdtNote ?? inv.gdtNote,
-              providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
-              notice04: detail.notice04 ?? inv.notice04,
-            };
+            inv = applyGdtDetailToRecord(inv, detail);
             enrichedToSave.push(inv);
           } catch {
             // Continue with existing metadata
@@ -2681,16 +2661,7 @@ export const TaxInvoicesView: React.FC = () => {
                 false,
                 controller.signal
               );
-              enrichedMap.set(inv.id, {
-                ...inv,
-                lines: detail.lines.length > 0 ? detail.lines : inv.lines,
-                hasDetailLines: detail.lines.length > 0,
-                sellerAddress: detail.sellerAddress ?? inv.sellerAddress,
-                buyerAddress: detail.buyerAddress ?? inv.buyerAddress,
-                gdtNote: detail.gdtNote ?? inv.gdtNote,
-                providerInfo: mergeProviderInfo(inv.providerInfo, detail.providerInfo),
-                notice04: detail.notice04 ?? inv.notice04,
-              });
+              enrichedMap.set(inv.id, applyGdtDetailToRecord(inv, detail));
             } catch {
               // Keep existing invoice summary if single fetch fails
             }
@@ -4239,10 +4210,18 @@ export const TaxInvoicesView: React.FC = () => {
                           )}
                         </td>
                         <td className="px-3 py-2.5 min-w-[210px] max-w-[300px]">
-                          <div className="font-medium text-slate-900 truncate" title={inv.partnerName}>
-                            {inv.partnerName || '(Không có tên)'}
+                          <div className="font-medium text-slate-900 truncate" title={getDisplayPartnerName(inv)}>
+                            {getDisplayPartnerName(inv) || '(Không có tên)'}
                           </div>
-                          <div className="text-[11px] text-slate-500 num">{inv.partnerMst || 'Không có MST'}</div>
+                          <div className="text-[11px] text-slate-500 num truncate">
+                            {inv.partnerMst
+                              ? inv.partnerMst
+                              : inv.buyerIdNumber
+                              ? `CCCD: ${inv.buyerIdNumber}`
+                              : inv.type === 'SALE' && inv.buyerPersonName
+                              ? 'Cá nhân (không MST)'
+                              : 'Không có MST'}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 text-right num font-medium text-slate-900 whitespace-nowrap">
                           {formatVND(inv.totalAmount)}
@@ -4619,12 +4598,17 @@ export const TaxInvoicesView: React.FC = () => {
                                   <span aria-hidden="true" className="text-slate-300">
                                     ·
                                   </span>
-                                  <span className="font-medium text-slate-800 truncate max-w-[340px]" title={inv.partnerName}>
-                                    {inv.partnerName || '(Không có tên)'}
+                                  <span
+                                    className="font-medium text-slate-800 truncate max-w-[340px]"
+                                    title={getDisplayPartnerName(inv)}
+                                  >
+                                    {getDisplayPartnerName(inv) || '(Không có tên)'}
                                   </span>
-                                  {inv.partnerMst && (
+                                  {inv.partnerMst ? (
                                     <span className="num text-[11px] text-slate-500">MST: {inv.partnerMst}</span>
-                                  )}
+                                  ) : inv.buyerIdNumber ? (
+                                    <span className="num text-[11px] text-slate-500">CCCD: {inv.buyerIdNumber}</span>
+                                  ) : null}
                                   <span aria-hidden="true" className="text-slate-300">
                                     ·
                                   </span>

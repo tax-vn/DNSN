@@ -14,8 +14,9 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
+import { enrichTaxInvoiceFromRawXml, getDisplayBuyerName } from '../engines/taxInvoiceEngine';
 import { TaxInvoiceRecord } from '../types/inventory';
-import { formatQty, formatVND } from '../utils/decimal';
+import { add, D, formatQty, formatVND } from '../utils/decimal';
 import { getGdtStatusLabel } from '../utils/gdtClient';
 import {
   formatVndInWords,
@@ -248,7 +249,7 @@ const ValidSignatureGraphic: React.FC<{
 };
 
 export const InvoicePresentationModal: React.FC<Props> = ({
-  invoice,
+  invoice: rawInvoice,
   onClose,
   onDownloadXml,
   onDownloadPdf,
@@ -260,10 +261,33 @@ export const InvoicePresentationModal: React.FC<Props> = ({
   hasBackupFolder = false,
   busy = false,
 }) => {
+  const invoice = useMemo(
+    () => (rawInvoice ? enrichTaxInvoiceFromRawXml(rawInvoice) : null),
+    [rawInvoice]
+  );
   const xmlSigs = useMemo(() => parseXmlDigitalSignatures(invoice?.rawXml), [invoice?.rawXml]);
   const [copiedCode, setCopiedCode] = useState(false);
 
   if (!invoice) return null;
+
+  const displayBuyerOrg =
+    invoice.buyerName && invoice.buyerName !== invoice.buyerPersonName ? invoice.buyerName : '';
+  const displayBuyerPerson = invoice.buyerPersonName || '';
+  const resolvedBuyerDisplay = getDisplayBuyerName(invoice);
+  const currencyCode = (invoice.currencyCode || 'VND').toUpperCase();
+  const currencySuffix = currencyCode === 'VND' ? 'đ' : currencyCode;
+  const hasForeignCurrency = currencyCode !== 'VND';
+  const hasLineDiscount = invoice.lines.some(
+    (l) =>
+      (l.discountAmount && !D(l.discountAmount).isZero()) ||
+      (l.discountRate && !D(l.discountRate).isZero())
+  );
+  const hasTotalDiscount = Boolean(invoice.totalDiscount && !D(invoice.totalDiscount).isZero());
+  const hasTotalFee = Boolean(invoice.totalFee && !D(invoice.totalFee).isZero());
+  const needsDetailRefresh =
+    !invoice.hasDetailLines ||
+    (!displayBuyerOrg && !displayBuyerPerson) ||
+    !invoice.paymentMethod;
 
   const isCancelled = invoice.gdtStatus === 'CANCELLED';
   const isWarningStatus =
@@ -328,15 +352,16 @@ export const InvoicePresentationModal: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {!invoice.hasDetailLines && canUseGdtOnline && onFetchDetailFromGdt && (
+            {needsDetailRefresh && canUseGdtOnline && onFetchDetailFromGdt && (
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void onFetchDetailFromGdt(invoice)}
+                title="Đồng bộ đầy đủ thông tin người mua, hình thức thanh toán và chi tiết dòng hàng từ cổng Tổng cục Thuế"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                Tải chi tiết dòng
+                {invoice.hasDetailLines ? 'Cập nhật đầy đủ GDT' : 'Tải chi tiết dòng'}
               </button>
             )}
 
@@ -537,19 +562,34 @@ export const InvoicePresentationModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Standard Circular 78 Header */}
+          {/* Standard Circular 78 / Decree 123 / Decree 70 Header */}
           <div className="border-b border-slate-300 pb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
             <div className="space-y-1">
-              <h3 className="text-lg font-bold tracking-tight text-slate-900">
-                HÓA ĐƠN GIÁ TRỊ GIA TĂNG
+              <h3 className="text-lg font-bold tracking-tight text-slate-900 uppercase">
+                {invoice.invoiceTitle || 'HÓA ĐƠN GIÁ TRỊ GIA TĂNG'}
               </h3>
               <p className="text-xs italic text-slate-600">
                 (Bản thể hiện của hóa đơn điện tử theo Nghị định 123/2020/NĐ-CP &amp; Thông tư 78/2021/TT-BTC)
               </p>
-              <div className="text-xs text-slate-700 pt-1">
-                Ngày lập:{' '}
-                <span className="num font-semibold text-slate-900">
-                  {invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—'}
+              <div className="text-xs text-slate-700 pt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>
+                  Ngày lập:{' '}
+                  <span className="num font-semibold text-slate-900">
+                    {invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—'}
+                  </span>
+                </span>
+                {invoice.paymentMethod && (
+                  <span>
+                    Hình thức TT:{' '}
+                    <span className="font-semibold text-slate-900">{invoice.paymentMethod}</span>
+                  </span>
+                )}
+                <span>
+                  Đơn vị tiền tệ:{' '}
+                  <span className="num font-semibold text-slate-900">{currencyCode}</span>
+                  {hasForeignCurrency && invoice.exchangeRate && (
+                    <span className="text-slate-600 num"> (Tỷ giá: {formatVND(invoice.exchangeRate)})</span>
+                  )}
                 </span>
               </div>
               {invoice.gdtInvoiceCode && (
@@ -575,29 +615,141 @@ export const InvoicePresentationModal: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Seller & Buyer Blocks */}
+          {/* Seller & Buyer Blocks — Full ND123 / TT78 / ND70 fields */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div className="p-3.5 rounded-lg border border-slate-200 space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-500">Đơn vị bán hàng</div>
+            <div className="p-3.5 rounded-lg border border-slate-200 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                Đơn vị bán hàng
+              </div>
               <div className="font-semibold text-slate-900 text-sm">{invoice.sellerName || '—'}</div>
               <div>
                 <span className="text-slate-500">Mã số thuế:</span>{' '}
                 <span className="num font-medium text-slate-900">{invoice.sellerMst || '—'}</span>
               </div>
               {invoice.sellerAddress && (
-                <div className="text-slate-600 leading-relaxed">Địa chỉ: {invoice.sellerAddress}</div>
+                <div className="text-slate-700 leading-relaxed">
+                  <span className="text-slate-500">Địa chỉ:</span> {invoice.sellerAddress}
+                </div>
+              )}
+              {(invoice.sellerPhone || invoice.sellerFax) && (
+                <div className="text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                  {invoice.sellerPhone && (
+                    <span>
+                      <span className="text-slate-500">Điện thoại:</span>{' '}
+                      <span className="num">{invoice.sellerPhone}</span>
+                    </span>
+                  )}
+                  {invoice.sellerFax && (
+                    <span>
+                      <span className="text-slate-500">Fax:</span>{' '}
+                      <span className="num">{invoice.sellerFax}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+              {invoice.sellerEmail && (
+                <div className="text-slate-700">
+                  <span className="text-slate-500">Email:</span> {invoice.sellerEmail}
+                </div>
+              )}
+              {invoice.sellerWebsite && (
+                <div className="text-slate-700">
+                  <span className="text-slate-500">Website:</span> {invoice.sellerWebsite}
+                </div>
+              )}
+              {(invoice.sellerBankAccount || invoice.sellerBankName) && (
+                <div className="text-slate-700 leading-relaxed">
+                  <span className="text-slate-500">Số tài khoản:</span>{' '}
+                  <span className="num font-medium text-slate-900">{invoice.sellerBankAccount || '—'}</span>
+                  {invoice.sellerBankName ? ` — ${invoice.sellerBankName}` : ''}
+                </div>
               )}
             </div>
 
-            <div className="p-3.5 rounded-lg border border-slate-200 space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-500">Đơn vị mua hàng</div>
-              <div className="font-semibold text-slate-900 text-sm">{invoice.buyerName || '—'}</div>
-              <div>
-                <span className="text-slate-500">Mã số thuế:</span>{' '}
-                <span className="num font-medium text-slate-900">{invoice.buyerMst || '—'}</span>
+            <div className="p-3.5 rounded-lg border border-slate-200 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                {displayBuyerOrg ? 'Đơn vị mua hàng' : 'Thông tin người mua hàng'}
               </div>
+              {displayBuyerOrg ? (
+                <>
+                  <div className="font-semibold text-slate-900 text-sm">{displayBuyerOrg}</div>
+                  {displayBuyerPerson && (
+                    <div className="text-slate-800">
+                      <span className="text-slate-500">Họ tên người mua hàng:</span>{' '}
+                      <span className="font-semibold text-slate-900">{displayBuyerPerson}</span>
+                    </div>
+                  )}
+                </>
+              ) : displayBuyerPerson ? (
+                <>
+                  <div className="font-semibold text-slate-900 text-sm">{displayBuyerPerson}</div>
+                  <div className="text-[11px] text-slate-500">Họ và tên người mua hàng (Cá nhân)</div>
+                </>
+              ) : (
+                <div className="font-semibold text-slate-900 text-sm">
+                  {resolvedBuyerDisplay || '—'}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                <span>
+                  <span className="text-slate-500">Mã số thuế:</span>{' '}
+                  <span className="num font-medium text-slate-900">{invoice.buyerMst || '—'}</span>
+                </span>
+                {invoice.buyerIdNumber && (
+                  <span>
+                    <span className="text-slate-500">CCCD / Hộ chiếu:</span>{' '}
+                    <span className="num font-medium text-slate-900">{invoice.buyerIdNumber}</span>
+                  </span>
+                )}
+              </div>
+              {(invoice.buyerCustomerCode || invoice.buyerBudgetCode) && (
+                <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-slate-700">
+                  {invoice.buyerCustomerCode && (
+                    <span>
+                      <span className="text-slate-500">Mã khách hàng:</span>{' '}
+                      <span className="num font-medium text-slate-900">{invoice.buyerCustomerCode}</span>
+                    </span>
+                  )}
+                  {invoice.buyerBudgetCode && (
+                    <span>
+                      <span className="text-slate-500">Mã ĐVQHNS:</span>{' '}
+                      <span className="num font-medium text-slate-900">{invoice.buyerBudgetCode}</span>
+                    </span>
+                  )}
+                </div>
+              )}
               {invoice.buyerAddress && (
-                <div className="text-slate-600 leading-relaxed">Địa chỉ: {invoice.buyerAddress}</div>
+                <div className="text-slate-700 leading-relaxed">
+                  <span className="text-slate-500">Địa chỉ:</span> {invoice.buyerAddress}
+                </div>
+              )}
+              {(invoice.buyerPhone || invoice.buyerEmail) && (
+                <div className="text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                  {invoice.buyerPhone && (
+                    <span>
+                      <span className="text-slate-500">Điện thoại:</span>{' '}
+                      <span className="num">{invoice.buyerPhone}</span>
+                    </span>
+                  )}
+                  {invoice.buyerEmail && (
+                    <span>
+                      <span className="text-slate-500">Email:</span> {invoice.buyerEmail}
+                    </span>
+                  )}
+                </div>
+              )}
+              {(invoice.buyerBankAccount || invoice.buyerBankName) && (
+                <div className="text-slate-700 leading-relaxed">
+                  <span className="text-slate-500">Số tài khoản:</span>{' '}
+                  <span className="num font-medium text-slate-900">{invoice.buyerBankAccount || '—'}</span>
+                  {invoice.buyerBankName ? ` — ${invoice.buyerBankName}` : ''}
+                </div>
+              )}
+              {invoice.paymentMethod && (
+                <div className="text-slate-700">
+                  <span className="text-slate-500">Hình thức thanh toán:</span>{' '}
+                  <span className="font-medium text-slate-900">{invoice.paymentMethod}</span>
+                </div>
               )}
             </div>
           </div>
@@ -629,6 +781,9 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                       <th className="text-center font-medium px-2.5 py-2">ĐVT</th>
                       <th className="text-right font-medium px-2.5 py-2">Số lượng</th>
                       <th className="text-right font-medium px-3 py-2">Đơn giá</th>
+                      {hasLineDiscount && (
+                        <th className="text-right font-medium px-2.5 py-2">Chiết khấu</th>
+                      )}
                       <th className="text-right font-medium px-3 py-2">Thành tiền</th>
                       <th className="text-right font-medium px-2.5 py-2">TS</th>
                       <th className="text-right font-medium px-3 py-2">Tiền thuế</th>
@@ -650,6 +805,15 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                         <td className="px-2.5 py-2 text-center text-slate-700">{line.unit || '—'}</td>
                         <td className="px-2.5 py-2 text-right num text-slate-800">{formatQty(line.quantity)}</td>
                         <td className="px-3 py-2 text-right num text-slate-800">{formatVND(line.unitPrice)}</td>
+                        {hasLineDiscount && (
+                          <td className="px-2.5 py-2 text-right num text-slate-700">
+                            {line.discountAmount && !D(line.discountAmount).isZero()
+                              ? formatVND(line.discountAmount)
+                              : line.discountRate && !D(line.discountRate).isZero()
+                              ? `${line.discountRate}%`
+                              : '—'}
+                          </td>
+                        )}
                         <td className="px-3 py-2 text-right num font-medium text-slate-900">
                           {formatVND(line.amount)}
                         </td>
@@ -665,28 +829,102 @@ export const InvoicePresentationModal: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Totals Summary */}
-          <div className="space-y-2.5">
-            <div className="flex justify-end">
-              <div className="w-full sm:w-80 border border-slate-200 rounded-lg p-4 space-y-2 text-xs bg-slate-50/50">
+          {/* Totals Summary & Tax Rate Breakdown */}
+          <div className="space-y-3">
+            <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+              {invoice.taxSummary && invoice.taxSummary.length > 0 ? (
+                <div className="flex-1 border border-slate-200 rounded-lg overflow-hidden text-xs">
+                  <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 font-semibold text-slate-700 text-[11px]">
+                    Tổng hợp theo thuế suất GTGT
+                  </div>
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-slate-50/60 text-slate-500 border-b border-slate-100">
+                      <tr>
+                        <th className="text-left font-medium px-3 py-1.5">Thuế suất</th>
+                        <th className="text-right font-medium px-3 py-1.5">Tiền chưa thuế</th>
+                        <th className="text-right font-medium px-3 py-1.5">Tiền thuế</th>
+                        <th className="text-right font-medium px-3 py-1.5">Cộng</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {invoice.taxSummary.map((row, idx) => (
+                        <tr key={`${row.taxRate}-${idx}`}>
+                          <td className="px-3 py-1.5 font-medium text-slate-800">{row.taxRate}</td>
+                          <td className="px-3 py-1.5 text-right num text-slate-700">
+                            {formatVND(row.taxableAmount)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right num text-slate-700">
+                            {formatVND(row.taxAmount)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right num font-semibold text-slate-900">
+                            {formatVND(add(row.taxableAmount, row.taxAmount))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="hidden md:block flex-1" />
+              )}
+
+              <div className="w-full md:w-80 border border-slate-200 rounded-lg p-4 space-y-2 text-xs bg-slate-50/50 shrink-0">
                 <div className="flex items-center justify-between text-slate-600">
                   <span>Cộng tiền hàng (chưa thuế GTGT):</span>
-                  <span className="num font-semibold text-slate-900">{formatVND(invoice.totalAmount)} đ</span>
+                  <span className="num font-semibold text-slate-900">
+                    {formatVND(invoice.totalAmount)} {currencySuffix}
+                  </span>
                 </div>
+                {hasTotalDiscount && (
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Tổng chiết khấu thương mại:</span>
+                    <span className="num font-semibold text-slate-900">
+                      -{formatVND(invoice.totalDiscount!)} {currencySuffix}
+                    </span>
+                  </div>
+                )}
+                {hasTotalFee && (
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Tổng tiền phí khác:</span>
+                    <span className="num font-semibold text-slate-900">
+                      {formatVND(invoice.totalFee!)} {currencySuffix}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-slate-600">
                   <span>Tiền thuế GTGT:</span>
-                  <span className="num font-semibold text-slate-900">{formatVND(invoice.totalTax)} đ</span>
+                  <span className="num font-semibold text-slate-900">
+                    {formatVND(invoice.totalTax)} {currencySuffix}
+                  </span>
                 </div>
                 <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-sm">
                   <span className="font-semibold text-slate-900">Tổng cộng tiền thanh toán:</span>
-                  <span className="num font-bold text-blue-900">{formatVND(invoice.totalPayment)} đ</span>
+                  <span className="num font-bold text-blue-900">
+                    {formatVND(invoice.totalPayment)} {currencySuffix}
+                  </span>
                 </div>
               </div>
             </div>
             <div className="text-xs italic text-slate-700 text-right">
               Số tiền viết bằng chữ:{' '}
-              <span className="font-semibold text-slate-900">{formatVndInWords(invoice.totalPayment)}.</span>
+              <span className="font-semibold text-slate-900">
+                {invoice.amountInWords || `${formatVndInWords(invoice.totalPayment)}.`}
+              </span>
             </div>
+
+            {invoice.extraFields && invoice.extraFields.length > 0 && (
+              <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 text-[11px] space-y-1">
+                <div className="font-semibold text-slate-600">Thông tin bổ sung trên hóa đơn</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                  {invoice.extraFields.map((ef, idx) => (
+                    <div key={`${ef.label}-${idx}`} className="text-slate-700">
+                      <span className="text-slate-500">{ef.label}:</span>{' '}
+                      <span className="font-medium text-slate-900">{ef.value}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Official E-Invoice Digital Signatures Block (Buyer / Seller / Tax Authority) */}
@@ -701,7 +939,7 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                 {!isCancelled && xmlSigs.buyer.present ? (
                   <div className="w-full max-w-sm">
                     <ValidSignatureGraphic
-                      signerName={xmlSigs.buyer.signerName || invoice.buyerName}
+                      signerName={xmlSigs.buyer.signerName || resolvedBuyerDisplay || invoice.buyerName}
                       signingDate={
                         xmlSigs.buyer.signingTime ||
                         (invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—')
@@ -710,8 +948,11 @@ export const InvoicePresentationModal: React.FC<Props> = ({
                     />
                   </div>
                 ) : (
-                  <div className="h-16 flex items-center justify-center text-[11px] text-slate-400 italic">
-                    (Không bắt buộc chữ ký số người mua)
+                  <div className="h-16 flex flex-col items-center justify-center text-[11px] text-slate-400 italic gap-1">
+                    <span>(Không bắt buộc chữ ký số người mua)</span>
+                    {displayBuyerPerson && (
+                      <span className="not-italic font-medium text-slate-700">{displayBuyerPerson}</span>
+                    )}
                   </div>
                 )}
               </div>

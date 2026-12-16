@@ -203,7 +203,15 @@ export interface TaxInvoiceLineItem {
   taxAmount: string; // Decimal string
   nature: string; // Tính chất (VD: "Hàng hóa, dịch vụ", "Khuyến mãi", "Chiết khấu thương mại")
   tchatCode?: number; // 1: HH/DV, 2: Khuyến mãi, 3: Chiết khấu, 4: Ghi chú
+  discountRate?: string; // Tỷ lệ chiết khấu (TLCKhau / tlckhau)
+  discountAmount?: string; // Số tiền chiết khấu dòng (STCKhau / stckhau)
   accountingClass?: LineType; // Người dùng phân loại: INVENTORY (Nhập kho) | EXPENSE (Chi phí) | SERVICE | NOTE
+}
+
+export interface TaxInvoiceTaxRateSummary {
+  taxRate: string; // VD: "8%", "10%", "0%", "KCT", "KKKNT"
+  taxableAmount: string; // Tiền chưa thuế theo thuế suất (ThTien / thtien)
+  taxAmount: string; // Tiền thuế GTGT theo thuế suất (TThue / tthue)
 }
 
 export interface TaxInvoiceNotice04Info {
@@ -237,21 +245,45 @@ export interface TaxInvoiceRecord {
   uniqueKey: string; // companyId|type|partnerMst|serialNo|invoiceNo
   type: InvoiceType;
   source: 'GDT_API' | 'XML_UPLOAD';
+  invoiceTitle?: string; // Tên hóa đơn thực tế (thdon / <THDon>, VD: HÓA ĐƠN GIÁ TRỊ GIA TĂNG, HÓA ĐƠN BÁN HÀNG)
   templateCode: string; // khmshdon (VD: "1", "2")
   serialNo: string; // khhdon (VD: "C26TAA", "K26TXX")
   invoiceNo: string; // shdon (giữ số 0 đầu)
   invoiceDate: string; // YYYY-MM-DD
+  signingDate?: string; // Ngày ký (nky / <SigningTime>)
+  paymentMethod?: string; // Hình thức thanh toán (thtttoan / htttoan / <HTTToan>)
+  currencyCode?: string; // Đơn vị tiền tệ (dvtte / <DVTTe>, mặc định VND)
+  exchangeRate?: string; // Tỷ giá (tgia / <TGia>)
   sellerMst: string;
   sellerName: string;
   sellerAddress?: string;
+  sellerPhone?: string; // nbsdthoai / <NBan><SDThoai>
+  sellerEmail?: string; // nbdctdtu / <NBan><DCTDTu>
+  sellerBankAccount?: string; // nbstknhang / <NBan><STKNHang>
+  sellerBankName?: string; // nbtnhang / <NBan><TNHang>
+  sellerFax?: string; // nbfax / <NBan><Fax>
+  sellerWebsite?: string; // nbwebsite / <NBan><Website>
   buyerMst: string;
-  buyerName: string;
+  buyerName: string; // Tên đơn vị mua hàng (nmten / <NMua><Ten>), fallback sang buyerPersonName nếu là cá nhân
+  buyerPersonName?: string; // Họ và tên người mua hàng (nmtnmua / <NMua><HVTNMHang>) — đặc biệt quan trọng cho hóa đơn cá nhân
   buyerAddress?: string;
+  buyerCustomerCode?: string; // Mã khách hàng (nmmkhang / mkhang / <NMua><MKHang>)
+  buyerIdNumber?: string; // Số CCCD / CMND / Hộ chiếu (ND70/2025: nmcccd / cccdan / shchieu / <CCCDan> / <SHChieu>)
+  buyerBudgetCode?: string; // Mã ĐVQHNS (nmdvqhnsach / mdvqhnsach / <MDVQHNSach>)
+  buyerPhone?: string; // nmsdthoai / <NMua><SDThoai>
+  buyerEmail?: string; // nmdctdtu / <NMua><DCTDTu>
+  buyerBankAccount?: string; // nmstknhang / <NMua><STKNHang>
+  buyerBankName?: string; // nmtnhang / <NMua><TNHang>
   partnerMst: string; // Seller MST if PURCHASE, Buyer MST if SALE
-  partnerName: string;
+  partnerName: string; // Resolved counterparty name (uses buyerName || buyerPersonName for SALE)
   totalAmount: string; // Decimal string (Tiền hàng chưa thuế)
   totalTax: string; // Decimal string (Tổng tiền thuế GTGT)
+  totalDiscount?: string; // Tổng tiền chiết khấu thương mại (ttcktmai / <TTCKTMai>)
+  totalFee?: string; // Tổng tiền phí khác (ttphi / <TTPhi>)
   totalPayment: string; // Decimal string (Tổng thanh toán)
+  amountInWords?: string; // Số tiền viết bằng chữ gốc trên hóa đơn (tgtttbchu / <TgTTTBChu>)
+  taxSummary?: TaxInvoiceTaxRateSummary[]; // Bảng tổng hợp theo từng mức thuế suất (thttltsuat / <THTTLTSuat>)
+  extraFields?: { label: string; value: string }[]; // Thông tin bổ sung hữu ích từ <TTKhac> / ttkhac
   gdtStatus: TaxInvoiceGdtStatus;
   gdtStatusCode?: number; // tthai (1..6)
   gdtProcessingCode?: number; // ttxly

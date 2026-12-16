@@ -14,6 +14,7 @@ import {
   TaxInvoiceGdtStatus,
   TaxInvoiceLineItem,
   TaxInvoiceRecord,
+  TaxInvoiceTaxRateSummary,
   TaxReconcileItem,
 } from '../types/inventory';
 import { add, D, isNeg, isPos, isZero, parseLocaleDecimal, roundVND, sub, toStr } from '../utils/decimal';
@@ -25,6 +26,7 @@ import {
   generateNotice04PdfBlob,
   getNotice04NatureLabel,
   getTaxInvoicePdfSubFolder,
+  mergeProviderInfo,
 } from '../utils/invoiceProviderAndNotice';
 import {
   createId,
@@ -142,44 +144,207 @@ function parseXmlInvoiceDate(raw: string): string {
   return parseVietnamInvoiceDate(raw);
 }
 
-/**
- * Extract the legally authoritative invoice date (<TTChung>/<NLap>) from raw GDT Circular 78 XML.
- * Returns empty string if XML cannot be parsed or lacks <NLap>.
- */
-export function extractInvoiceDateFromRawXml(xmlText: string): string {
-  if (!xmlText || !xmlText.trim()) return '';
-  try {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(xmlText, 'text/xml');
-    if (doc.getElementsByTagName('parsererror').length > 0) return '';
-    const hDon = getDirectChildElement(doc, ['HDon']) ?? doc.documentElement;
-    const dlHDon = getDirectChildElement(hDon, ['DLHDon']) ?? hDon;
-    const ttChung = getDirectChildElement(dlHDon, ['TTChung']);
-    const rawDate =
-      getDirectChildText(ttChung, ['NLap', 'TDLap', 'NgayLap']) ||
-      getFirstTagText(ttChung, ['NLap', 'TDLap']);
-    return parseXmlInvoiceDate(rawDate);
-  } catch {
-    return '';
-  }
+const GENERIC_PLACEHOLDER_NAMES = new Set([
+  '',
+  '-',
+  '—',
+  'khach le',
+  'khong co ten',
+  '(khong co ten)',
+  'khach hang le',
+]);
+
+function isMeaningfulName(name?: string): boolean {
+  if (!name) return false;
+  const cleaned = normalizeMatchKey(name);
+  return Boolean(cleaned) && !GENERIC_PLACEHOLDER_NAMES.has(cleaned);
 }
 
 /**
- * Parse a single Vietnamese Decree 123 / Circular 78 XML string into a TaxInvoiceRecord.
+ * Resolve the best display buyer name:
+ * - Organization name (`buyerName`) if present and meaningful
+ * - Otherwise individual buyer full name (`buyerPersonName` / `nmtnmua` / `<HVTNMHang>`)
  */
-export function parseSingleInvoiceXml(
-  xmlText: string,
-  companyId: string,
-  companyMst: string,
-  forcedType: InvoiceType | 'AUTO'
-): TaxInvoiceRecord {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xmlText, 'text/xml');
-  const parseError = doc.getElementsByTagName('parsererror');
-  if (parseError.length > 0) {
-    throw new Error('Cấu trúc XML không hợp lệ hoặc bị hỏng.');
-  }
+export function getDisplayBuyerName(
+  inv: Pick<TaxInvoiceRecord, 'buyerName' | 'buyerPersonName'>
+): string {
+  const org = normalizeSpaces(inv.buyerName || '');
+  const person = normalizeSpaces(inv.buyerPersonName || '');
+  if (isMeaningfulName(org)) return org;
+  if (isMeaningfulName(person)) return person;
+  return org || person || '';
+}
 
+/**
+ * Resolve counterparty name for lists, Excel exports, vouchers, and reports.
+ * Always falls back to `buyerPersonName` for SALE invoices issued to individuals.
+ */
+export function getDisplayPartnerName(
+  inv: Pick<TaxInvoiceRecord, 'type' | 'sellerName' | 'buyerName' | 'buyerPersonName' | 'partnerName'>
+): string {
+  if (inv.type === 'PURCHASE') {
+    const seller = normalizeSpaces(inv.sellerName || '');
+    const partner = normalizeSpaces(inv.partnerName || '');
+    return isMeaningfulName(seller) ? seller : isMeaningfulName(partner) ? partner : seller || partner || '';
+  }
+  const buyerOrg = normalizeSpaces(inv.buyerName || '');
+  const buyerPerson = normalizeSpaces(inv.buyerPersonName || '');
+  const partner = normalizeSpaces(inv.partnerName || '');
+  if (isMeaningfulName(buyerOrg)) return buyerOrg;
+  if (isMeaningfulName(buyerPerson)) return buyerPerson;
+  if (isMeaningfulName(partner)) return partner;
+  return buyerOrg || buyerPerson || partner || '';
+}
+
+function isUsefulExtraField(label: string, value: string): boolean {
+  if (!label || !value) return false;
+  const norm = normalizeMatchKey(label);
+  if (!norm || value.length > 180) return false;
+  // Exclude technical XML/provider/signature/lookup fields already rendered elsewhere
+  const noisyKeywords = [
+    'signature',
+    'hash',
+    'fkey',
+    'transactionid',
+    'reservationcode',
+    'secretcode',
+    'lookup',
+    'portal',
+    'link',
+    'url',
+    'website',
+    'msttcgp',
+    'ma tra cuu',
+    'ma nhan hoa don',
+    'ma bi mat',
+    'tvan',
+    'xml',
+    'pdf',
+    'uuid',
+    'guid',
+    'id',
+    'key',
+    'token',
+    'tien thue',
+    'tthue',
+    'vatamount',
+  ];
+  if (noisyKeywords.some((k) => norm === k || norm.includes(k))) return false;
+  if (/^https?:\/\//i.test(value)) return false;
+  return true;
+}
+
+function extractXmlExtraFields(container: Element | null): { label: string; value: string }[] {
+  if (!container) return [];
+  const ttKhacNodes = findElementsByLocalName(container, 'TTKhac');
+  const out: { label: string; value: string }[] = [];
+  const seen = new Set<string>();
+  for (const node of ttKhacNodes) {
+    // Only take top-level TTKhac belonging to TTChung / NBan / NMua / TToan (not individual HHDVu lines)
+    if (node.parentElement && localNameOf(node.parentElement) === 'hhdvu') continue;
+    const ttinNodes = findElementsByLocalName(node, 'TTin');
+    for (const t of ttinNodes) {
+      const label = normalizeSpaces(getDirectChildText(t, ['TTruong']));
+      const value = normalizeSpaces(getDirectChildText(t, ['DLieu']));
+      if (!isUsefulExtraField(label, value)) continue;
+      const dedupeKey = `${normalizeMatchKey(label)}|${normalizeMatchKey(value)}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push({ label, value });
+      if (out.length >= 12) return out;
+    }
+  }
+  return out;
+}
+
+function extractXmlTaxSummary(tToan: Element | null): TaxInvoiceTaxRateSummary[] {
+  if (!tToan) return [];
+  const ltSuatNodes = findElementsByLocalName(tToan, 'LTSuat');
+  const summary: TaxInvoiceTaxRateSummary[] = [];
+  for (const node of ltSuatNodes) {
+    const rawRate = normalizeSpaces(getDirectChildText(node, ['TSuat']) || getFirstTagText(node, ['TSuat']));
+    const taxableAmount = toDecStr(getDirectChildText(node, ['ThTien']) || getFirstTagText(node, ['ThTien']));
+    const taxAmount = toDecStr(getDirectChildText(node, ['TThue']) || getFirstTagText(node, ['TThue']));
+    if (!rawRate && D(taxableAmount).isZero() && D(taxAmount).isZero()) continue;
+    const normRate = normalizeXmlTaxRate(rawRate);
+    summary.push({
+      taxRate: normRate === 'KCT' || /kkknt/i.test(rawRate) ? rawRate || 'KCT' : `${normRate}%`,
+      taxableAmount,
+      taxAmount,
+    });
+  }
+  return summary;
+}
+
+function extractXmlTotalFee(tToan: Element | null): string | undefined {
+  if (!tToan) return undefined;
+  const direct = getDirectChildText(tToan, ['TTPhi']);
+  if (direct) {
+    const val = toDecStr(direct);
+    if (!D(val).isZero()) return val;
+  }
+  const lphiNodes = findElementsByLocalName(tToan, 'LPhi');
+  if (lphiNodes.length > 0) {
+    let sum = D(0);
+    for (const n of lphiNodes) {
+      const fee = toDecStr(getDirectChildText(n, ['TPhi']) || getFirstTagText(n, ['TPhi']));
+      sum = add(sum, fee);
+    }
+    if (!sum.isZero()) return toStr(roundVND(sum));
+  }
+  return undefined;
+}
+
+interface ExtractedXmlMetadata {
+  invoiceTitle?: string;
+  templateCode?: string;
+  serialNo?: string;
+  invoiceNo?: string;
+  invoiceDate?: string;
+  signingDate?: string;
+  paymentMethod?: string;
+  currencyCode?: string;
+  exchangeRate?: string;
+  sellerMst?: string;
+  sellerName?: string;
+  sellerAddress?: string;
+  sellerPhone?: string;
+  sellerEmail?: string;
+  sellerBankAccount?: string;
+  sellerBankName?: string;
+  sellerFax?: string;
+  sellerWebsite?: string;
+  buyerMst?: string;
+  buyerOrgName?: string;
+  buyerPersonName?: string;
+  buyerAddress?: string;
+  buyerCustomerCode?: string;
+  buyerIdNumber?: string;
+  buyerBudgetCode?: string;
+  buyerPhone?: string;
+  buyerEmail?: string;
+  buyerBankAccount?: string;
+  buyerBankName?: string;
+  totalAmount?: string;
+  totalTax?: string;
+  totalDiscount?: string;
+  totalFee?: string;
+  totalPayment?: string;
+  amountInWords?: string;
+  taxSummary?: TaxInvoiceTaxRateSummary[];
+  extraFields?: { label: string; value: string }[];
+  gdtInvoiceCode?: string;
+  gdtStatus?: TaxInvoiceGdtStatus;
+  gdtNote?: string;
+  tchDon?: number;
+  refSer?: string;
+  refNo?: string;
+  refDate?: string;
+  lines: TaxInvoiceLineItem[];
+  providerInfo?: TaxInvoiceRecord['providerInfo'];
+}
+
+function extractFullMetadataFromXmlDoc(doc: Document): ExtractedXmlMetadata {
   const hDon = getDirectChildElement(doc, ['HDon']) ?? doc.documentElement;
   const dlHDon = getDirectChildElement(hDon, ['DLHDon']) ?? hDon;
   const ttChung = getDirectChildElement(dlHDon, ['TTChung']);
@@ -188,62 +353,88 @@ export function parseSingleInvoiceXml(
   const nMua = getDirectChildElement(ndHDon, ['NMua']);
   const tToan = getDirectChildElement(ndHDon, ['TToan']);
 
-  const templateCode = getDirectChildText(ttChung, ['KHMSHDon', 'MSHDon']) || getFirstTagText(ttChung, ['KHMSHDon', 'MSHDon']) || '1';
+  const invoiceTitle =
+    normalizeSpaces(getDirectChildText(ttChung, ['THDon']) || getFirstTagText(ttChung, ['THDon'])) || undefined;
+  const templateCode =
+    getDirectChildText(ttChung, ['KHMSHDon', 'MSHDon']) || getFirstTagText(ttChung, ['KHMSHDon', 'MSHDon']) || '1';
   const serialNo = (getDirectChildText(ttChung, ['KHHDon']) || getFirstTagText(ttChung, ['KHHDon'])).toUpperCase();
   const invoiceNo = getDirectChildText(ttChung, ['SHDon']) || getFirstTagText(ttChung, ['SHDon']);
   const rawInvoiceDate =
     getDirectChildText(ttChung, ['NLap', 'TDLap', 'NgayLap']) ||
     getFirstTagText(ttChung, ['NLap', 'TDLap']);
-  const invoiceDate = parseXmlInvoiceDate(rawInvoiceDate);
+  const invoiceDate = parseXmlInvoiceDate(rawInvoiceDate) || undefined;
+  const paymentMethod =
+    normalizeSpaces(getDirectChildText(ttChung, ['HTTToan']) || getFirstTagText(ttChung, ['HTTToan'])) || undefined;
+  const currencyCode =
+    normalizeSpaces(getDirectChildText(ttChung, ['DVTTe']) || getFirstTagText(ttChung, ['DVTTe'])).toUpperCase() ||
+    undefined;
+  const rawExRate = getDirectChildText(ttChung, ['TGia']) || getFirstTagText(ttChung, ['TGia']);
+  const exchangeRate = rawExRate ? toDecStr(rawExRate) : undefined;
 
-  if (!invoiceNo && !serialNo) {
-    throw new Error('File XML không chứa thẻ thông tin hóa đơn chuẩn Nghị định 123 (TTChung / SHDon).');
-  }
+  // Signing time from seller signature if present
+  const dscks = getDirectChildElement(hDon, ['DSCKS']) ?? getDirectChildElement(doc, ['DSCKS']);
+  const nBanSig = getDirectChildElement(dscks, ['NBan']);
+  const rawSigningTime = getFirstTagText(nBanSig, ['SigningTime']) || getFirstTagText(dscks, ['SigningTime']);
+  const signingDate = rawSigningTime || undefined;
 
-  const sellerMst = getFirstTagText(nBan, ['MST']);
-  const sellerName = normalizeSpaces(getFirstTagText(nBan, ['Ten']));
-  const sellerAddress = normalizeSpaces(getFirstTagText(nBan, ['DChi'])) || undefined;
+  const sellerMst = getDirectChildText(nBan, ['MST']) || getFirstTagText(nBan, ['MST']) || undefined;
+  const sellerName = normalizeSpaces(getDirectChildText(nBan, ['Ten']) || getFirstTagText(nBan, ['Ten'])) || undefined;
+  const sellerAddress =
+    normalizeSpaces(getDirectChildText(nBan, ['DChi']) || getFirstTagText(nBan, ['DChi'])) || undefined;
+  const sellerPhone =
+    normalizeSpaces(getDirectChildText(nBan, ['SDThoai']) || getFirstTagText(nBan, ['SDThoai'])) || undefined;
+  const sellerEmail =
+    normalizeSpaces(getDirectChildText(nBan, ['DCTDTu']) || getFirstTagText(nBan, ['DCTDTu'])) || undefined;
+  const sellerBankAccount =
+    normalizeSpaces(getDirectChildText(nBan, ['STKNHang']) || getFirstTagText(nBan, ['STKNHang'])) || undefined;
+  const sellerBankName =
+    normalizeSpaces(getDirectChildText(nBan, ['TNHang']) || getFirstTagText(nBan, ['TNHang'])) || undefined;
+  const sellerFax = normalizeSpaces(getDirectChildText(nBan, ['Fax']) || getFirstTagText(nBan, ['Fax'])) || undefined;
+  const sellerWebsite =
+    normalizeSpaces(getDirectChildText(nBan, ['Website']) || getFirstTagText(nBan, ['Website'])) || undefined;
 
-  const buyerMst = getFirstTagText(nMua, ['MST']);
-  const buyerName = normalizeSpaces(
-    getFirstTagText(nMua, ['Ten']) || getFirstTagText(nMua, ['HVTNMHang']) || 'Khách lẻ'
-  );
-  const buyerAddress = normalizeSpaces(getFirstTagText(nMua, ['DChi'])) || undefined;
-
-  // Auto-detect PURCHASE vs SALE using company MST if requested
-  const cleanCompanyMst = companyMst.replace(/[^0-9]/g, '');
-  const cleanSellerMst = sellerMst.replace(/[^0-9]/g, '');
-  const cleanBuyerMst = buyerMst.replace(/[^0-9]/g, '');
-
-  let type: InvoiceType;
-  if (forcedType !== 'AUTO') {
-    type = forcedType;
-  } else if (cleanCompanyMst && cleanSellerMst === cleanCompanyMst && cleanBuyerMst !== cleanCompanyMst) {
-    type = 'SALE';
-  } else if (cleanCompanyMst && cleanBuyerMst === cleanCompanyMst && cleanSellerMst !== cleanCompanyMst) {
-    type = 'PURCHASE';
-  } else {
-    type = 'PURCHASE';
-  }
-
-  const partnerMst = type === 'PURCHASE' ? sellerMst : buyerMst;
-  const partnerName = type === 'PURCHASE' ? sellerName : buyerName;
+  const buyerMst = getDirectChildText(nMua, ['MST']) || getFirstTagText(nMua, ['MST']) || undefined;
+  const buyerOrgName =
+    normalizeSpaces(getDirectChildText(nMua, ['Ten']) || getFirstTagText(nMua, ['Ten'])) || undefined;
+  const buyerPersonName =
+    normalizeSpaces(
+      getDirectChildText(nMua, ['HVTNMHang', 'TenNMua']) || getFirstTagText(nMua, ['HVTNMHang'])
+    ) || undefined;
+  const buyerAddress =
+    normalizeSpaces(getDirectChildText(nMua, ['DChi']) || getFirstTagText(nMua, ['DChi'])) || undefined;
+  const buyerCustomerCode =
+    normalizeSpaces(getDirectChildText(nMua, ['MKHang']) || getFirstTagText(nMua, ['MKHang'])) || undefined;
+  const buyerIdNumber =
+    normalizeSpaces(
+      getDirectChildText(nMua, ['CCCDan', 'SHChieu', 'SGTTo', 'SoCMND']) ||
+        getFirstTagText(nMua, ['CCCDan', 'SHChieu', 'SGTTo'])
+    ) || undefined;
+  const buyerBudgetCode =
+    normalizeSpaces(getDirectChildText(nMua, ['MDVQHNSach']) || getFirstTagText(nMua, ['MDVQHNSach'])) || undefined;
+  const buyerPhone =
+    normalizeSpaces(getDirectChildText(nMua, ['SDThoai']) || getFirstTagText(nMua, ['SDThoai'])) || undefined;
+  const buyerEmail =
+    normalizeSpaces(getDirectChildText(nMua, ['DCTDTu']) || getFirstTagText(nMua, ['DCTDTu'])) || undefined;
+  const buyerBankAccount =
+    normalizeSpaces(getDirectChildText(nMua, ['STKNHang']) || getFirstTagText(nMua, ['STKNHang'])) || undefined;
+  const buyerBankName =
+    normalizeSpaces(getDirectChildText(nMua, ['TNHang']) || getFirstTagText(nMua, ['TNHang'])) || undefined;
 
   // Detect replacement/adjustment info inside TTHDLQuan if present
   const tthdlQuan = getDirectChildElement(ttChung, ['TTHDLQuan']);
-  const tchDon = Number(getFirstTagText(tthdlQuan, ['TCHDon']));
-  let gdtStatus: TaxInvoiceGdtStatus = 'NEW';
+  const tchDon = Number(getFirstTagText(tthdlQuan, ['TCHDon'])) || 0;
+  let gdtStatus: TaxInvoiceGdtStatus | undefined;
   let gdtNote: string | undefined;
+  const refSer = getFirstTagText(tthdlQuan, ['KHHDCLQuan']) || undefined;
+  const refNo = getFirstTagText(tthdlQuan, ['SHDCLQuan']) || undefined;
+  const refDate = parseXmlInvoiceDate(getFirstTagText(tthdlQuan, ['NLHDCLQuan'])) || undefined;
+
   if (tchDon === 1) {
     gdtStatus = 'REPLACEMENT';
-    const refNo = getFirstTagText(tthdlQuan, ['SHDCLQuan']);
-    const refSer = getFirstTagText(tthdlQuan, ['KHHDCLQuan']);
-    gdtNote = refNo ? `Thay thế cho HĐ ${refSer}-${refNo}` : 'Hóa đơn thay thế';
+    gdtNote = refNo ? `Thay thế cho HĐ ${refSer || ''}-${refNo}` : 'Hóa đơn thay thế';
   } else if (tchDon === 2) {
     gdtStatus = 'ADJUSTMENT';
-    const refNo = getFirstTagText(tthdlQuan, ['SHDCLQuan']);
-    const refSer = getFirstTagText(tthdlQuan, ['KHHDCLQuan']);
-    gdtNote = refNo ? `Điều chỉnh cho HĐ ${refSer}-${refNo}` : 'Hóa đơn điều chỉnh';
+    gdtNote = refNo ? `Điều chỉnh cho HĐ ${refSer || ''}-${refNo}` : 'Hóa đơn điều chỉnh';
   }
 
   // Parse itemized lines <DSHHDVu><HHDVu> (namespace-agnostic)
@@ -257,6 +448,10 @@ export function parseSingleInvoiceXml(
     const unitPrice = toDecStr(getFirstTagText(node, ['DGia']));
     const amount = toDecStr(getFirstTagText(node, ['ThTien']));
     const taxRate = normalizeXmlTaxRate(getFirstTagText(node, ['TSuat']));
+    const rawDiscountRate = getDirectChildText(node, ['TLCKhau']) || getFirstTagText(node, ['TLCKhau']);
+    const rawDiscountAmt = getDirectChildText(node, ['STCKhau']) || getFirstTagText(node, ['STCKhau']);
+    const discountRate = rawDiscountRate && !D(toDecStr(rawDiscountRate)).isZero() ? toDecStr(rawDiscountRate) : undefined;
+    const discountAmount = rawDiscountAmt && !D(toDecStr(rawDiscountAmt)).isZero() ? toDecStr(rawDiscountAmt) : undefined;
 
     // Check explicit TThue or TTKhac/TTin for line VAT
     let taxAmount = toDecStr(getFirstTagText(node, ['TThue']));
@@ -289,12 +484,22 @@ export function parseSingleInvoiceXml(
       taxAmount,
       nature: mapTchatCodeToNature(tchatCode),
       tchatCode,
+      discountRate,
+      discountAmount,
     };
   });
 
   let totalAmount = toDecStr(getFirstTagText(tToan, ['TgTCThue']));
   let totalTax = toDecStr(getFirstTagText(tToan, ['TgTThue']));
   let totalPayment = toDecStr(getFirstTagText(tToan, ['TgTTTBSo']));
+  const rawTotalDiscount = getDirectChildText(tToan, ['TTCKTMai']) || getFirstTagText(tToan, ['TTCKTMai']);
+  const totalDiscount =
+    rawTotalDiscount && !D(toDecStr(rawTotalDiscount)).isZero() ? toDecStr(rawTotalDiscount) : undefined;
+  const totalFee = extractXmlTotalFee(tToan);
+  const amountInWords =
+    normalizeSpaces(getDirectChildText(tToan, ['TgTTTBChu']) || getFirstTagText(tToan, ['TgTTTBChu'])) || undefined;
+  const taxSummary = extractXmlTaxSummary(tToan);
+  const extraFields = extractXmlExtraFields(dlHDon);
 
   if (D(totalAmount).isZero() && lines.length > 0) {
     let sAmt = D(0);
@@ -310,11 +515,219 @@ export function parseSingleInvoiceXml(
     totalPayment = toStr(roundVND(add(totalAmount, totalTax)));
   }
 
-  const mccqt = getFirstTagText(doc, ['MCCQT']);
-  const providerInfo = extractProviderInfoFromXmlDoc(doc, sellerMst);
-  const refSer = getFirstTagText(tthdlQuan, ['KHHDCLQuan']) || undefined;
-  const refNo = getFirstTagText(tthdlQuan, ['SHDCLQuan']) || undefined;
-  const refDate = parseXmlInvoiceDate(getFirstTagText(tthdlQuan, ['NLHDCLQuan'])) || undefined;
+  const mccqt = getFirstTagText(doc, ['MCCQT']) || undefined;
+  const providerInfo = extractProviderInfoFromXmlDoc(doc, sellerMst || '');
+
+  return {
+    invoiceTitle,
+    templateCode,
+    serialNo,
+    invoiceNo,
+    invoiceDate,
+    signingDate,
+    paymentMethod,
+    currencyCode,
+    exchangeRate,
+    sellerMst,
+    sellerName,
+    sellerAddress,
+    sellerPhone,
+    sellerEmail,
+    sellerBankAccount,
+    sellerBankName,
+    sellerFax,
+    sellerWebsite,
+    buyerMst,
+    buyerOrgName,
+    buyerPersonName,
+    buyerAddress,
+    buyerCustomerCode,
+    buyerIdNumber,
+    buyerBudgetCode,
+    buyerPhone,
+    buyerEmail,
+    buyerBankAccount,
+    buyerBankName,
+    totalAmount,
+    totalTax,
+    totalDiscount,
+    totalFee,
+    totalPayment,
+    amountInWords,
+    taxSummary: taxSummary.length > 0 ? taxSummary : undefined,
+    extraFields: extraFields.length > 0 ? extraFields : undefined,
+    gdtInvoiceCode: mccqt,
+    gdtStatus,
+    gdtNote,
+    tchDon: tchDon || undefined,
+    refSer,
+    refNo,
+    refDate,
+    lines,
+    providerInfo,
+  };
+}
+
+/**
+ * Extract the legally authoritative invoice date (<TTChung>/<NLap>) from raw GDT Circular 78 XML.
+ * Returns empty string if XML cannot be parsed or lacks <NLap>.
+ */
+export function extractInvoiceDateFromRawXml(xmlText: string): string {
+  if (!xmlText || !xmlText.trim()) return '';
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xmlText, 'text/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) return '';
+    const hDon = getDirectChildElement(doc, ['HDon']) ?? doc.documentElement;
+    const dlHDon = getDirectChildElement(hDon, ['DLHDon']) ?? hDon;
+    const ttChung = getDirectChildElement(dlHDon, ['TTChung']);
+    const rawDate =
+      getDirectChildText(ttChung, ['NLap', 'TDLap', 'NgayLap']) ||
+      getFirstTagText(ttChung, ['NLap', 'TDLap']);
+    return parseXmlInvoiceDate(rawDate);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Enrich an existing TaxInvoiceRecord using its stored `rawXml` (if available)
+ * and normalize buyer/partner names (especially individual buyer `buyerPersonName` / `<HVTNMHang>`).
+ * Safe, pure, and backwards-compatible with records stored before full metadata support.
+ */
+export function enrichTaxInvoiceFromRawXml(inv: TaxInvoiceRecord): TaxInvoiceRecord {
+  let meta: ExtractedXmlMetadata | null = null;
+  if (inv.rawXml && inv.rawXml.trim()) {
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(inv.rawXml, 'text/xml');
+      if (doc.getElementsByTagName('parsererror').length === 0) {
+        meta = extractFullMetadataFromXmlDoc(doc);
+      }
+    } catch {
+      meta = null;
+    }
+  }
+
+  const buyerPersonName = normalizeSpaces(inv.buyerPersonName || meta?.buyerPersonName || '') || undefined;
+  const rawOrgName = normalizeSpaces(
+    (isMeaningfulName(inv.buyerName) ? inv.buyerName : '') || meta?.buyerOrgName || ''
+  );
+  const resolvedBuyerName = rawOrgName || buyerPersonName || normalizeSpaces(inv.buyerName || '');
+  const resolvedSellerName =
+    normalizeSpaces((isMeaningfulName(inv.sellerName) ? inv.sellerName : '') || meta?.sellerName || inv.sellerName || '');
+  const resolvedPartnerName =
+    inv.type === 'PURCHASE'
+      ? resolvedSellerName || normalizeSpaces(inv.partnerName || '')
+      : resolvedBuyerName || normalizeSpaces(inv.partnerName || '');
+
+  // Preserve user accountingClass overrides on existing lines if XML also provides lines
+  const mergedLines =
+    inv.lines.length > 0
+      ? inv.lines.map((existingLine, idx) => {
+          const xmlLine = meta?.lines[idx];
+          if (!xmlLine) return existingLine;
+          return {
+            ...existingLine,
+            discountRate: existingLine.discountRate || xmlLine.discountRate,
+            discountAmount: existingLine.discountAmount || xmlLine.discountAmount,
+          };
+        })
+      : meta?.lines ?? [];
+
+  return {
+    ...inv,
+    invoiceTitle: inv.invoiceTitle || meta?.invoiceTitle,
+    invoiceDate: meta?.invoiceDate || inv.invoiceDate,
+    signingDate: inv.signingDate || meta?.signingDate,
+    paymentMethod: inv.paymentMethod || meta?.paymentMethod,
+    currencyCode: inv.currencyCode || meta?.currencyCode,
+    exchangeRate: inv.exchangeRate || meta?.exchangeRate,
+    sellerMst: inv.sellerMst || meta?.sellerMst || '',
+    sellerName: resolvedSellerName,
+    sellerAddress: inv.sellerAddress || meta?.sellerAddress,
+    sellerPhone: inv.sellerPhone || meta?.sellerPhone,
+    sellerEmail: inv.sellerEmail || meta?.sellerEmail,
+    sellerBankAccount: inv.sellerBankAccount || meta?.sellerBankAccount,
+    sellerBankName: inv.sellerBankName || meta?.sellerBankName,
+    sellerFax: inv.sellerFax || meta?.sellerFax,
+    sellerWebsite: inv.sellerWebsite || meta?.sellerWebsite,
+    buyerMst: inv.buyerMst || meta?.buyerMst || '',
+    buyerName: resolvedBuyerName,
+    buyerPersonName,
+    buyerAddress: inv.buyerAddress || meta?.buyerAddress,
+    buyerCustomerCode: inv.buyerCustomerCode || meta?.buyerCustomerCode,
+    buyerIdNumber: inv.buyerIdNumber || meta?.buyerIdNumber,
+    buyerBudgetCode: inv.buyerBudgetCode || meta?.buyerBudgetCode,
+    buyerPhone: inv.buyerPhone || meta?.buyerPhone,
+    buyerEmail: inv.buyerEmail || meta?.buyerEmail,
+    buyerBankAccount: inv.buyerBankAccount || meta?.buyerBankAccount,
+    buyerBankName: inv.buyerBankName || meta?.buyerBankName,
+    partnerMst: inv.partnerMst || (inv.type === 'PURCHASE' ? meta?.sellerMst : meta?.buyerMst) || '',
+    partnerName: resolvedPartnerName,
+    totalDiscount: inv.totalDiscount || meta?.totalDiscount,
+    totalFee: inv.totalFee || meta?.totalFee,
+    amountInWords: inv.amountInWords || meta?.amountInWords,
+    taxSummary: inv.taxSummary && inv.taxSummary.length > 0 ? inv.taxSummary : meta?.taxSummary,
+    extraFields: inv.extraFields && inv.extraFields.length > 0 ? inv.extraFields : meta?.extraFields,
+    gdtInvoiceCode: inv.gdtInvoiceCode || meta?.gdtInvoiceCode,
+    hasDetailLines: inv.hasDetailLines || mergedLines.length > 0,
+    lines: mergedLines,
+    providerInfo: mergeProviderInfo(inv.providerInfo, meta?.providerInfo),
+  };
+}
+
+/**
+ * Parse a single Vietnamese Decree 123 / Circular 78 XML string into a TaxInvoiceRecord.
+ */
+export function parseSingleInvoiceXml(
+  xmlText: string,
+  companyId: string,
+  companyMst: string,
+  forcedType: InvoiceType | 'AUTO'
+): TaxInvoiceRecord {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText, 'text/xml');
+  const parseError = doc.getElementsByTagName('parsererror');
+  if (parseError.length > 0) {
+    throw new Error('Cấu trúc XML không hợp lệ hoặc bị hỏng.');
+  }
+
+  const meta = extractFullMetadataFromXmlDoc(doc);
+  const templateCode = meta.templateCode || '1';
+  const serialNo = meta.serialNo || '';
+  const invoiceNo = meta.invoiceNo || '';
+  const invoiceDate = meta.invoiceDate || '';
+
+  if (!invoiceNo && !serialNo) {
+    throw new Error('File XML không chứa thẻ thông tin hóa đơn chuẩn Nghị định 123 (TTChung / SHDon).');
+  }
+
+  const sellerMst = meta.sellerMst || '';
+  const sellerName = meta.sellerName || '';
+  const buyerMst = meta.buyerMst || '';
+  const buyerOrgName = meta.buyerOrgName || '';
+  const buyerPersonName = meta.buyerPersonName;
+  const buyerName = buyerOrgName || buyerPersonName || '';
+
+  // Auto-detect PURCHASE vs SALE using company MST if requested
+  const cleanCompanyMst = companyMst.replace(/[^0-9]/g, '');
+  const cleanSellerMst = sellerMst.replace(/[^0-9]/g, '');
+  const cleanBuyerMst = buyerMst.replace(/[^0-9]/g, '');
+
+  let type: InvoiceType;
+  if (forcedType !== 'AUTO') {
+    type = forcedType;
+  } else if (cleanCompanyMst && cleanSellerMst === cleanCompanyMst && cleanBuyerMst !== cleanCompanyMst) {
+    type = 'SALE';
+  } else if (cleanCompanyMst && cleanBuyerMst === cleanCompanyMst && cleanSellerMst !== cleanCompanyMst) {
+    type = 'PURCHASE';
+  } else {
+    type = 'PURCHASE';
+  }
+
+  const partnerMst = type === 'PURCHASE' ? sellerMst : buyerMst;
+  const partnerName = type === 'PURCHASE' ? sellerName : buyerName || 'Khách lẻ';
 
   return {
     id: createId('taxinv'),
@@ -322,39 +735,63 @@ export function parseSingleInvoiceXml(
     uniqueKey: makeInvoiceUniqueKey(companyId, type, partnerMst, serialNo, invoiceNo),
     type,
     source: 'XML_UPLOAD',
+    invoiceTitle: meta.invoiceTitle,
     templateCode,
     serialNo,
     invoiceNo,
     invoiceDate,
+    signingDate: meta.signingDate,
+    paymentMethod: meta.paymentMethod,
+    currencyCode: meta.currencyCode,
+    exchangeRate: meta.exchangeRate,
     sellerMst,
     sellerName,
-    sellerAddress,
+    sellerAddress: meta.sellerAddress,
+    sellerPhone: meta.sellerPhone,
+    sellerEmail: meta.sellerEmail,
+    sellerBankAccount: meta.sellerBankAccount,
+    sellerBankName: meta.sellerBankName,
+    sellerFax: meta.sellerFax,
+    sellerWebsite: meta.sellerWebsite,
     buyerMst,
     buyerName,
-    buyerAddress,
+    buyerPersonName,
+    buyerAddress: meta.buyerAddress,
+    buyerCustomerCode: meta.buyerCustomerCode,
+    buyerIdNumber: meta.buyerIdNumber,
+    buyerBudgetCode: meta.buyerBudgetCode,
+    buyerPhone: meta.buyerPhone,
+    buyerEmail: meta.buyerEmail,
+    buyerBankAccount: meta.buyerBankAccount,
+    buyerBankName: meta.buyerBankName,
     partnerMst,
     partnerName,
-    totalAmount,
-    totalTax,
-    totalPayment,
-    gdtStatus,
-    gdtInvoiceCode: mccqt || undefined,
-    gdtNote,
-    hasDetailLines: lines.length > 0,
-    lines,
+    totalAmount: meta.totalAmount || '0',
+    totalTax: meta.totalTax || '0',
+    totalDiscount: meta.totalDiscount,
+    totalFee: meta.totalFee,
+    totalPayment: meta.totalPayment || '0',
+    amountInWords: meta.amountInWords,
+    taxSummary: meta.taxSummary,
+    extraFields: meta.extraFields,
+    gdtStatus: meta.gdtStatus || 'NEW',
+    gdtInvoiceCode: meta.gdtInvoiceCode,
+    gdtNote: meta.gdtNote,
+    hasDetailLines: meta.lines.length > 0,
+    lines: meta.lines,
     rawXml: xmlText,
-    providerInfo,
+    providerInfo: meta.providerInfo,
     notice04:
-      tchDon === 1 || tchDon === 2
+      meta.tchDon === 1 || meta.tchDon === 2
         ? {
             hasNotice: true,
             noticeDate: invoiceDate || new Date().toISOString().slice(0, 10),
-            natureCode: tchDon === 1 ? 3 : 2,
-            natureLabel: getNotice04NatureLabel(tchDon === 1 ? 3 : 2),
-            reason: gdtNote,
-            relatedSerialNo: refSer,
-            relatedInvoiceNo: refNo,
-            relatedInvoiceDate: refDate,
+            natureCode: meta.tchDon === 1 ? 3 : 2,
+            natureLabel: getNotice04NatureLabel(meta.tchDon === 1 ? 3 : 2),
+            reason: meta.gdtNote,
+            relatedSerialNo: meta.refSer,
+            relatedInvoiceNo: meta.refNo,
+            relatedInvoiceDate: meta.refDate,
           }
         : undefined,
     fetchedAt: new Date().toISOString(),
@@ -593,13 +1030,15 @@ export function exportTaxInvoicesToBangkeExcel(
   options?: ExportBangkeOptions
 ): ExportBangkeResult {
   const wb = XLSX.utils.book_new();
-  const sorted = [...records].sort((a, b) => {
-    const dateCmp = (a.invoiceDate || '').localeCompare(b.invoiceDate || '');
-    if (dateCmp !== 0) return dateCmp;
-    const serCmp = (a.serialNo || '').localeCompare(b.serialNo || '');
-    if (serCmp !== 0) return serCmp;
-    return (a.invoiceNo || '').localeCompare(b.invoiceNo || '', undefined, { numeric: true });
-  });
+  const sorted = records
+    .map((r) => enrichTaxInvoiceFromRawXml(r))
+    .sort((a, b) => {
+      const dateCmp = (a.invoiceDate || '').localeCompare(b.invoiceDate || '');
+      if (dateCmp !== 0) return dateCmp;
+      const serCmp = (a.serialNo || '').localeCompare(b.serialNo || '');
+      if (serCmp !== 0) return serCmp;
+      return (a.invoiceNo || '').localeCompare(b.invoiceNo || '', undefined, { numeric: true });
+    });
 
   const isPurchase = type === 'PURCHASE';
   const typeTitle = isPurchase ? 'MUA VÀO' : 'BÁN RA';
@@ -613,7 +1052,7 @@ export function exportTaxInvoicesToBangkeExcel(
     new Date().toISOString().slice(0, 10)
   )}`;
 
-  // Sheet 1: Bangke (Detailed itemized rows — all 15 canonical Bangke columns + accounting metadata)
+  // Sheet 1: Bangke (Detailed itemized rows — all canonical Bangke columns + full buyer/payment metadata)
   const bangkeHeaderRowIdx = 3; // 0-indexed row 3 (Excel row 4)
   const bangkeRows: (string | number)[][] = [
     [`BẢNG KÊ CHI TIẾT HÓA ĐƠN ${typeTitle} (TỪ TỔNG CỤC THUẾ)`],
@@ -640,6 +1079,10 @@ export function exportTaxInvoicesToBangkeExcel(
       'Tính chất',
       'Trạng thái GDT',
       'Mã CQT',
+      'Họ tên người mua',
+      'CCCD / Mã KH',
+      'Hình thức TT',
+      'SĐT / Email',
       'Ghi chú',
     ],
   ];
@@ -659,6 +1102,10 @@ export function exportTaxInvoicesToBangkeExcel(
       isPurchase ? 'Tên người bán' : 'Tên người mua',
       'Mst',
       'Địa chỉ',
+      'Họ tên người mua',
+      'CCCD / Mã KH',
+      'Hình thức TT',
+      'SĐT / Email',
       'Số dòng hàng',
       'Tiền chưa thuế',
       'Thuế GTGT',
@@ -685,7 +1132,20 @@ export function exportTaxInvoicesToBangkeExcel(
   for (const inv of sorted) {
     invSeq += 1;
     const dispDate = inv.invoiceDate ? formatDisplayDate(inv.invoiceDate) : '';
+    const partnerDisplayName = getDisplayPartnerName(inv);
     const partnerAddress = isPurchase ? inv.sellerAddress ?? '' : inv.buyerAddress ?? '';
+    const buyerPerson = inv.buyerPersonName ?? '';
+    const buyerIdOrCode = [inv.buyerIdNumber, inv.buyerCustomerCode, inv.buyerBudgetCode]
+      .filter(Boolean)
+      .join(' / ');
+    const paymentMethod = inv.paymentMethod ?? '';
+    const contactStr = (
+      isPurchase
+        ? [inv.sellerPhone, inv.sellerEmail]
+        : [inv.buyerPhone, inv.buyerEmail]
+    )
+      .filter(Boolean)
+      .join(' · ');
     const statusVi = formatGdtStatusVi(inv.gdtStatus);
 
     const invAmtRounded = roundVND(inv.totalAmount);
@@ -702,9 +1162,13 @@ export function exportTaxInvoicesToBangkeExcel(
       inv.serialNo,
       inv.invoiceNo,
       dispDate,
-      inv.partnerName,
+      partnerDisplayName,
       inv.partnerMst,
       partnerAddress,
+      buyerPerson,
+      buyerIdOrCode,
+      paymentMethod,
+      contactStr,
       inv.lines.length,
       Number(toStr(invAmtRounded)),
       Number(toStr(invTaxRounded)),
@@ -733,7 +1197,7 @@ export function exportTaxInvoicesToBangkeExcel(
           inv.serialNo,
           inv.invoiceNo,
           dispDate,
-          inv.partnerName,
+          partnerDisplayName,
           inv.partnerMst,
           partnerAddress,
           l.itemCode,
@@ -748,6 +1212,10 @@ export function exportTaxInvoicesToBangkeExcel(
           l.nature,
           statusVi,
           inv.gdtInvoiceCode ?? '',
+          buyerPerson,
+          buyerIdOrCode,
+          paymentMethod,
+          contactStr,
           inv.gdtNote ?? '',
         ]);
       }
@@ -765,7 +1233,7 @@ export function exportTaxInvoicesToBangkeExcel(
         inv.serialNo,
         inv.invoiceNo,
         dispDate,
-        inv.partnerName,
+        partnerDisplayName,
         inv.partnerMst,
         partnerAddress,
         '',
@@ -780,6 +1248,10 @@ export function exportTaxInvoicesToBangkeExcel(
         'Hàng hóa, dịch vụ',
         statusVi,
         inv.gdtInvoiceCode ?? '',
+        buyerPerson,
+        buyerIdOrCode,
+        paymentMethod,
+        contactStr,
         inv.gdtNote ?? '',
       ]);
     }
@@ -808,6 +1280,10 @@ export function exportTaxInvoicesToBangkeExcel(
     '',
     '',
     '',
+    '',
+    '',
+    '',
+    '',
   ]);
 
   tongHopRows.push([
@@ -817,6 +1293,10 @@ export function exportTaxInvoicesToBangkeExcel(
     '',
     '',
     'Tổng cộng',
+    '',
+    '',
+    '',
+    '',
     '',
     '',
     lineSeq,
@@ -831,7 +1311,7 @@ export function exportTaxInvoicesToBangkeExcel(
   // Build Sheet 1: Bangke (Detailed)
   const wsBangke = XLSX.utils.aoa_to_sheet(bangkeRows);
   const bangkeLastDataRow = bangkeRows.length - 1;
-  forceTextCells(wsBangke, [1, 2, 3, 4, 6, 8, 14, 19], bangkeHeaderRowIdx + 1, bangkeLastDataRow);
+  forceTextCells(wsBangke, [1, 2, 3, 4, 6, 8, 14, 19, 21], bangkeHeaderRowIdx + 1, bangkeLastDataRow);
   formatNumberCells(
     wsBangke,
     [
@@ -845,7 +1325,7 @@ export function exportTaxInvoicesToBangkeExcel(
     bangkeLastDataRow
   );
   wsBangke['!autofilter'] = {
-    ref: `A${bangkeHeaderRowIdx + 1}:U${Math.max(bangkeHeaderRowIdx + 1, bangkeLastDataRow)}`,
+    ref: `A${bangkeHeaderRowIdx + 1}:Y${Math.max(bangkeHeaderRowIdx + 1, bangkeLastDataRow)}`,
   };
   wsBangke['!cols'] = [
     { wch: 6 },  // STT
@@ -868,6 +1348,10 @@ export function exportTaxInvoicesToBangkeExcel(
     { wch: 18 }, // Tính chất
     { wch: 18 }, // Trạng thái GDT
     { wch: 24 }, // Mã CQT
+    { wch: 24 }, // Họ tên người mua
+    { wch: 18 }, // CCCD / Mã KH
+    { wch: 14 }, // Hình thức TT
+    { wch: 24 }, // SĐT / Email
     { wch: 28 }, // Ghi chú
   ];
   XLSX.utils.book_append_sheet(wb, wsBangke, 'Bangke');
@@ -875,20 +1359,20 @@ export function exportTaxInvoicesToBangkeExcel(
   // Build Sheet 2: TongHop (Invoice Summary)
   const wsTongHop = XLSX.utils.aoa_to_sheet(tongHopRows);
   const tongHopLastDataRow = tongHopRows.length - 1;
-  forceTextCells(wsTongHop, [1, 2, 3, 4, 6, 13], tongHopHeaderRowIdx + 1, tongHopLastDataRow);
+  forceTextCells(wsTongHop, [1, 2, 3, 4, 6, 9, 17], tongHopHeaderRowIdx + 1, tongHopLastDataRow);
   formatNumberCells(
     wsTongHop,
     [
-      { col: 8, fmt: '#,##0' },
-      { col: 9, fmt: '#,##0' },
-      { col: 10, fmt: '#,##0' },
-      { col: 11, fmt: '#,##0' },
+      { col: 12, fmt: '#,##0' },
+      { col: 13, fmt: '#,##0' },
+      { col: 14, fmt: '#,##0' },
+      { col: 15, fmt: '#,##0' },
     ],
     tongHopHeaderRowIdx + 1,
     tongHopLastDataRow
   );
   wsTongHop['!autofilter'] = {
-    ref: `A${tongHopHeaderRowIdx + 1}:O${Math.max(tongHopHeaderRowIdx + 1, tongHopLastDataRow)}`,
+    ref: `A${tongHopHeaderRowIdx + 1}:S${Math.max(tongHopHeaderRowIdx + 1, tongHopLastDataRow)}`,
   };
   wsTongHop['!cols'] = [
     { wch: 6 },  // STT
@@ -899,6 +1383,10 @@ export function exportTaxInvoicesToBangkeExcel(
     { wch: 36 }, // Tên đối tác
     { wch: 15 }, // Mst
     { wch: 32 }, // Địa chỉ
+    { wch: 24 }, // Họ tên người mua
+    { wch: 18 }, // CCCD / Mã KH
+    { wch: 14 }, // Hình thức TT
+    { wch: 24 }, // SĐT / Email
     { wch: 13 }, // Số dòng hàng
     { wch: 16 }, // Tiền chưa thuế
     { wch: 14 }, // Thuế GTGT
@@ -1193,7 +1681,9 @@ export function buildImportPreviewFromTaxInvoices(
 
   let rowNum = 1;
 
-  for (const rec of records) {
+  for (const rawRec of records) {
+    const rec = enrichTaxInvoiceFromRawXml(rawRec);
+    const resolvedPartnerName = getDisplayPartnerName(rec);
     const uniqueKey = makeInvoiceUniqueKey(dataset.company.id, type, rec.partnerMst, rec.serialNo, rec.invoiceNo);
     const isDuplicate = existingKeys.has(uniqueKey);
     const periodKey = rec.invoiceDate ? rec.invoiceDate.slice(0, 7) : '';
@@ -1311,7 +1801,7 @@ export function buildImportPreviewFromTaxInvoices(
         serialNo: rec.serialNo,
         invoiceNo: rec.invoiceNo,
         invoiceDate: rec.invoiceDate,
-        partnerName: rec.partnerName,
+        partnerName: resolvedPartnerName,
         partnerMst: rec.partnerMst,
         rawItemCode: srcLine.itemCode,
         rawItemName: srcLine.itemName,
@@ -1346,7 +1836,7 @@ export function buildImportPreviewFromTaxInvoices(
       serialNo: rec.serialNo,
       invoiceNo: rec.invoiceNo,
       invoiceDate: rec.invoiceDate,
-      partnerName: rec.partnerName,
+      partnerName: resolvedPartnerName,
       partnerMst: rec.partnerMst,
       totalAmount: toStr(roundVND(invAmount)),
       totalTax: toStr(roundVND(invTax)),
@@ -1587,7 +2077,8 @@ export function buildExpenseCommitPayloadFromTaxInvoices(
   let batchTotalAmount = D(0);
   let batchTotalTax = D(0);
 
-  for (const rec of records) {
+  for (const rawRec of records) {
+    const rec = enrichTaxInvoiceFromRawXml(rawRec);
     if (rec.type !== 'PURCHASE' || rec.gdtStatus === 'CANCELLED') continue;
     const uniqueKey = makeInvoiceUniqueKey(
       dataset.company.id,
@@ -1658,7 +2149,7 @@ export function buildExpenseCommitPayloadFromTaxInvoices(
       serialNo: rec.serialNo,
       invoiceNo: rec.invoiceNo,
       invoiceDate: rec.invoiceDate,
-      partnerName: rec.partnerName,
+      partnerName: getDisplayPartnerName(rec),
       partnerMst: rec.partnerMst,
       totalAmount: toStr(roundedAmt),
       totalTax: toStr(roundedTax),
