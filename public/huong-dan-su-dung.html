@@ -95,33 +95,23 @@
         background: #1d4ed8;
       }
 
-      .btn-ghost {
-        background: #1e293b;
-        color: #e2e8f0;
-        border-color: #334155;
-      }
-
-      .btn-ghost:hover {
-        background: #334155;
-      }
-
       .layout {
         max-width: 1180px;
         margin: 0 auto;
-        padding: 28px 24px 64px;
+        padding: 24px 24px 60px;
         display: grid;
-        grid-template-columns: 260px minmax(0, 1fr);
-        gap: 28px;
+        grid-template-columns: 270px minmax(0, 1fr);
+        gap: 24px;
         align-items: start;
       }
 
       .toc {
         position: sticky;
-        top: 76px;
+        top: 74px;
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 10px;
-        padding: 18px 16px;
+        padding: 16px 14px;
       }
 
       .toc-title {
@@ -162,13 +152,13 @@
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 12px;
-        padding: 36px 42px;
+        padding: 32px 38px;
       }
 
       .cover {
         border-bottom: 2px solid var(--ink);
-        padding-bottom: 20px;
-        margin-bottom: 28px;
+        padding-bottom: 18px;
+        margin-bottom: 26px;
       }
 
       .cover-kicker {
@@ -182,7 +172,7 @@
 
       .cover h1 {
         margin: 0;
-        font-size: 26px;
+        font-size: 25px;
         line-height: 1.25;
         letter-spacing: -0.02em;
       }
@@ -190,25 +180,25 @@
       .cover p {
         margin: 10px 0 0;
         color: var(--muted);
-        font-size: 14px;
+        font-size: 13.5px;
       }
 
       .meta-row {
-        margin-top: 14px;
+        margin-top: 12px;
         display: flex;
         flex-wrap: wrap;
-        gap: 16px;
+        gap: 14px;
         font-size: 12px;
         color: var(--subtle);
       }
 
       section {
-        margin-bottom: 34px;
-        scroll-margin-top: 76px;
+        margin-bottom: 30px;
+        scroll-margin-top: 74px;
       }
 
       h2 {
-        font-size: 18px;
+        font-size: 17.5px;
         margin: 0 0 12px;
         padding-bottom: 6px;
         border-bottom: 1px solid var(--border);
@@ -234,7 +224,7 @@
 
       h3 {
         font-size: 14.5px;
-        margin: 16px 0 6px;
+        margin: 15px 0 6px;
         color: #1e293b;
       }
 
@@ -280,10 +270,6 @@
         color: #92400e;
       }
 
-      .callout strong {
-        display: inline;
-      }
-
       .flow-grid {
         display: grid;
         grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -294,7 +280,7 @@
       .flow-step {
         border: 1px solid var(--border);
         border-radius: 8px;
-        padding: 12px;
+        padding: 11px;
         background: #f8fafc;
       }
 
@@ -363,8 +349,8 @@
       }
 
       .footer-note {
-        margin-top: 32px;
-        padding-top: 16px;
+        margin-top: 28px;
+        padding-top: 14px;
         border-top: 1px solid var(--border);
         font-size: 12px;
         color: var(--subtle);
@@ -385,7 +371,7 @@
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
         .doc {
-          padding: 24px 20px;
+          padding: 22px 18px;
         }
       }
 
@@ -429,7 +415,7 @@
     <header class="top-toolbar">
       <div class="brand">
         Hướng Dẫn Sử Dụng — Quản Lý Doanh Nghiệp
-        <small>Tài liệu vận hành Kho, Kế toán &amp; Hóa đơn điện tử Tổng cục Thuế (GDT)</small>
+        <small>Tài liệu vận hành Kho, Kế toán, Hóa đơn thuế (GDT), Đồng bộ Cloud &amp; Quản trị</small>
       </div>
       <div class="toolbar-actions">
         <button type="button" class="btn btn-primary" onclick="window.print()">In / Lưu thành PDF (A4)</button>
@@ -441,14 +427,15 @@
         <div class="toc-title">Mục lục hướng dẫn</div>
         <ol>
           <li><a href="#tong-quan">1. Tổng quan &amp; Quy trình 5 bước</a></li>
-          <li><a href="#doanh-nghiep">2. Doanh nghiệp, Giao diện &amp; Sao lưu</a></li>
-          <li><a href="#hoa-don-thue">3. Hóa đơn thuế điện tử (GDT)</a></li>
-          <li><a href="#nhap-bang-ke">4. Nhập bảng kê Excel &amp; Ghi sổ</a></li>
-          <li><a href="#chung-tu">5. Chứng từ &amp; Theo dõi đối tượng</a></li>
-          <li><a href="#danh-muc">6. Danh mục &amp; Chuẩn hóa hàng hóa</a></li>
-          <li><a href="#nghiep-vu">7. Tồn đầu kỳ, Kiểm kê &amp; Khóa sổ</a></li>
-          <li><a href="#bao-cao">8. Báo cáo Kho, Thuế &amp; Lợi nhuận</a></li>
-          <li><a href="#faq">9. Câu hỏi thường gặp (FAQ)</a></li>
+          <li><a href="#tai-khoan-cloud">2. Đăng nhập, Cloud &amp; Kho file máy</a></li>
+          <li><a href="#doanh-nghiep">3. Doanh nghiệp, Giao diện &amp; Sao lưu</a></li>
+          <li><a href="#hoa-don-thue">4. Hóa đơn thuế điện tử (GDT)</a></li>
+          <li><a href="#nhap-bang-ke">5. Nhập bảng kê Excel &amp; Ghi sổ</a></li>
+          <li><a href="#chung-tu">6. Chứng từ &amp; Theo dõi đối tượng</a></li>
+          <li><a href="#danh-muc">7. Danh mục &amp; Chuẩn hóa hàng hóa</a></li>
+          <li><a href="#nghiep-vu">8. Tồn đầu kỳ, Kiểm kê &amp; Khóa sổ</a></li>
+          <li><a href="#bao-cao">9. Báo cáo Kho, Thuế &amp; Lợi nhuận</a></li>
+          <li><a href="#faq">10. Câu hỏi thường gặp (FAQ)</a></li>
         </ol>
       </nav>
 
@@ -458,11 +445,12 @@
           <h1>Phần Mềm Quản Lý Doanh Nghiệp</h1>
           <p>
             Hệ thống quản lý Kho hàng, Hóa đơn điện tử (Tổng cục Thuế), Chi phí, Doanh thu, Tính giá vốn thập phân
-            chính xác và Báo cáo tài chính – thuế hoạt động hoàn toàn cục bộ trên máy tính.
+            chính xác và Báo cáo tài chính – thuế với kiến trúc bảo mật 2 lớp (100% file &amp; sổ sách lưu tại máy, tự
+            động đồng bộ cấu hình &amp; tài khoản Thuế qua Cloud khi đăng nhập).
           </p>
           <div class="meta-row">
-            <span>Phạm vi: Đa công ty · Đa ngành nghề</span>
-            <span>Lưu trữ: 100% cục bộ tại máy (IndexedDB + Thư mục sao lưu)</span>
+            <span>Phạm vi: Đa công ty / Hộ kinh doanh · Đa ngành nghề</span>
+            <span>Lưu trữ: 100% sổ sách &amp; file hóa đơn tại máy (IndexedDB)</span>
             <span>Khổ in chuẩn: A4 tiếng Việt</span>
           </div>
         </div>
@@ -471,20 +459,22 @@
         <section id="tong-quan">
           <h2><span class="sec-num">1</span> Tổng quan &amp; Quy trình làm việc nhanh 5 bước</h2>
           <p>
-            Toàn bộ dữ liệu sổ sách, hóa đơn, danh mục hàng hóa và tài khoản thuế được lưu trực tiếp trên máy tính của
-            bạn. Phần mềm không lưu trữ dữ liệu kế toán lên máy chủ bên ngoài, đảm bảo bảo mật tuyệt đối và tra cứu tức
-            thì kể cả khi mất mạng (ngoại trừ bước kết nối trực tiếp Cổng Tổng cục Thuế).
+            Phần mềm hoạt động trực tiếp trên trình duyệt máy tính với tốc độ tức thì. Toàn bộ <strong>file hóa đơn gốc
+            (XML, PDF, ZIP, Excel)</strong>, <strong>chỉ mục hóa đơn</strong> và <strong>số liệu hạch toán kho – kế toán</strong>
+            được lưu <strong>100% cục bộ tại máy tính của bạn</strong> (IndexedDB + Thư mục sao lưu), đảm bảo bảo mật
+            tuyệt đối. Khi đăng nhập tài khoản Online (Luồng 2), hệ thống chỉ tự động đồng bộ lên Cloud các thông tin gọn
+            nhẹ gồm <strong>cấu hình doanh nghiệp</strong> và <strong>tài khoản tải hóa đơn GDT (đã mã hóa AES-256)</strong>.
           </p>
 
           <div class="flow-grid">
             <div class="flow-step">
               <div class="step-idx">BƯỚC 1</div>
-              <div class="step-title">Thiết lập hồ sơ</div>
-              <p>Tạo hoặc nạp hàng loạt hồ sơ doanh nghiệp, chọn loại hình và thư mục tự động sao lưu.</p>
+              <div class="step-title">Thiết lập &amp; Đăng nhập</div>
+              <p>Dùng ngay tại máy hoặc đăng nhập Gmail được cấp phép để tự đồng bộ cấu hình DN &amp; TK Thuế.</p>
             </div>
             <div class="flow-step">
               <div class="step-idx">BƯỚC 2</div>
-              <div class="step-title">Lấy hóa đơn</div>
+              <div class="step-title">Lấy hóa đơn GDT</div>
               <p>Tải trọn bộ hóa đơn, chi tiết dòng, XML gốc, Excel GDT &amp; PDF A4 (CKS) từ cổng Thuế.</p>
             </div>
             <div class="flow-step">
@@ -495,63 +485,141 @@
             <div class="flow-step">
               <div class="step-idx">BƯỚC 4</div>
               <div class="step-title">Chuẩn hóa &amp; Kho</div>
-              <p>Ghép mã hàng trùng tên, khai báo quy đổi ĐVT, tồn đầu kỳ, kiểm kê và khóa sổ kỳ.</p>
+              <p>Ghép mã hàng trùng tên, quy đổi ĐVT, nhập tồn đầu kỳ, kiểm kê và khóa sổ kỳ kế toán.</p>
             </div>
             <div class="flow-step">
               <div class="step-idx">BƯỚC 5</div>
-              <div class="step-title">Xem &amp; Xuất báo cáo</div>
-              <p>Xuất Excel Nhập–Xuất–Tồn, Thẻ kho, Kê khai GTGT và Kết quả kinh doanh (Lợi nhuận).</p>
+              <div class="step-title">Báo cáo &amp; Sao lưu</div>
+              <p>Xuất Excel Nhập–Xuất–Tồn, Thẻ kho, GTGT, Lợi nhuận; bấm Thoát để sao lưu &amp; đăng xuất an toàn.</p>
             </div>
           </div>
 
           <div class="callout callout-ok">
             <strong>Mẹo sử dụng trình duyệt tối ưu:</strong> Nên mở ứng dụng trên <strong>Google Chrome</strong> hoặc
-            <strong>Microsoft Edge</strong> để sử dụng tính năng tự động sao lưu trực tiếp vào thư mục trên ổ đĩa máy
-            tính và tự động dọn các file sao lưu cũ quá 1 năm.
+            <strong>Microsoft Edge</strong> ở chế độ thông thường (<strong>không dùng Ẩn danh / Incognito</strong>) để
+            dùng tính năng tự động sao lưu trực tiếp vào thư mục trên ổ đĩa và tự dọn các bản sao lưu cũ quá 1 năm.
           </div>
         </section>
 
-        <!-- 2. COMPANY & SETTINGS -->
-        <section id="doanh-nghiep">
-          <h2><span class="sec-num">2</span> Doanh nghiệp, Giao diện &amp; Sao lưu</h2>
+        <!-- 2. ACCOUNT, CLOUD SYNC, LOCAL VAULT & ADMIN -->
+        <section id="tai-khoan-cloud">
+          <h2><span class="sec-num">2</span> Đăng nhập Online, Đồng bộ Cloud, Kho file máy &amp; Quản trị</h2>
 
-          <h3>2.1. Quản lý nhiều hồ sơ doanh nghiệp trên cùng 1 máy</h3>
+          <h3>2.1. Hai chế độ hoạt động: Luồng 1 (Lưu tại máy) &amp; Luồng 2 (Online)</h3>
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 24%">Tiêu chí</th>
+                <th style="width: 38%">Luồng 1 · Lưu tại máy (Không cần đăng nhập)</th>
+                <th style="width: 38%">Luồng 2 · Online (Gmail được Admin cấp phép)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Cách truy cập</strong></td>
+                <td>Mở ứng dụng và sử dụng ngay, không yêu cầu tài khoản. Có nút <em>Tạo dữ liệu mẫu dùng thử</em>.</td>
+                <td>Bấm <strong>Đăng nhập Online</strong> ở góc trên phải bằng tài khoản Google (Gmail) đã được Quản trị viên cấp phép. Không có đăng ký công khai.</td>
+              </tr>
+              <tr>
+                <td><strong>Lưu trên Cloud</strong></td>
+                <td>Không sử dụng Cloud (0 dữ liệu gửi ra ngoài).</td>
+                <td><strong>Chỉ lưu cấu hình doanh nghiệp</strong>, <strong>tài khoản tải hóa đơn GDT (mã hóa AES-256)</strong>, cấu hình Proxy/Worker và giao diện.</td>
+              </tr>
+              <tr>
+                <td><strong>Lưu tại máy (IndexedDB)</strong></td>
+                <td>100% hồ sơ, sổ sách, chỉ mục và file hóa đơn gốc.</td>
+                <td><strong>100% file hóa đơn gốc (XML, PDF, ZIP, Excel...)</strong>, chỉ mục hóa đơn và sổ sách kế toán (cô lập riêng theo từng tài khoản).</td>
+              </tr>
+              <tr>
+                <td><strong>Cơ chế đồng bộ</strong></td>
+                <td>Sao lưu cục bộ bằng thư mục máy hoặc file <code>.json</code>.</td>
+                <td><strong>Tự động đồng bộ Cloud khi có thay đổi</strong> (thêm/sửa/xóa DN, đổi TK Thuế, cấu hình Proxy, phục hồi JSON) và tự kéo về khi mở trên máy mới.</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h3>2.2. Quản lý &amp; Dọn dẹp Kho file gốc tại máy (IndexedDB)</h3>
+          <ul>
+            <li>
+              Mở mục <strong>Kho file gốc máy</strong> ở phần <em>Hệ thống &amp; Tài liệu</em> (cuối thanh menu trái) hoặc
+              trong menu tài khoản để kiểm tra số lượng và dung lượng từng loại file (<code>XML</code>, <code>PDF</code>,
+              <code>ZIP</code>, <code>Excel</code>, <code>CSV</code>, <code>Ảnh</code>).
+            </li>
+            <li>
+              Bạn có thể tìm kiếm, tải lẻ từng file gốc xuống máy, xóa từng file hoặc bấm <strong>Dọn kho file gốc</strong>
+              để xóa toàn bộ tệp gốc và dữ liệu XML nhúng nhằm giải phóng dung lượng trình duyệt. Thao tác này
+              <strong>không làm mất số liệu hóa đơn hay chứng từ đã hạch toán trong sổ kho</strong>.
+            </li>
+          </ul>
+
+          <h3>2.3. Quản trị Hệ thống (dành cho Quản trị viên)</h3>
+          <ul>
+            <li>
+              Nút <strong>Quản trị Hệ thống</strong> hiển thị ở menu trái và menu tài khoản đối với tài khoản có quyền
+              Quản trị viên (Admin).
+            </li>
+            <li>
+              <strong>Danh sách Email cấp phép:</strong> Thêm hoặc thu hồi quyền đăng nhập cho các tài khoản Gmail nhân
+              viên, phân vai trò (<em>Thành viên</em> hoặc <em>Admin</em>). Tài khoản Quản trị viên chính được bảo vệ cố
+              định, không thể tự thu hồi quyền.
+            </li>
+            <li>
+              <strong>Bảng đo dữ liệu &amp; Tra cứu Cloud:</strong> Theo dõi số cấu hình đơn vị, dung lượng Cloud và dung
+              lượng kho file cục bộ của từng email; hỗ trợ xuất file sao lưu JSON Cloud hoặc dọn dữ liệu Cloud khi cần.
+            </li>
+          </ul>
+
+          <h3>2.4. Thoát phiên làm việc &amp; Đăng xuất an toàn</h3>
+          <p>
+            Khi kết thúc công việc, bấm nút <strong>Thoát</strong> ở góc trên bên phải để mở hộp thoại
+            <strong>Thoát phiên làm việc &amp; Sao lưu an toàn</strong>. Nếu đang đăng nhập Luồng 2 (Online), ô
+            <strong>Đăng xuất khỏi tài khoản Online khi thoát</strong> được tích chọn mặc định — bạn có thể chọn
+            <em>Lưu vào thư mục &amp; Thoát</em>, <em>Tải file JSON &amp; Thoát</em> hoặc bấm
+            <strong>Thoát &amp; Đăng xuất ngay</strong> để thoát hẳn phiên Google (tránh bị tự động đăng nhập lại trên
+            máy tính dùng chung).
+          </p>
+        </section>
+
+        <!-- 3. COMPANY & SETTINGS -->
+        <section id="doanh-nghiep">
+          <h2><span class="sec-num">3</span> Doanh nghiệp, Giao diện &amp; Sao lưu</h2>
+
+          <h3>3.1. Quản lý nhiều hồ sơ doanh nghiệp trên cùng 1 máy</h3>
           <ul>
             <li>
               <strong>Thêm từng doanh nghiệp:</strong> Vào mục <strong>Doanh nghiệp &amp; Sao lưu</strong> → bấm
               <strong>Thêm hồ sơ doanh nghiệp</strong> → nhập Tên, Mã số thuế (giữ nguyên số 0 ở đầu), Loại hình và
-              Phương pháp tính thuế GTGT.
+              Phương pháp tính thuế GTGT (<em>Khấu trừ</em> hoặc <em>Trực tiếp</em>).
             </li>
             <li>
               <strong>Nhập hàng loạt từ file Excel (hỗ trợ file có mật khẩu):</strong> Bấm nút
               <strong>Nhập hàng loạt từ Excel (có pass)</strong> → bấm <strong>Mẫu</strong> để tải file cấu trúc chuẩn
               → điền danh sách doanh nghiệp. Nếu file Excel được đặt mật khẩu trong Microsoft Excel, chỉ cần nhập mật
-              khẩu mở file để phần mềm tự giải mã ngay tại máy.
-              <br />
-              Nếu bảng Excel có điền cột <em>Mật khẩu cổng Thuế</em>, hệ thống sẽ yêu cầu đặt <strong>Mã PIN</strong>
-              để mã hóa AES-256 trước khi lưu vào hồ sơ từng công ty.
+              khẩu mở file để phần mềm tự giải mã ngay tại máy. Nếu có điền cột <em>Mật khẩu cổng Thuế</em>, hệ thống sẽ
+              yêu cầu đặt <strong>Mã PIN</strong> để mã hóa AES-256 trước khi lưu và đồng bộ.
             </li>
             <li>
-              <strong>Chuyển nhanh doanh nghiệp:</strong> Chọn công ty đang làm việc ngay tại hộp thả xuống ở góc trên
-              bên trái thanh menu. Dữ liệu kho, danh mục, hóa đơn giữa các công ty tách biệt hoàn toàn.
+              <strong>Chuyển nhanh doanh nghiệp:</strong> Chọn công ty đang làm việc ngay tại hộp thả xuống
+              <strong>Hồ sơ doanh nghiệp</strong> ở góc trên bên trái thanh menu. Dữ liệu giữa các công ty tách biệt hoàn
+              toàn.
             </li>
           </ul>
 
-          <h3>2.2. Cấu hình ngành nghề tự động</h3>
+          <h3>3.2. Cấu hình ngành nghề tự động</h3>
           <p>
-            Khi chọn một trong các loại hình doanh nghiệp (<em>Thương mại, Ô tô &amp; Phụ tùng, Xây dựng/M&amp;E, Sản
-            xuất, Dịch vụ kỹ thuật, Tùy chỉnh</em>), phần mềm <strong>tự động cấu hình sẵn biểu thức nhận diện đối tượng
-            theo dõi</strong> và bộ từ điển gợi ý phân loại. Bạn chỉ cần kiểm tra hoặc điều chỉnh
-            <strong>Tiền tố tự sinh mã hàng</strong> (VD: <code>HH</code>, <code>PT</code>, <code>VT</code>) và
-            <strong>Nhãn đối tượng theo dõi</strong> (VD: <em>Biển số xe</em>, <em>Công trình</em>, <em>Đơn hàng</em>).
+            Khi chọn loại hình doanh nghiệp (<em>Thương mại, Ô tô &amp; Phụ tùng, Xây dựng/M&amp;E, Sản xuất, Dịch vụ kỹ
+            thuật, Tùy chỉnh</em>), phần mềm <strong>tự động nạp sẵn biểu thức nhận diện đối tượng theo dõi</strong> và
+            bộ từ điển gợi ý phân loại. Bạn chỉ cần kiểm tra hoặc điều chỉnh <strong>Tiền tố tự sinh mã hàng</strong>
+            (VD: <code>HH</code>, <code>PT</code>, <code>VT</code>) và <strong>Nhãn đối tượng theo dõi</strong> (VD:
+            <em>Biển số xe</em>, <em>Công trình</em>, <em>Đơn hàng</em>).
           </p>
 
-          <h3>2.3. Cá nhân hóa giao diện &amp; Thương hiệu riêng</h3>
+          <h3>3.3. Cá nhân hóa giao diện &amp; Thương hiệu riêng</h3>
           <ul>
             <li>
-              Tại mục <strong>Giao diện &amp; Thương hiệu riêng</strong>, bạn có thể đổi <strong>Màu nền</strong> (chọn
-              màu dịu mắt có sẵn hoặc bảng màu tự chọn), chọn <strong>Phông chữ</strong> (Public Sans, Inter, Be Vietnam
-              Pro, Roboto, Font hệ thống) và chỉnh <strong>Cỡ chữ</strong> từ <code>12px</code> đến <code>16px</code>.
+              Tại mục <strong>Giao diện &amp; Thương hiệu riêng</strong>, bạn có thể đổi <strong>Màu nền</strong> (màu
+              dịu mắt có sẵn hoặc bảng màu tự chọn), chọn <strong>Phông chữ</strong> (Public Sans, Inter, Be Vietnam Pro,
+              Roboto, Font hệ thống) và chỉnh <strong>Cỡ chữ</strong> từ <code>12px</code> đến <code>16px</code>.
             </li>
             <li>
               <strong>Đổi tên thương hiệu, Logo &amp; Icon:</strong> Nhập tên thương hiệu của bạn và tải lên ảnh
@@ -560,27 +628,27 @@
             </li>
           </ul>
 
-          <h3>2.4. Tự động sao lưu &amp; Chuyển dữ liệu sang máy mới</h3>
+          <h3>3.4. Tự động sao lưu &amp; Chuyển toàn bộ dữ liệu sang máy mới</h3>
           <ul>
             <li>
               <strong>Thư mục tự động sao lưu cục bộ:</strong> Bấm <strong>Chọn thư mục sao lưu</strong> trên ổ đĩa
-              (khuyên dùng thư mục đồng bộ Google Drive / OneDrive). Mỗi khi có thay đổi hoặc khi bấm
-              <strong>Thoát &amp; Sao lưu</strong> ở góc phải trên cùng, phần mềm tự ghi bản sao lưu mới và tự động dọn
-              bỏ các bản cũ quá 365 ngày.
+              (khuyên dùng thư mục đồng bộ Google Drive / OneDrive). Phần mềm tự ghi bản sao lưu khi có thay đổi hoặc khi
+              thoát phiên và tự động dọn bỏ các bản cũ quá 365 ngày.
             </li>
             <li>
-              <strong>Chuyển máy tính:</strong> Xuất file <code>.json</code> bằng nút <strong>Sao lưu toàn bộ máy</strong>
-              (đã bao gồm dữ liệu kho, giao diện thương hiệu, tài khoản thuế mã hóa AES-256 và cấu hình kết nối GDT) →
-              trên máy mới chọn <strong>Phục hồi từ file sao lưu (.json)</strong>.
+              <strong>Chuyển toàn bộ sổ sách sang máy tính khác:</strong> Bấm <strong>Sao lưu toàn bộ máy (.json)</strong>
+              (gồm đầy đủ sổ kho, hóa đơn, giao diện, tài khoản thuế mã hóa AES-256 và cấu hình kết nối GDT) → trên máy mới
+              chọn <strong>Phục hồi từ file sao lưu (.json)</strong>. Nếu đang dùng Luồng 2, cấu hình doanh nghiệp và tài
+              khoản Thuế sau khi phục hồi cũng tự động đồng bộ lên Cloud.
             </li>
           </ul>
         </section>
 
-        <!-- 3. TAX INVOICES GDT -->
+        <!-- 4. TAX INVOICES GDT -->
         <section id="hoa-don-thue">
-          <h2><span class="sec-num">3</span> Hóa đơn thuế điện tử (Tổng cục Thuế - GDT)</h2>
+          <h2><span class="sec-num">4</span> Hóa đơn thuế điện tử (Tổng cục Thuế — GDT)</h2>
 
-          <h3>3.1. Kết nối &amp; Tải trọn bộ hóa đơn từ Cổng Thuế</h3>
+          <h3>4.1. Kết nối &amp; Tải trọn bộ hóa đơn từ Cổng Thuế</h3>
           <ol>
             <li>
               Mở mục <strong>Hóa đơn thuế (GDT)</strong>. Nếu cần dùng cổng trung chuyển riêng, bấm
@@ -588,8 +656,10 @@
               <strong>v7</strong> hỗ trợ đầy đủ GDT, tải bảng kê Excel gốc, Mẫu 04/SS và PDF NCC).
             </li>
             <li>
-              Nhập <strong>Mã số thuế</strong>, <strong>Mật khẩu cổng Thuế</strong> (hỗ trợ tự đọc mã Captcha và lưu tài
-              khoản mã hóa AES-256 bằng <strong>Mã PIN bảo vệ</strong>) để kết nối phiên Thuế.
+              Nhập <strong>Mã số thuế</strong>, <strong>Mật khẩu cổng Thuế</strong> (hỗ trợ <strong>Tự nhập Captcha</strong>
+              và lưu tài khoản mã hóa AES-256 bằng <strong>Mã PIN bảo vệ</strong>). Khi chuyển sang máy mới đăng nhập cùng
+              Gmail, chỉ cần nhập đúng Mã PIN vào thanh <strong>Mở khóa mật khẩu</strong> 1 lần rồi tích
+              <em>Ghi nhớ trên máy này</em>.
             </li>
             <li>
               Chọn <strong>Kỳ tải hóa đơn</strong> (Tháng / Quý / Năm / Tùy chọn ngày), chọn chiều hóa đơn
@@ -602,12 +672,11 @@
           <div class="callout callout-warn">
             <strong>Cảnh báo bảo vệ tiến trình khi đang tải:</strong> Trong suốt quá trình tải từ Cổng Thuế, hệ thống sẽ
             hiển thị màn hình cảnh báo <strong>KHÔNG thoát trang, KHÔNG tải lại (F5), KHÔNG tắt ứng dụng</strong> và tự
-            động <strong>khóa thao tác chuyển sang các tab khác / đổi doanh nghiệp</strong> để tránh mất dữ liệu dở dang.
-            Nếu cần dừng sớm, bấm nút <strong>Dừng tải (Lưu phần đã tải)</strong> — toàn bộ dữ liệu và file đã tải trước đó
-            vẫn được ghi lưu an toàn.
+            động <strong>khóa chuyển tab / đổi doanh nghiệp</strong> để tránh mất dữ liệu dở dang. Nếu cần dừng sớm, bấm
+            nút <strong>Dừng tải (Lưu phần đã tải)</strong> — toàn bộ dữ liệu và file đã tải trước đó vẫn được lưu an toàn.
           </div>
 
-          <h3>3.2. Quy trình tự động 5 bước &amp; Cấu trúc thư mục lưu trữ sau khi tải</h3>
+          <h3>4.2. Quy trình tự động 5 bước &amp; Cấu trúc thư mục lưu trữ</h3>
           <p>
             Khi bạn bấm <strong>Tải hóa đơn từ Thuế</strong>, hệ thống tự động thực hiện trọn gói 5 bước liên hoàn:
           </p>
@@ -657,55 +726,46 @@
           </table>
 
           <div class="callout callout-info">
-            <strong>Trường hợp chưa gắn thư mục sao lưu cục bộ:</strong> Sau khi tải hoàn tất, hệ thống sẽ tự động đóng gói
+            <strong>Trường hợp chưa gắn thư mục sao lưu cục bộ:</strong> Sau khi tải hoàn tất, hệ thống tự động đóng gói
             toàn bộ các thư mục XML, Excel bảng kê, PDF A4 (Chữ ký số) và Mẫu 04/SS thành <strong>1 tệp <code>.zip</code></strong>
             để tải ngay về máy tính của bạn.
           </div>
 
-          <h3>3.3. Phân loại Hàng nhập kho &amp; Chi phí tại tab Chi tiết hóa đơn</h3>
-          <p>
-            Trên cùng một hóa đơn mua vào có thể vừa có <strong>hàng hóa nhập kho</strong> vừa có <strong>chi phí hoạt
-            động</strong> (như phí vận chuyển, phí nền tảng, chiết khấu...).
-          </p>
+          <h3>4.3. Nạp XML / ZIP ngoại tuyến &amp; Phân loại Hàng nhập kho / Chi phí</h3>
           <ul>
             <li>
-              Chuyển sang tab <strong>Chi tiết hóa đơn &amp; Phân loại Kho / Chi phí</strong>. Các thẻ thống kê phía trên tách
-              riêng rõ ràng <strong>Tiền hàng chưa thuế</strong> và <strong>Thuế GTGT</strong> của <strong>Mua vào</strong>
-              và <strong>Bán ra</strong>.
+              <strong>Nạp file XML / ZIP (Ngoại tuyến):</strong> Kéo thả trực tiếp các file <code>.xml</code> hoặc
+              <code>.zip</code> (hỗ trợ zip lồng zip) đã tải sẵn về máy — không cần mật khẩu GDT hay kết nối mạng.
             </li>
             <li>
-              Dùng ô tích chọn ở đầu từng hóa đơn hoặc từng dòng hàng để <strong>đổi phân loại hàng loạt</strong> sang
-              <em>Hàng nhập kho</em>, <em>Chi phí hoạt động</em> hoặc <em>Dịch vụ / Chi phí khác</em>.
-            </li>
-            <li>
-              Khi kiểm tra xong, dùng các nút định tuyến chuyên biệt ngay trong tab Chi tiết:
-              <strong>Ghi nhận HĐ chi phí</strong>, <strong>Đẩy HĐ nhập kho / hỗn hợp</strong> hoặc
-              <strong>Đẩy HĐ bán ra</strong> để chuyển dữ liệu sang bước duyệt ghi sổ.
+              <strong>Tab Chi tiết hóa đơn &amp; Phân loại Kho / Chi phí:</strong> Cho phép tách riêng từng dòng
+              <em>Hàng nhập kho</em>, <em>Chi phí hoạt động</em> và <em>Dịch vụ</em> ngay trên cùng một hóa đơn hỗn hợp,
+              tích chọn hàng loạt và đẩy nhanh bằng các nút <strong>Ghi nhận HĐ chi phí</strong>,
+              <strong>Đẩy HĐ nhập kho / hỗn hợp</strong> hoặc <strong>Đẩy HĐ bán ra</strong>.
             </li>
           </ul>
 
-          <h3>3.4. Xem hóa đơn, Lưu PDF gốc (NCC) &amp; In gộp PDF A4</h3>
+          <h3>4.4. Xem hóa đơn, Lưu PDF gốc (NCC) &amp; In gộp PDF A4</h3>
           <ul>
             <li>
-              Bấm <strong>Xem</strong> trên bất kỳ hóa đơn nào để xem bản thể hiện đầy đủ kèm <strong>khung dấu chữ ký số
+              Bấm <strong>Xem</strong> trên bất kỳ hóa đơn nào để mở bản thể hiện đầy đủ kèm <strong>khung dấu chữ ký số
               hợp lệ</strong> (đọc từ chữ ký điện tử trong XML thật), thông tin nhà cung cấp và mã tra cứu gốc.
             </li>
             <li>
-              <strong>Lưu / Tải PDF gốc (NCC):</strong> Nút này hiển thị gọn gàng <strong>ngay trong cửa sổ Xem hóa đơn</strong>
-              để tải bản PDF gốc từ nhà cung cấp khi cần (hoặc mở liên kết cổng tra cứu NCC kèm Mã tra cứu nếu NCC yêu cầu
-              nhập Captcha).
+              <strong>Lưu / Tải PDF gốc (NCC):</strong> Hiển thị gọn gàng ngay trong cửa sổ <strong>Xem hóa đơn</strong>
+              để tải bản PDF gốc từ nhà cung cấp khi cần (hoặc mở liên kết trang tra cứu NCC kèm Mã tra cứu nếu NCC yêu
+              cầu Captcha).
             </li>
             <li>
-              <strong>In hàng loạt nhiều hóa đơn:</strong> Ngoài các file PDF A4 đã tự động lưu sẵn khi tải hóa đơn, bạn có
-              thể bấm nút <strong>Xuất PDF A4 (Chữ ký số)</strong> trên thanh công cụ để gộp nhiều hóa đơn thành 1 file PDF
-              nhiều trang phục vụ in ấn nhanh.
+              <strong>Xuất PDF A4 (Chữ ký số) hàng loạt:</strong> Bấm nút trên thanh công cụ để tách từng file hoặc gộp
+              nhiều hóa đơn thành 1 file PDF nhiều trang phục vụ in ấn nhanh.
             </li>
           </ul>
         </section>
 
-        <!-- 4. IMPORT EXCEL -->
+        <!-- 5. IMPORT EXCEL -->
         <section id="nhap-bang-ke">
-          <h2><span class="sec-num">4</span> Nhập bảng kê Excel &amp; Xử lý ghi sổ hàng loạt</h2>
+          <h2><span class="sec-num">5</span> Nhập bảng kê Excel &amp; Xử lý ghi sổ hàng loạt</h2>
           <ol>
             <li>
               Vào mục <strong>Nhập bảng kê Excel</strong> (hoặc được tự động chuyển tới khi bạn bấm đẩy hóa đơn từ mục
@@ -713,30 +773,29 @@
             </li>
             <li>
               Nếu nạp từ file Excel ngoài: chọn loại <strong>Bảng kê Mua vào</strong> hoặc <strong>Bảng kê Bán ra</strong>
-              rồi tải file có sheet <code>Bangke</code> (có thể bấm <strong>Mẫu Mua vào / Bán ra</strong> để xem đúng cấu
-              trúc cột). Phần mềm tự bỏ dòng Tổng cộng, giữ số 0 đầu MST và kiểm tra trùng hóa đơn / kỳ khóa sổ.
+              rồi tải file có sheet <code>Bangke</code> (bấm <strong>Mẫu Mua vào / Bán ra</strong> để xem đúng cấu trúc
+              cột). Phần mềm tự bỏ dòng Tổng cộng, giữ số 0 đầu MST và kiểm tra trùng hóa đơn / kỳ khóa sổ.
             </li>
             <li>
-              <strong>Tích chọn &amp; Đổi phân loại hàng loạt tại cột &ldquo;Phân loại dòng&rdquo;:</strong>
-              Tích chọn từng dòng hoặc tích ô chọn tất cả ngay tiêu đề cột <strong>Phân loại dòng</strong> → thanh thao
-              tác nhanh sẽ hiện lên cho phép chuyển đồng loạt sang <em>Hàng tồn kho</em>, <em>Chi phí, dùng ngay</em>,
-              <em>Dịch vụ</em> hoặc <em>Ghi chú</em>, đồng thời bấm <strong>Ghi nhớ tất cả</strong> để các lần nhập sau
-              tự động nhận diện.
+              <strong>Tích chọn &amp; Đổi phân loại hàng loạt tại cột &ldquo;Phân loại dòng&rdquo;:</strong> Tích chọn từng
+              dòng hoặc tích ô chọn tất cả → chuyển đồng loạt sang <em>Hàng tồn kho</em>, <em>Chi phí, dùng ngay</em>,
+              <em>Dịch vụ</em> hoặc <em>Ghi chú</em>, đồng thời bấm <strong>Ghi nhớ tất cả</strong> để các lần nhập sau tự
+              nhận diện.
             </li>
             <li>
               Đối chiếu tổng Tiền hàng, Thuế GTGT, Tổng thanh toán trên thanh tóm tắt → bấm
               <strong>Ghi sổ X hóa đơn hợp lệ</strong>.
             </li>
             <li>
-              Nếu phát hiện nhập nhầm file và kỳ chưa khóa sổ, bạn có thể vào phần <strong>Lịch sử đợt nhập</strong> bên
-              dưới và bấm <strong>Hủy đợt nhập</strong> để hoàn tác sạch sẽ.
+              Nếu phát hiện nhập nhầm file và kỳ chưa khóa sổ, vào <strong>Lịch sử đợt nhập</strong> bên dưới và bấm
+              <strong>Hủy đợt nhập</strong> để hoàn tác sạch sẽ.
             </li>
           </ol>
         </section>
 
-        <!-- 5. VOUCHERS -->
+        <!-- 6. VOUCHERS -->
         <section id="chung-tu">
-          <h2><span class="sec-num">5</span> Chứng từ &amp; Theo dõi đối tượng</h2>
+          <h2><span class="sec-num">6</span> Chứng từ &amp; Theo dõi đối tượng</h2>
           <ul>
             <li>
               <strong>Tab Hóa đơn:</strong> Danh sách toàn bộ hóa đơn đã ghi sổ. Bấm vào từng dòng hóa đơn để mở rộng chi
@@ -751,16 +810,15 @@
               và chi phí gắn với từng đối tượng theo dõi cụ thể.
             </li>
             <li>
-              <strong>Xuất Excel kiểm tra ghi sổ:</strong> Bấm nút <strong>Xuất Excel kiểm tra ghi sổ</strong> trên thanh
-              công cụ để tải file Excel gồm 3 sheet: <code>TongHop_ChungTu</code>, <code>ChiTiet_DongGhiSo</code> và
-              <code>PhieuNhapXuat_Kho</code> phục vụ đối chiếu số liệu kế toán và thuế.
+              <strong>Xuất Excel kiểm tra ghi sổ:</strong> Tải file Excel gồm 3 sheet: <code>TongHop_ChungTu</code>,
+              <code>ChiTiet_DongGhiSo</code> và <code>PhieuNhapXuat_Kho</code> phục vụ đối chiếu kế toán và thuế.
             </li>
           </ul>
         </section>
 
-        <!-- 6. CATALOG -->
+        <!-- 7. CATALOG -->
         <section id="danh-muc">
-          <h2><span class="sec-num">6</span> Danh mục &amp; Chuẩn hóa hàng hóa</h2>
+          <h2><span class="sec-num">7</span> Danh mục &amp; Chuẩn hóa hàng hóa</h2>
           <table>
             <thead>
               <tr>
@@ -774,47 +832,45 @@
                 <td>
                   Quản lý mã hàng, tên chuẩn, ĐVT chuẩn, mức tồn tối thiểu và ghi chú.
                   <br />
-                  • <strong>Khóa bảo vệ khi xóa:</strong> Mặt hàng đã có phát sinh chứng từ (hóa đơn, tồn đầu kỳ hoặc
-                  kiểm kê) sẽ hiển thị <strong>Khóa xóa</strong> để đảm bảo không lệch sổ kho. Nếu muốn gộp mã trùng, hãy
-                  dùng tab <em>Gợi ý ghép tên</em>.
+                  • <strong>Khóa bảo vệ khi xóa:</strong> Mặt hàng đã có phát sinh chứng từ (hóa đơn, tồn đầu kỳ hoặc kiểm
+                  kê) tự động hiển thị <strong>Khóa xóa</strong> để đảm bảo không lệch sổ kho.
                   <br />
-                  • <strong>Tích chọn sửa/xóa hàng loạt:</strong> Tích chọn nhiều mã hàng để cập nhật nhanh ĐVT chuẩn, tồn
-                  tối thiểu, ghi chú hoặc xóa hàng loạt các mã chưa phát sinh.
+                  • <strong>Sửa / xóa hàng loạt:</strong> Tích chọn nhiều mã hàng để cập nhật nhanh ĐVT chuẩn, tồn tối
+                  thiểu, ghi chú hoặc xóa hàng loạt các mã chưa phát sinh.
                   <br />
-                  • <strong>Xuất / Nhập Excel:</strong> Bấm <strong>Xuất Excel</strong> để lấy toàn bộ danh mục kèm tồn
-                  hiện tại, hoặc bấm <strong>Mẫu</strong> → <strong>Nhập Excel</strong> để cập nhật / thêm mới hàng loạt
-                  (hỗ trợ cả cột Alias cách nhau bằng dấu <code>;</code>).
+                  • <strong>Xuất / Nhập Excel:</strong> Xuất toàn bộ danh mục kèm tồn hiện tại, hoặc dùng file
+                  <strong>Mẫu</strong> → <strong>Nhập Excel</strong> để cập nhật / thêm mới hàng loạt (hỗ trợ cột Alias
+                  cách nhau bằng dấu <code>;</code>).
                 </td>
               </tr>
               <tr>
                 <td><strong>Gợi ý ghép tên</strong></td>
                 <td>
-                  Phần mềm tự tìm các mặt hàng có tên gần giống nhau (VD: <em>Lọc nhớt</em> và <em>Lọc dầu động cơ</em>).
-                  Bạn chủ động chọn giữ mã chuẩn nào; toàn bộ chứng từ của mã phụ sẽ chuyển về mã chuẩn và lưu tên cũ làm
-                  <strong>Alias</strong> để các lần nhập sau tự khớp.
+                  Tự tìm các mặt hàng có tên gần giống nhau giữa nhiều nhà cung cấp. Chọn giữ 1 mã chuẩn — toàn bộ chứng từ
+                  của mã phụ sẽ chuyển về mã chuẩn và lưu tên cũ làm <strong>Alias</strong> để các lần nhập sau tự khớp.
                 </td>
               </tr>
               <tr>
                 <td><strong>Quy đổi ĐVT</strong></td>
                 <td>
                   Khai báo tỷ lệ khi mua vào và bán ra khác đơn vị tính (VD: <code>1 Thùng = 24 Lon</code> hoặc
-                  <code>1 Hộp = 10 Cái</code>). Tồn kho và giá vốn tự quy về ĐVT chuẩn.
+                  <code>1 Hộp = 10 Cái</code>). Tồn kho và giá vốn tự động quy về ĐVT chuẩn.
                 </td>
               </tr>
               <tr>
                 <td><strong>Quy tắc phân loại</strong></td>
                 <td>
-                  Xem và chỉnh sửa các từ khóa đã lưu (Hàng tồn kho / Chi phí / Dịch vụ / Ghi chú) để lần nhập bảng kê sau
-                  được phân loại tự động ngay từ đầu.
+                  Xem và chỉnh sửa các từ khóa đã ghi nhớ (Hàng tồn kho / Chi phí / Dịch vụ / Ghi chú) để lần nhập bảng kê
+                  sau được phân loại tự động ngay từ đầu.
                 </td>
               </tr>
             </tbody>
           </table>
         </section>
 
-        <!-- 7. OPERATIONS -->
+        <!-- 8. OPERATIONS -->
         <section id="nghiep-vu">
-          <h2><span class="sec-num">7</span> Nghiệp vụ kho: Tồn đầu kỳ, Kiểm kê &amp; Khóa sổ</h2>
+          <h2><span class="sec-num">8</span> Nghiệp vụ kho: Tồn đầu kỳ, Kiểm kê &amp; Khóa sổ</h2>
           <ul>
             <li>
               <strong>Tồn đầu kỳ:</strong> Khai báo số lượng và giá trị tồn kho ban đầu trước kỳ bắt đầu sử dụng phần mềm
@@ -830,20 +886,25 @@
             </li>
             <li>
               <strong>Phương pháp tính giá vốn:</strong> Hỗ trợ chuyển linh hoạt giữa <strong>Bình quân cuối tháng</strong>,
-              <strong>Bình quân tức thời</strong> và <strong>Nhập trước – Xuất trước (FIFO)</strong>; toàn bộ giá vốn
-              được tính bằng số thập phân chính xác (không sai số làm tròn).
+              <strong>Bình quân tức thời</strong> và <strong>Nhập trước – Xuất trước (FIFO)</strong>; toàn bộ giá vốn tính
+              bằng số thập phân chính xác (không sai số làm tròn).
             </li>
             <li>
-              <strong>Khóa sổ kỳ kế toán:</strong> Chốt số dư tồn cuối tháng để tránh sửa nhầm dữ liệu cũ. Khi cần điều
-              chỉnh, có thể mở khóa từ kỳ gần nhất trở về trước.
+              <strong>Khóa sổ kỳ kế toán:</strong> Chốt số dư tồn cuối tháng để tránh sửa nhầm dữ liệu đã báo cáo thuế.
+              Khi cần điều chỉnh, có thể mở khóa từ kỳ gần nhất trở về trước.
             </li>
           </ul>
         </section>
 
-        <!-- 8. REPORTS -->
+        <!-- 9. REPORTS -->
         <section id="bao-cao">
-          <h2><span class="sec-num">8</span> Báo cáo Kho, Thuế GTGT &amp; Kết quả kinh doanh</h2>
+          <h2><span class="sec-num">9</span> Báo cáo Kho, Thuế GTGT &amp; Kết quả kinh doanh</h2>
           <ul>
+            <li>
+              <strong>Báo cáo Kết quả kinh doanh (Lợi nhuận — Mẫu B02):</strong> Tự động tổng hợp <em>Doanh thu thuần</em>,
+              <em>Giá vốn hàng bán</em>, <em>Lợi nhuận gộp</em>, <em>Chi phí hoạt động</em> (từ các dòng hóa đơn phân loại
+              Chi phí / Dịch vụ) và <em>Lợi nhuận ròng</em> theo từng kỳ.
+            </li>
             <li>
               <strong>Tổng hợp Nhập – Xuất – Tồn:</strong> Xem tồn đầu kỳ, nhập trong kỳ, xuất trong kỳ và tồn cuối kỳ
               (cả số lượng lẫn giá trị) theo tháng, quý hoặc khoảng ngày tự chọn.
@@ -854,12 +915,7 @@
             </li>
             <li>
               <strong>Kê khai thuế GTGT:</strong> Tổng hợp thuế GTGT đầu vào được khấu trừ, thuế GTGT đầu ra và số thuế
-              phải nộp / còn được khấu trừ theo Tháng hoặc Quý.
-            </li>
-            <li>
-              <strong>Báo cáo Kết quả kinh doanh (Lợi nhuận):</strong> Tự động tổng hợp <em>Doanh thu thuần</em>,
-              <em>Giá vốn hàng bán</em>, <em>Lợi nhuận gộp</em>, <em>Chi phí hoạt động</em> (từ các dòng hóa đơn phân loại
-              Chi phí / Dịch vụ) và <em>Lợi nhuận ròng</em> theo từng kỳ.
+              phải nộp / còn được khấu trừ theo Tháng hoặc Quý (hỗ trợ cả Khấu trừ và Trực tiếp).
             </li>
             <li>
               Mọi báo cáo đều hỗ trợ <strong>Xuất Excel</strong> chuẩn bảng tính để in ấn và nộp lưu trữ.
@@ -867,70 +923,87 @@
           </ul>
         </section>
 
-        <!-- 9. FAQ -->
+        <!-- 10. FAQ -->
         <section id="faq">
-          <h2><span class="sec-num">9</span> Câu hỏi thường gặp &amp; Xử lý sự cố</h2>
+          <h2><span class="sec-num">10</span> Câu hỏi thường gặp &amp; Xử lý sự cố</h2>
 
           <div class="faq-item">
-            <div class="faq-q">1. Nút Lưu PDF gốc từ nhà cung cấp nằm ở đâu và vì sao có hóa đơn không tải thẳng được?</div>
+            <div class="faq-q">1. Tại sao Gmail của tôi không đăng nhập được vào chế độ Online (Luồng 2)?</div>
             <p>
-              Nút <strong>Lưu / Tải PDF gốc (NCC)</strong> chỉ hiển thị bên trong cửa sổ <strong>Xem</strong> từng hóa đơn
-              (giúp giao diện danh sách gọn gàng, còn bản <strong>PDF A4 Chữ ký số</strong> đã được tự động xuất sẵn vào thư
-              mục lưu trữ khi tải hóa đơn). Do Cổng Tổng cục Thuế không lưu file PDF của NCC và đa số NCC (Viettel, VNPT,
+              Chế độ đăng ký công khai đã được tắt để bảo mật nội bộ. Chỉ những địa chỉ Gmail đã được
+              <strong>Quản trị viên</strong> thêm vào danh sách cấp phép trong mục <strong>Quản trị Hệ thống</strong> mới
+              có thể đăng nhập Online. Trong thời gian chờ cấp phép, bạn vẫn dùng đầy đủ mọi nghiệp vụ ở
+              <strong>Luồng 1 (Lưu tại máy)</strong>.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">2. Hệ thống đồng bộ những gì lên Cloud và lưu những gì tại máy?</div>
+            <p>
+              <strong>Cloud chỉ lưu:</strong> danh sách cấu hình doanh nghiệp, tài khoản đăng nhập cổng Thuế GDT (đã mã hóa
+              AES-256 bằng Mã PIN), cấu hình Proxy/Worker và giao diện — tự động đồng bộ mỗi khi có thay đổi (kể cả xóa đơn
+              vị). <strong>Máy tính giữ 100%:</strong> toàn bộ file hóa đơn gốc (XML, PDF, ZIP, Excel...), chỉ mục hóa đơn
+              và dữ liệu sổ sách kho – kế toán.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">3. Bấm &ldquo;Dọn kho file gốc&rdquo; trong Kho file máy có làm mất dữ liệu sổ kho không?</div>
+            <p>
+              <strong>Không.</strong> Chức năng <strong>Dọn kho file gốc</strong> chỉ xóa các file XML/PDF gốc và bản XML
+              nhúng để giải phóng dung lượng trình duyệt; toàn bộ danh sách hóa đơn, dòng chi tiết và sổ sách kho – kế toán
+              đã hạch toán vẫn được giữ nguyên vẹn.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">4. Làm sao thoát hẳn tài khoản để máy tính dùng chung không tự đăng nhập lại?</div>
+            <p>
+              Bấm nút <strong>Thoát</strong> ở góc trên bên phải (giữ dấu tích <em>Đăng xuất khỏi tài khoản Online khi
+              thoát</em>) rồi bấm <strong>Thoát &amp; Đăng xuất ngay</strong> (hoặc sao lưu kèm đăng xuất). Bạn cũng có thể
+              mở menu tài khoản ở góc trên phải → chọn <strong>Đăng xuất (Về Lưu tại máy)</strong>.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">5. Nút Lưu PDF gốc từ nhà cung cấp nằm ở đâu và vì sao có hóa đơn không tải thẳng được?</div>
+            <p>
+              Nút <strong>Lưu / Tải PDF gốc (NCC)</strong> nằm trong cửa sổ <strong>Xem</strong> từng hóa đơn (còn bản
+              <strong>PDF A4 Chữ ký số</strong> đã tự động xuất sẵn khi tải hóa đơn). Do nhiều nhà cung cấp (Viettel, VNPT,
               BKAV, EasyInvoice, FPT, Thái Sơn...) yêu cầu nhập Captcha trực tiếp trên trang tra cứu của họ, nếu không tải
-              thẳng được bạn có thể bấm liên kết mở cổng tra cứu NCC kèm Mã tra cứu ngay trong cửa sổ <strong>Xem</strong>.
+              thẳng được hãy bấm liên kết mở cổng tra cứu NCC kèm Mã tra cứu ngay trong cửa sổ <strong>Xem</strong>.
             </p>
           </div>
 
           <div class="faq-item">
-            <div class="faq-q">2. Vì sao hệ thống khóa chuyển tab và cảnh báo không thoát trang khi đang tải hóa đơn GDT?</div>
-            <p>
-              Khi tải hóa đơn, ứng dụng chạy trọn gói 5 bước liên hoàn (danh sách, chi tiết dòng, XML gốc, bảng kê Excel gốc
-              GDT, và tự xuất PDF A4 chữ ký số vào thư mục). Việc khóa chuyển tab và cảnh báo thoát trang giúp tránh mất dữ
-              liệu giữa chừng. Nếu muốn dừng sớm, bạn chỉ cần bấm nút <strong>Dừng tải (Lưu phần đã tải)</strong> — mọi
-              hóa đơn và file đã tải xong trước thời điểm dừng vẫn được lưu an toàn.
-            </p>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-q">3. File XML gốc và bản PDF thì file nào có giá trị pháp lý chính thức?</div>
+            <div class="faq-q">6. File XML gốc và bản PDF thì file nào có giá trị pháp lý chính thức?</div>
             <p>
               Theo quy định về hóa đơn điện tử (Nghị định 123 / Thông tư 78), <strong>file XML gốc tải từ Cổng Thuế</strong>
-              có chứa chữ ký số nguyên vẹn là chứng từ pháp lý chính thức. Bản PDF chỉ là bản thể hiện để xem và in kèm.
+              có chứa chữ ký số nguyên vẹn là chứng từ pháp lý chính thức. Bản PDF là bản thể hiện để xem và in lưu kèm.
             </p>
           </div>
 
           <div class="faq-item">
-            <div class="faq-q">4. Tại sao không xóa được một mặt hàng trong Danh mục hàng hóa?</div>
+            <div class="faq-q">7. Tại sao không xóa được một mặt hàng trong Danh mục hàng hóa?</div>
             <p>
               Để tránh sai lệch sổ kho và giá vốn, phần mềm tự động <strong>khóa xóa</strong> các mặt hàng đã phát sinh
-              dòng hóa đơn, tồn đầu kỳ hoặc phiếu kiểm kê. Nếu có 2 mã hàng bị trùng nhau, hãy vào tab
+              hóa đơn, tồn đầu kỳ hoặc phiếu kiểm kê. Nếu có 2 mã hàng bị trùng nhau, hãy vào tab
               <strong>Gợi ý ghép tên</strong> để gộp về 1 mã chuẩn duy nhất.
             </p>
           </div>
 
           <div class="faq-item">
-            <div class="faq-q">5. Làm sao đảm bảo không bị mất dữ liệu khi cài lại Windows hoặc đổi trình duyệt?</div>
+            <div class="faq-q">8. Làm sao đảm bảo không mất dữ liệu khi cài lại Windows hoặc đổi trình duyệt?</div>
             <p>
-              Vì dữ liệu lưu cục bộ trên trình duyệt của máy tính, bạn nên gắn <strong>Thư mục tự động sao lưu</strong>
-              nằm trong ổ đĩa D hoặc thư mục đồng bộ Google Drive/OneDrive, và bấm <strong>Thoát &amp; Sao lưu</strong>
-              khi kết thúc ngày làm việc. Khi đổi máy chỉ cần nạp lại file <code>.json</code> gần nhất là khôi phục đủ
-              100%.
-            </p>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-q">6. Làm sao đặt mật khẩu cho file Excel trước khi nhập hàng loạt doanh nghiệp?</div>
-            <p>
-              Trong Microsoft Excel, mở file danh sách doanh nghiệp → chọn <strong>File → Info → Protect Workbook →
-              Encrypt with Password</strong> → đặt mật khẩu và lưu định dạng <code>.xlsx</code>. Khi nạp vào phần mềm ở
-              mục <strong>Nhập hàng loạt từ Excel (có pass)</strong>, nhập đúng mật khẩu đó để giải mã ngay trên máy.
+              Hãy gắn <strong>Thư mục tự động sao lưu</strong> nằm trong ổ D hoặc thư mục đồng bộ Google Drive / OneDrive,
+              không dùng chế độ Ẩn danh (Incognito) và bấm <strong>Thoát</strong> kèm sao lưu khi kết thúc ngày làm việc.
+              Khi sang máy mới chỉ cần nạp lại file <code>.json</code> gần nhất là khôi phục đủ 100%.
             </p>
           </div>
         </section>
 
         <div class="footer-note">
-          <span>Quản Lý Doanh Nghiệp — Tài liệu hướng dẫn sử dụng</span>
+          <span>Quản Lý Doanh Nghiệp — Tài liệu hướng dẫn sử dụng đầy đủ</span>
           <span>Mẹo: Nhấn nút &ldquo;In / Lưu thành PDF (A4)&rdquo; ở góc trên hoặc Ctrl+P để lưu bản PDF</span>
         </div>
       </main>
