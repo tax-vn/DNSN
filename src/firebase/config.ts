@@ -1,9 +1,7 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import { Auth, getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
-  doc,
   Firestore,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
 } from 'firebase/firestore';
@@ -75,17 +73,17 @@ if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedConfig);
   authInstance = getAuth(appInstance);
 
-  // Use experimentalForceLongPolling so Firestore connects immediately over standard HTTP
-  // behind proxies/VPNs/iframes without WebChannel startup timeouts that falsely report offline.
+  // Auto-detect long-polling so Firestore connects quickly over native transport
+  // and gracefully falls back to HTTP long-polling behind restrictive proxies/VPNs.
   try {
     dbInstance = resolvedConfig.firestoreDatabaseId
       ? initializeFirestore(
           appInstance,
-          { experimentalForceLongPolling: true },
+          { experimentalAutoDetectLongPolling: true },
           resolvedConfig.firestoreDatabaseId
         )
       : initializeFirestore(appInstance, {
-          experimentalForceLongPolling: true,
+          experimentalAutoDetectLongPolling: true,
         });
   } catch {
     dbInstance = resolvedConfig.firestoreDatabaseId
@@ -100,29 +98,3 @@ export const auth = authInstance as Auth;
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-async function testConnection(): Promise<void> {
-  if (!isFirebaseConfigured || !dbInstance) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-
-  const attempt = async (): Promise<void> => {
-    await getDocFromServer(doc(dbInstance!, 'test', 'connection'));
-  };
-
-  try {
-    await attempt();
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-      try {
-        await attempt();
-      } catch (retryError) {
-        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
-          console.error('Please check your Firebase configuration.');
-        }
-      }
-    }
-  }
-}
-
-void testConnection();
