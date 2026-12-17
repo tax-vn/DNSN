@@ -182,8 +182,8 @@ export const LocalStorageModal: React.FC = () => {
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {appMode === 'CLOUD_HYBRID'
-                  ? `Luồng 2 (Online: ${user?.email}) — Số liệu đồng bộ Cloud, 100% file gốc giữ riêng tại máy này`
-                  : 'Luồng 1 (Lưu tại máy · LOCAL_GUEST) — 100% số liệu & file hóa đơn gốc lưu trực tiếp trên trình duyệt'}
+                  ? `Luồng 2 (Online: ${user?.email}) — Cloud chỉ lưu cấu hình ĐV & TK tải hóa đơn; 100% file & chỉ mục HĐ giữ tại máy này`
+                  : 'Luồng 1 (Lưu tại máy · LOCAL_GUEST) — 100% cấu hình, chỉ mục & file hóa đơn gốc lưu trực tiếp trên trình duyệt'}
               </p>
             </div>
           </div>
@@ -231,19 +231,17 @@ export const LocalStorageModal: React.FC = () => {
 
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>Số liệu nhẹ đã lập chỉ mục</span>
+                <span>Cấu hình ĐV &amp; TK Thuế (Cloud)</span>
                 <Cloud className="w-4 h-4 text-sky-600" />
               </div>
               <div className="mt-1.5 text-sm font-bold text-slate-900 tabular-nums">
                 {cloudUsage
-                  ? `${cloudUsage.entityCount} ĐV · ${cloudUsage.invoiceIndexCount} HĐ (${formatBytes(
-                      cloudUsage.estimatedBytes
-                    )})`
+                  ? `${cloudUsage.entityCount} ĐV (${formatBytes(cloudUsage.estimatedBytes)})`
                   : 'Tự động cập nhật khi làm việc'}
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500">
                 {appMode === 'CLOUD_HYBRID'
-                  ? 'Đang đồng bộ số liệu nhẹ lên Firestore'
+                  ? 'Chỉ đồng bộ cấu hình DN & TK cổng Thuế (HĐ lưu 100% tại máy)'
                   : 'Chỉ lưu cục bộ trên trình duyệt này'}
               </div>
             </div>
@@ -291,7 +289,7 @@ export const LocalStorageModal: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
               >
                 <Cloud className="w-3.5 h-3.5" />
-                Đăng nhập Online (Email) để đồng bộ số liệu
+                Đăng nhập Online (Email) để đồng bộ cấu hình &amp; TK Thuế
               </button>
             ) : (
               <button

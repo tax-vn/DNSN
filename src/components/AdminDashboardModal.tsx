@@ -8,6 +8,7 @@ import {
   Download,
   Edit3,
   HardDrive,
+  KeyRound,
   Lock,
   Plus,
   RefreshCw,
@@ -233,13 +234,33 @@ export const AdminDashboardModal: React.FC = () => {
     notify(`Đã xuất JSON số liệu Cloud của ${selectedRow.email}.`);
   };
 
+  const handleCleanupLegacyInvoiceData = async (uid: string, email: string) => {
+    setCleaningUp(true);
+    setError(null);
+    try {
+      const res = await adminService.cleanupUserCloudSubcollections(uid, ['invoiceIndexes', 'summaryMetrics']);
+      notify(
+        `Đã dọn ${res.deletedDocs} bản ghi chỉ mục hóa đơn & kỳ tổng hợp cũ trên Cloud của ${email} (giữ nguyên toàn bộ cấu hình đơn vị & TK Thuế).`
+      );
+      await loadAll();
+      if (selectedRow && selectedRow.uid === uid) {
+        const refreshed = await adminService.inspectUserCloudData(uid);
+        setInspectedData(refreshed);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể dọn dữ liệu hóa đơn cũ trên Cloud.');
+    } finally {
+      setCleaningUp(false);
+    }
+  };
+
   const handleCleanupUserCloud = async (uid: string, email: string) => {
     setCleaningUp(true);
     setError(null);
     try {
       const res = await adminService.cleanupUserCloudSubcollections(uid);
       setConfirmCleanupUid(null);
-      notify(`Đã dọn ${res.deletedDocs} bản ghi số liệu Cloud của ${email} (file gốc trên máy người dùng không bị ảnh hưởng).`);
+      notify(`Đã dọn ${res.deletedDocs} bản ghi Cloud của ${email} (file & dữ liệu trên máy người dùng không bị ảnh hưởng).`);
       await loadAll();
       if (selectedRow && selectedRow.uid === uid) {
         const refreshed = await adminService.inspectUserCloudData(uid);
@@ -289,7 +310,7 @@ export const AdminDashboardModal: React.FC = () => {
                 )}
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
-                Cấp quyền email đăng nhập, đo dung lượng Cloud & kho máy từng tài khoản, tra cứu/xuất/dọn số liệu
+                Cloud chỉ lưu cấu hình doanh nghiệp &amp; TK đăng nhập tải hóa đơn (AES-256) · File &amp; chỉ mục hóa đơn lưu 100% tại máy
               </p>
             </div>
           </div>
@@ -630,9 +651,14 @@ export const AdminDashboardModal: React.FC = () => {
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                    <div className="text-[11px] text-slate-500">Tổng ĐV · Chỉ mục HĐ trên Cloud</div>
+                    <div className="text-[11px] text-slate-500">Tổng cấu hình ĐV trên Cloud</div>
                     <div className="mt-1 text-lg font-bold text-slate-900 tabular-nums">
-                      {usageSummary.totals.totalEntities} ĐV · {usageSummary.totals.totalInvoiceIndexes} HĐ
+                      {usageSummary.totals.totalEntities} ĐV
+                      {usageSummary.totals.totalInvoiceIndexes > 0 && (
+                        <span className="text-xs font-medium text-amber-700 ml-1.5">
+                          (+{usageSummary.totals.totalInvoiceIndexes} HĐ cũ)
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
@@ -642,7 +668,7 @@ export const AdminDashboardModal: React.FC = () => {
                     </div>
                   </div>
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-                    <div className="text-[11px] text-emerald-700">Tổng file gốc tại máy người dùng</div>
+                    <div className="text-[11px] text-emerald-700">Tổng file hóa đơn gốc tại máy</div>
                     <div className="mt-1 text-lg font-bold text-emerald-900 tabular-nums">
                       {usageSummary.totals.totalLocalFiles} file · {formatBytes(usageSummary.totals.totalLocalBytes)}
                     </div>
@@ -653,10 +679,10 @@ export const AdminDashboardModal: React.FC = () => {
               <div className="rounded-xl border border-slate-200 overflow-hidden">
                 <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
                   <span className="font-semibold text-slate-800">
-                    Bảng đo dữ liệu sử dụng của từng Email (Cloud Firestore + Báo cáo kho cục bộ)
+                    Bảng đo dữ liệu theo Email (Cloud chỉ lưu cấu hình ĐV &amp; TK Thuế · File &amp; chỉ mục HĐ ở máy)
                   </span>
                   <span className="text-[11px] text-slate-500">
-                    Bấm "Đo thực tế" để quét chính xác toàn bộ subcollection của email đó
+                    Bấm "Đo thực tế" để quét chính xác dữ liệu trên Firestore của email đó
                   </span>
                 </div>
                 <div className="overflow-x-auto">
@@ -664,9 +690,9 @@ export const AdminDashboardModal: React.FC = () => {
                     <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                       <tr>
                         <th className="text-left font-medium px-4 py-2.5">Email</th>
-                        <th className="text-right font-medium px-3 py-2.5">Đơn vị</th>
-                        <th className="text-right font-medium px-3 py-2.5">Kỳ tổng hợp</th>
-                        <th className="text-right font-medium px-3 py-2.5">Chỉ mục HĐ</th>
+                        <th className="text-right font-medium px-3 py-2.5">Cấu hình ĐV</th>
+                        <th className="text-right font-medium px-3 py-2.5">Kỳ cũ (Cloud)</th>
+                        <th className="text-right font-medium px-3 py-2.5">HĐ cũ (Cloud)</th>
                         <th className="text-left font-medium px-3 py-2.5 min-w-[170px]">Cloud / Hạn mức</th>
                         <th className="text-right font-medium px-3 py-2.5">File gốc tại máy</th>
                         <th className="text-right font-medium px-4 py-2.5">Thao tác</th>
@@ -769,9 +795,9 @@ export const AdminDashboardModal: React.FC = () => {
                         <div className="text-xs font-semibold text-slate-900 truncate">{row.email}</div>
                         <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
                           {row.uid
-                            ? `${row.entityCount} ĐV · ${row.invoiceIndexCount} HĐ · ${formatBytes(
-                                row.estimatedCloudBytes
-                              )}`
+                            ? `${row.entityCount} ĐV${
+                                row.invoiceIndexCount > 0 ? ` · ${row.invoiceIndexCount} HĐ cũ` : ''
+                              } · ${formatBytes(row.estimatedCloudBytes)}`
                             : 'Chưa từng đăng nhập Online'}
                         </div>
                       </button>
@@ -784,7 +810,7 @@ export const AdminDashboardModal: React.FC = () => {
               <div className="lg:col-span-8 rounded-xl border border-slate-200 p-4 space-y-4">
                 {!selectedRow ? (
                   <div className="py-12 text-center text-xs text-slate-500">
-                    Chọn một email ở danh sách bên trái để xem số liệu Cloud, xuất JSON hoặc dọn dẹp dữ liệu.
+                    Chọn một email ở danh sách bên trái để xem cấu hình ĐV &amp; TK Thuế trên Cloud, xuất JSON hoặc dọn dữ liệu.
                   </div>
                 ) : !selectedRow.uid ? (
                   <div className="py-12 text-center text-xs text-slate-500">
@@ -811,6 +837,19 @@ export const AdminDashboardModal: React.FC = () => {
                           Xuất JSON Cloud
                         </button>
 
+                        {(inspectedData.summaries.length > 0 || inspectedData.invoiceIndexes.length > 0) && (
+                          <button
+                            type="button"
+                            disabled={cleaningUp}
+                            onClick={() => void handleCleanupLegacyInvoiceData(selectedRow.uid!, selectedRow.email)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold hover:bg-amber-100 disabled:opacity-60"
+                            title="Xóa toàn bộ chỉ mục hóa đơn & kỳ tổng hợp cũ trên Cloud, giữ nguyên danh sách doanh nghiệp & tài khoản Thuế"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-amber-700" />
+                            {cleaningUp ? 'Đang dọn...' : 'Dọn chỉ mục HĐ & kỳ cũ'}
+                          </button>
+                        )}
+
                         {confirmCleanupUid === selectedRow.uid ? (
                           <div className="inline-flex items-center gap-1.5">
                             <button
@@ -836,28 +875,43 @@ export const AdminDashboardModal: React.FC = () => {
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            Dọn dữ liệu Cloud
+                            Dọn toàn bộ Cloud
                           </button>
                         )}
                       </div>
                     </div>
 
+                    {/* Policy notice when legacy Cloud invoice data still exists */}
+                    {(inspectedData.summaries.length > 0 || inspectedData.invoiceIndexes.length > 0) && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900 flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          Tài khoản này còn{' '}
+                          <strong>
+                            {inspectedData.summaries.length} kỳ tổng hợp &amp; {inspectedData.invoiceIndexes.length} chỉ mục hóa đơn
+                          </strong>{' '}
+                          từ phiên bản cũ. Hệ thống hiện đã chuyển 100% file &amp; chỉ mục hóa đơn về lưu tại máy — bấm{' '}
+                          <strong>"Dọn chỉ mục HĐ &amp; kỳ cũ"</strong> để giải phóng dung lượng Cloud mà vẫn giữ nguyên cấu hình đơn vị &amp; TK Thuế.
+                        </span>
+                      </div>
+                    )}
+
                     {/* Quick counts */}
                     <div className="grid grid-cols-3 gap-2.5 text-center">
-                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
-                        <div className="text-[11px] text-slate-500">Đơn vị</div>
+                      <div className="rounded-lg bg-indigo-50/60 border border-indigo-200 p-2.5">
+                        <div className="text-[11px] text-indigo-700">Cấu hình đơn vị &amp; TK Thuế</div>
                         <div className="text-base font-bold text-slate-900 tabular-nums">
                           {inspectedData.entities.length}
                         </div>
                       </div>
                       <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
-                        <div className="text-[11px] text-slate-500">Kỳ tổng hợp</div>
+                        <div className="text-[11px] text-slate-500">Kỳ tổng hợp cũ (Cloud)</div>
                         <div className="text-base font-bold text-slate-900 tabular-nums">
                           {inspectedData.summaries.length}
                         </div>
                       </div>
                       <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
-                        <div className="text-[11px] text-slate-500">Chỉ mục hóa đơn</div>
+                        <div className="text-[11px] text-slate-500">Chỉ mục HĐ cũ (Cloud)</div>
                         <div className="text-base font-bold text-slate-900 tabular-nums">
                           {inspectedData.invoiceIndexes.length}
                         </div>
@@ -866,11 +920,13 @@ export const AdminDashboardModal: React.FC = () => {
 
                     {/* Entities list */}
                     <div>
-                      <h4 className="text-xs font-semibold text-slate-700 mb-1.5">Danh sách đơn vị trên Cloud</h4>
+                      <h4 className="text-xs font-semibold text-slate-700 mb-1.5">
+                        Danh sách cấu hình doanh nghiệp &amp; TK tải hóa đơn trên Cloud
+                      </h4>
                       {inspectedData.entities.length === 0 ? (
                         <p className="text-xs text-slate-400">Chưa có đơn vị nào.</p>
                       ) : (
-                        <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto">
                           {inspectedData.entities.map((ent) => (
                             <div
                               key={ent.id}
@@ -878,8 +934,18 @@ export const AdminDashboardModal: React.FC = () => {
                             >
                               <div className="min-w-0">
                                 <div className="font-semibold text-slate-800 truncate">{ent.tenDonVi}</div>
-                                <div className="text-[11px] text-slate-500">
-                                  MST: {ent.mst || '—'} · {ent.cheDoKeToan}
+                                <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                                  <span>
+                                    MST: {ent.mst || '—'} · {ent.cheDoKeToan}
+                                  </span>
+                                  {ent.gdtSavedAccount ? (
+                                    <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                                      <KeyRound className="w-3 h-3" />
+                                      TK Thuế: {ent.gdtSavedAccount.username} (AES-256)
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">Chưa lưu TK Thuế</span>
+                                  )}
                                 </div>
                               </div>
                               <span className="text-[11px] font-mono text-slate-400 shrink-0">{ent.id}</span>
@@ -889,14 +955,12 @@ export const AdminDashboardModal: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Latest summaries preview */}
-                    <div>
-                      <h4 className="text-xs font-semibold text-slate-700 mb-1.5">
-                        Số liệu tổng hợp theo kỳ ({inspectedData.summaries.length})
-                      </h4>
-                      {inspectedData.summaries.length === 0 ? (
-                        <p className="text-xs text-slate-400">Chưa có bản ghi tổng hợp kỳ nào.</p>
-                      ) : (
+                    {/* Legacy summaries preview — only shown when legacy docs exist */}
+                    {inspectedData.summaries.length > 0 && (
+                      <div>
+                        <h4 className="text-xs font-semibold text-slate-700 mb-1.5">
+                          Bản ghi kỳ tổng hợp cũ còn trên Cloud ({inspectedData.summaries.length})
+                        </h4>
                         <div className="overflow-x-auto max-h-44 overflow-y-auto rounded-lg border border-slate-200">
                           <table className="w-full text-[11px]">
                             <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 sticky top-0">
@@ -925,8 +989,8 @@ export const AdminDashboardModal: React.FC = () => {
                             </tbody>
                           </table>
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </>
                 ) : null}
               </div>

@@ -175,7 +175,7 @@ export const AuthModal: React.FC = () => {
             <div>
               <h2 className="text-base font-bold text-slate-900">Đăng nhập Online (Luồng 2)</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Chỉ đồng bộ số liệu nhẹ lên Cloud — file hóa đơn gốc giữ 100% tại máy
+                Cloud chỉ lưu cấu hình doanh nghiệp &amp; TK đăng nhập tải hóa đơn — file &amp; chỉ mục hóa đơn giữ 100% tại máy
               </p>
             </div>
           </div>

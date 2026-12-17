@@ -29,16 +29,15 @@ import {
   ALLOWED_VAT_METHODS,
   toSafeFirestoreId,
 } from '../../../firebase/validators';
+import { GdtSavedAccount } from '../../../types/inventory';
+import { createLocalRepositories } from '../local/localRepositories';
 import {
   CloudUsageSnapshot,
   IStorageRepositories,
-  InvoiceIndexRecord,
   LightweightDefaultSettings,
-  LocalFileRef,
   LocalProfileRecord,
   LocalStorageSummary,
   StorageEntityRecord,
-  SummaryMetricRecord,
 } from '../types';
 import { assertNumbersOnlyPayload, estimateFirestoreDocBytes } from './numbersOnlyGuard';
 
@@ -88,6 +87,44 @@ function sanitizeSettings(raw?: LightweightDefaultSettings): Record<string, unkn
   return out;
 }
 
+export function sanitizeGdtSavedAccount(raw?: GdtSavedAccount | null): GdtSavedAccount | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const username = clampStr(raw.username, 64);
+  const ep = raw.encryptedPassword;
+  if (
+    !username ||
+    !ep ||
+    ep.version !== 1 ||
+    ep.alg !== 'AES-GCM' ||
+    ep.kdf !== 'PBKDF2-SHA256' ||
+    !ep.saltB64 ||
+    !ep.ivB64 ||
+    !ep.ciphertextB64
+  ) {
+    return null;
+  }
+  const saltB64 = clampStr(ep.saltB64, 128);
+  const ivB64 = clampStr(ep.ivB64, 128);
+  const ciphertextB64 = clampStr(ep.ciphertextB64, 2048);
+  if (!saltB64 || !ivB64 || !ciphertextB64) return null;
+
+  const iterations = Math.max(10000, Math.min(1000000, Math.floor(safeNum(ep.iterations || 150000))));
+  return {
+    username,
+    encryptedPassword: {
+      version: 1,
+      alg: 'AES-GCM',
+      kdf: 'PBKDF2-SHA256',
+      iterations,
+      saltB64,
+      ivB64,
+      ciphertextB64,
+    },
+    savedAt: clampStr(raw.savedAt || new Date().toISOString(), 64),
+    updatedAt: clampStr(raw.updatedAt || new Date().toISOString(), 64),
+  };
+}
+
 function sanitizeEntityPayload(uid: string, entity: StorageEntityRecord): {
   docId: string;
   data: Record<string, unknown>;
@@ -98,6 +135,7 @@ function sanitizeEntityPayload(uid: string, entity: StorageEntityRecord): {
     .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
     .slice(0, 30)
     .map((p) => p.trim().slice(0, 200));
+  const safeGdtAccount = sanitizeGdtSavedAccount(entity.gdtSavedAccount);
 
   const data: Record<string, unknown> = {
     id: docId,
@@ -115,6 +153,7 @@ function sanitizeEntityPayload(uid: string, entity: StorageEntityRecord): {
       entity.vatFilingCycle && ALLOWED_VAT_CYCLES.includes(entity.vatFilingCycle)
         ? entity.vatFilingCycle
         : 'QUARTERLY',
+    vatOpeningDeductible: clampStr(entity.vatOpeningDeductible || '', 32),
     costingMethod:
       entity.costingMethod && ALLOWED_COSTING_METHODS.includes(entity.costingMethod)
         ? entity.costingMethod
@@ -122,74 +161,9 @@ function sanitizeEntityPayload(uid: string, entity: StorageEntityRecord): {
     codePrefix: clampStr(entity.codePrefix || 'HH', 20, 'HH'),
     referenceLabel: clampStr(entity.referenceLabel || 'Đối tượng', 120, 'Đối tượng'),
     referencePatterns: patterns,
+    gdtSavedAccount: safeGdtAccount,
   };
   assertNumbersOnlyPayload(data, `entity:${docId}`);
-  return { docId, data };
-}
-
-function sanitizeSummaryPayload(uid: string, metric: SummaryMetricRecord): {
-  docId: string;
-  data: Record<string, unknown>;
-} {
-  const entityId = toSafeFirestoreId(metric.entityId, 'ent');
-  const periodKey = clampStr(metric.periodKey || '2026-01', 32, '2026-01');
-  const docId = toSafeFirestoreId(metric.id || `${entityId}_${periodKey}`, 'sum');
-  const data: Record<string, unknown> = {
-    id: docId,
-    ownerUid: uid,
-    entityId,
-    periodKey,
-    tongDoanhThu: safeNum(metric.tongDoanhThu),
-    tongChiPhi: safeNum(metric.tongChiPhi),
-    tongThueGTGT_DauVao: safeNum(metric.tongThueGTGT_DauVao),
-    tongThueGTGT_DauRa: safeNum(metric.tongThueGTGT_DauRa),
-    soLuongHDMua: Math.max(0, Math.floor(safeNum(metric.soLuongHDMua))),
-    soLuongHDBan: Math.max(0, Math.floor(safeNum(metric.soLuongHDBan))),
-    congNoPhaiThu: safeNum(metric.congNoPhaiThu),
-    congNoPhaiTra: safeNum(metric.congNoPhaiTra),
-    trangThaiKhoaKy: Boolean(metric.trangThaiKhoaKy),
-  };
-  assertNumbersOnlyPayload(data, `summary:${docId}`);
-  return { docId, data };
-}
-
-function sanitizeLocalFileRef(ref?: LocalFileRef | null): LocalFileRef | null {
-  if (!ref) return null;
-  const allowedTypes = ['xml', 'pdf', 'zip', 'xlsx', 'csv', 'image'] as const;
-  const ft = allowedTypes.includes(ref.fileType) ? ref.fileType : 'xml';
-  return {
-    fileName: clampStr(ref.fileName, 260, 'invoice.xml'),
-    fileSize: Math.max(0, Math.floor(safeNum(ref.fileSize))),
-    fileType: ft,
-    sha256Hash: clampStr(ref.sha256Hash, 128),
-  };
-}
-
-function sanitizeInvoiceIndexPayload(uid: string, item: InvoiceIndexRecord): {
-  docId: string;
-  data: Record<string, unknown>;
-} {
-  const entityId = toSafeFirestoreId(item.entityId, 'ent');
-  const docId = toSafeFirestoreId(item.id || item.invoiceKey, 'inv');
-  const ref = sanitizeLocalFileRef(item.localFileRef);
-  const data: Record<string, unknown> = {
-    id: docId,
-    ownerUid: uid,
-    entityId,
-    invoiceKey: clampStr(item.invoiceKey || docId, 180, docId),
-    loai: item.loai === 'SALE' ? 'SALE' : 'PURCHASE',
-    kyHieu: clampStr(item.kyHieu, 40),
-    soHoaDon: clampStr(item.soHoaDon, 40),
-    ngayLap: clampStr(item.ngayLap, 32),
-    mstDoiTac: clampStr(item.mstDoiTac, 32),
-    tenDoiTac: clampStr(item.tenDoiTac, 300),
-    tienChuaThue: safeNum(item.tienChuaThue),
-    tienThue: safeNum(item.tienThue),
-    tongTienThanhToan: safeNum(item.tongTienThanhToan),
-    trangThai: clampStr(item.trangThai || 'NEW', 40, 'NEW'),
-    ...(ref ? { localFileRef: ref } : {}),
-  };
-  assertNumbersOnlyPayload(data, `invoiceIndex:${docId}`);
   return { docId, data };
 }
 
@@ -229,10 +203,38 @@ async function listSubcollectionPaginated(
 }
 
 /**
- * Stream 2 (CLOUD_HYBRID) Repositories:
- * - Strictly isolated to `users/{uid}/...`
- * - Enforces `assertNumbersOnlyPayload` on EVERY write (zero raw files on Cloud)
- * - Never calls `list` on `/users` or `/allowedUsers`
+ * Deletes any legacy summaryMetrics / invoiceIndexes docs previously stored on Cloud
+ * for the signed-in owner while keeping `users/{uid}` and `users/{uid}/entities` intact.
+ */
+export async function purgeOwnLegacyCloudInvoiceData(uid: string): Promise<{ deletedDocs: number }> {
+  let deletedDocs = 0;
+  for (const sub of ['invoiceIndexes', 'summaryMetrics'] as const) {
+    const docs = await listSubcollectionPaginated(uid, sub);
+    const path = `users/${uid}/${sub}`;
+    for (let i = 0; i < docs.length; i += WRITE_BATCH_LIMIT) {
+      const chunk = docs.slice(i, i + WRITE_BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const d of chunk) {
+        batch.delete(d.ref);
+        deletedDocs += 1;
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    }
+  }
+  return { deletedDocs };
+}
+
+/**
+ * Stream 2 (CLOUD_HYBRID) Repositories — Config & GDT Credentials Only Policy:
+ * - Cloud Firestore stores ONLY:
+ *   1. `users/{uid}`: account profile, system/GDT proxy settings, lightweight usage counters
+ *   2. `users/{uid}/entities/{entityId}`: company configuration + encrypted GDT login account (`gdtSavedAccount`)
+ * - 100% of invoice files, invoice indexes (`invoiceIndexes`), and period summaries (`summaryMetrics`)
+ *   stay strictly local in browser IndexedDB (Dexie, isolated by `ownerUid = uid`) and NEVER touch Cloud.
  */
 export function createCloudRepositories(params: {
   uid: string;
@@ -241,6 +243,7 @@ export function createCloudRepositories(params: {
   photoURL?: string | null;
 }): IStorageRepositories {
   const { uid, email, displayName, photoURL } = params;
+  const localScopedRepos = createLocalRepositories(uid);
 
   return {
     mode: 'CLOUD_HYBRID',
@@ -388,12 +391,14 @@ export function createCloudRepositories(params: {
             nganhNghe: (x.nganhNghe || 'CUSTOM') as StorageEntityRecord['nganhNghe'],
             vatMethod: x.vatMethod as StorageEntityRecord['vatMethod'],
             vatFilingCycle: x.vatFilingCycle as StorageEntityRecord['vatFilingCycle'],
+            vatOpeningDeductible: x.vatOpeningDeductible ? String(x.vatOpeningDeductible) : undefined,
             costingMethod: x.costingMethod as StorageEntityRecord['costingMethod'],
             codePrefix: x.codePrefix ? String(x.codePrefix) : undefined,
             referenceLabel: x.referenceLabel ? String(x.referenceLabel) : undefined,
             referencePatterns: Array.isArray(x.referencePatterns)
               ? x.referencePatterns.map((p: unknown) => String(p))
               : undefined,
+            gdtSavedAccount: sanitizeGdtSavedAccount(x.gdtSavedAccount as GdtSavedAccount | null | undefined),
             createdAt: tsToIso(x.createdAt),
             updatedAt: tsToIso(x.updatedAt),
           };
@@ -465,210 +470,24 @@ export function createCloudRepositories(params: {
       },
     },
 
-    summaryRepo: {
-      async listSummaries(entityId?: string): Promise<SummaryMetricRecord[]> {
-        const docs = await listSubcollectionPaginated(uid, 'summaryMetrics');
-        const safeEntityId = entityId ? toSafeFirestoreId(entityId, 'ent') : null;
-        return docs
-          .map((d) => {
-            const x = d.data();
-            return {
-              id: String(x.id || d.id),
-              ownerUid: uid,
-              entityId: String(x.entityId || ''),
-              periodKey: String(x.periodKey || ''),
-              tongDoanhThu: safeNum(x.tongDoanhThu),
-              tongChiPhi: safeNum(x.tongChiPhi),
-              tongThueGTGT_DauVao: safeNum(x.tongThueGTGT_DauVao),
-              tongThueGTGT_DauRa: safeNum(x.tongThueGTGT_DauRa),
-              soLuongHDMua: Math.floor(safeNum(x.soLuongHDMua)),
-              soLuongHDBan: Math.floor(safeNum(x.soLuongHDBan)),
-              congNoPhaiThu: safeNum(x.congNoPhaiThu),
-              congNoPhaiTra: safeNum(x.congNoPhaiTra),
-              trangThaiKhoaKy: Boolean(x.trangThaiKhoaKy),
-              updatedAt: tsToIso(x.updatedAt),
-            };
-          })
-          .filter((r) => (!safeEntityId ? true : r.entityId === safeEntityId));
-      },
-
-      async upsertSummary(metric: SummaryMetricRecord): Promise<void> {
-        const { docId, data } = sanitizeSummaryPayload(uid, metric);
-        const path = `users/${uid}/summaryMetrics/${docId}`;
-        const ref = doc(db, 'users', uid, 'summaryMetrics', docId);
-        let existing;
-        try {
-          existing = await getDoc(ref);
-        } catch (error) {
-          handleFirestoreError(error, OperationType.GET, path);
-        }
-        if (!existing.exists()) {
-          try {
-            await setDoc(ref, { ...data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-          } catch (error) {
-            handleFirestoreError(error, OperationType.CREATE, path);
-          }
-        } else {
-          const { id: _id, ownerUid: _o, entityId: _e, periodKey: _p, ...mutable } = data;
-          try {
-            await updateDoc(ref, { ...mutable, updatedAt: serverTimestamp() });
-          } catch (error) {
-            handleFirestoreError(error, OperationType.UPDATE, path);
-          }
-        }
-      },
-
-      async upsertSummariesBatch(metrics: SummaryMetricRecord[]): Promise<void> {
-        if (metrics.length === 0) return;
-        const existingDocs = await listSubcollectionPaginated(uid, 'summaryMetrics');
-        const existingSet = new Set(existingDocs.map((d) => d.id));
-        const path = `users/${uid}/summaryMetrics`;
-
-        for (let i = 0; i < metrics.length; i += WRITE_BATCH_LIMIT) {
-          const chunk = metrics.slice(i, i + WRITE_BATCH_LIMIT);
-          const batch = writeBatch(db);
-          for (const m of chunk) {
-            const { docId, data } = sanitizeSummaryPayload(uid, m);
-            const ref = doc(db, 'users', uid, 'summaryMetrics', docId);
-            if (!existingSet.has(docId)) {
-              batch.set(ref, { ...data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-              existingSet.add(docId);
-            } else {
-              const { id: _id, ownerUid: _o, entityId: _e, periodKey: _p, ...mutable } = data;
-              batch.update(ref, { ...mutable, updatedAt: serverTimestamp() });
-            }
-          }
-          try {
-            await batch.commit();
-          } catch (error) {
-            handleFirestoreError(error, OperationType.WRITE, path);
-          }
-        }
-      },
-
-      async deleteSummary(id: string): Promise<void> {
-        const docId = toSafeFirestoreId(id, 'sum');
-        const path = `users/${uid}/summaryMetrics/${docId}`;
-        try {
-          await deleteDoc(doc(db, 'users', uid, 'summaryMetrics', docId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
-        }
-      },
-    },
-
-    invoiceIndexRepo: {
-      async listInvoiceIndexes(entityId?: string): Promise<InvoiceIndexRecord[]> {
-        const docs = await listSubcollectionPaginated(uid, 'invoiceIndexes');
-        const safeEntityId = entityId ? toSafeFirestoreId(entityId, 'ent') : null;
-        return docs
-          .map((d) => {
-            const x = d.data();
-            return {
-              id: String(x.id || d.id),
-              ownerUid: uid,
-              entityId: String(x.entityId || ''),
-              invoiceKey: String(x.invoiceKey || ''),
-              loai: (x.loai === 'SALE' ? 'SALE' : 'PURCHASE') as 'PURCHASE' | 'SALE',
-              kyHieu: String(x.kyHieu || ''),
-              soHoaDon: String(x.soHoaDon || ''),
-              ngayLap: String(x.ngayLap || ''),
-              mstDoiTac: String(x.mstDoiTac || ''),
-              tenDoiTac: String(x.tenDoiTac || ''),
-              tienChuaThue: safeNum(x.tienChuaThue),
-              tienThue: safeNum(x.tienThue),
-              tongTienThanhToan: safeNum(x.tongTienThanhToan),
-              trangThai: String(x.trangThai || 'NEW'),
-              localFileRef: (x.localFileRef as LocalFileRef | null | undefined) ?? null,
-              updatedAt: tsToIso(x.updatedAt),
-            };
-          })
-          .filter((r) => (!safeEntityId ? true : r.entityId === safeEntityId));
-      },
-
-      async upsertInvoiceIndex(item: InvoiceIndexRecord): Promise<void> {
-        const { docId, data } = sanitizeInvoiceIndexPayload(uid, item);
-        const path = `users/${uid}/invoiceIndexes/${docId}`;
-        const ref = doc(db, 'users', uid, 'invoiceIndexes', docId);
-        let existing;
-        try {
-          existing = await getDoc(ref);
-        } catch (error) {
-          handleFirestoreError(error, OperationType.GET, path);
-        }
-        if (!existing.exists()) {
-          try {
-            await setDoc(ref, { ...data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-          } catch (error) {
-            handleFirestoreError(error, OperationType.CREATE, path);
-          }
-        } else {
-          const { id: _id, ownerUid: _o, entityId: _e, invoiceKey: _k, ...mutable } = data;
-          try {
-            await updateDoc(ref, { ...mutable, updatedAt: serverTimestamp() });
-          } catch (error) {
-            handleFirestoreError(error, OperationType.UPDATE, path);
-          }
-        }
-      },
-
-      async upsertInvoiceIndexesBatch(items: InvoiceIndexRecord[]): Promise<void> {
-        if (items.length === 0) return;
-        const existingDocs = await listSubcollectionPaginated(uid, 'invoiceIndexes');
-        const existingSet = new Set(existingDocs.map((d) => d.id));
-        const path = `users/${uid}/invoiceIndexes`;
-
-        for (let i = 0; i < items.length; i += WRITE_BATCH_LIMIT) {
-          const chunk = items.slice(i, i + WRITE_BATCH_LIMIT);
-          const batch = writeBatch(db);
-          for (const it of chunk) {
-            const { docId, data } = sanitizeInvoiceIndexPayload(uid, it);
-            const ref = doc(db, 'users', uid, 'invoiceIndexes', docId);
-            if (!existingSet.has(docId)) {
-              batch.set(ref, { ...data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-              existingSet.add(docId);
-            } else {
-              const { id: _id, ownerUid: _o, entityId: _e, invoiceKey: _k, ...mutable } = data;
-              batch.update(ref, { ...mutable, updatedAt: serverTimestamp() });
-            }
-          }
-          try {
-            await batch.commit();
-          } catch (error) {
-            handleFirestoreError(error, OperationType.WRITE, path);
-          }
-        }
-      },
-
-      async deleteInvoiceIndex(id: string): Promise<void> {
-        const docId = toSafeFirestoreId(id, 'inv');
-        const path = `users/${uid}/invoiceIndexes/${docId}`;
-        try {
-          await deleteDoc(doc(db, 'users', uid, 'invoiceIndexes', docId));
-        } catch (error) {
-          handleFirestoreError(error, OperationType.DELETE, path);
-        }
-      },
-    },
+    // Strictly local IndexedDB repositories (isolated by ownerUid = uid) — ZERO Cloud uploads!
+    summaryRepo: localScopedRepos.summaryRepo,
+    invoiceIndexRepo: localScopedRepos.invoiceIndexRepo,
   };
 }
 
 /**
- * Helper to compute lightweight Cloud usage snapshot for a synced dataset without extra reads.
+ * Helper to compute lightweight Cloud usage snapshot (entities + GDT configs ONLY).
  */
 export function computeLocalPreparedCloudUsage(params: {
   entities: StorageEntityRecord[];
-  summaries: SummaryMetricRecord[];
-  invoiceIndexes: InvoiceIndexRecord[];
 }): CloudUsageSnapshot {
   let bytes = 0;
   for (const e of params.entities) bytes += estimateFirestoreDocBytes(e as unknown as Record<string, unknown>);
-  for (const s of params.summaries) bytes += estimateFirestoreDocBytes(s as unknown as Record<string, unknown>);
-  for (const i of params.invoiceIndexes) bytes += estimateFirestoreDocBytes(i as unknown as Record<string, unknown>);
   return {
     entityCount: params.entities.length,
-    summaryCount: params.summaries.length,
-    invoiceIndexCount: params.invoiceIndexes.length,
+    summaryCount: 0,
+    invoiceIndexCount: 0,
     estimatedBytes: bytes,
     updatedAt: new Date().toISOString(),
   };

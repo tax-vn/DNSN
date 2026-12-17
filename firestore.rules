@@ -245,6 +245,45 @@ service cloud.firestore {
         && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 200));
     }
 
+    function isValidGdtEncryptedBlob(b) {
+      return b is map
+        && b.keys().hasAll([
+          'version',
+          'alg',
+          'kdf',
+          'iterations',
+          'saltB64',
+          'ivB64',
+          'ciphertextB64'
+        ])
+        && b.keys().hasOnly([
+          'version',
+          'alg',
+          'kdf',
+          'iterations',
+          'saltB64',
+          'ivB64',
+          'ciphertextB64'
+        ])
+        && b.version is int && b.version == 1
+        && b.alg == 'AES-GCM'
+        && b.kdf == 'PBKDF2-SHA256'
+        && b.iterations is int && b.iterations >= 10000 && b.iterations <= 1000000
+        && b.saltB64 is string && b.saltB64.size() >= 1 && b.saltB64.size() <= 128
+        && b.ivB64 is string && b.ivB64.size() >= 1 && b.ivB64.size() <= 128
+        && b.ciphertextB64 is string && b.ciphertextB64.size() >= 1 && b.ciphertextB64.size() <= 2048;
+    }
+
+    function isValidGdtSavedAccount(m) {
+      return m is map
+        && m.keys().hasAll(['username', 'encryptedPassword', 'savedAt', 'updatedAt'])
+        && m.keys().hasOnly(['username', 'encryptedPassword', 'savedAt', 'updatedAt'])
+        && m.username is string && m.username.size() >= 1 && m.username.size() <= 64
+        && isValidGdtEncryptedBlob(m.encryptedPassword)
+        && m.savedAt is string && m.savedAt.size() <= 64
+        && m.updatedAt is string && m.updatedAt.size() <= 64;
+    }
+
     function isValidCloudEntity(data, userId, entityId) {
       return isVerifiedUser()
         && data.keys().hasAll([
@@ -268,10 +307,12 @@ service cloud.firestore {
           'nganhNghe',
           'vatMethod',
           'vatFilingCycle',
+          'vatOpeningDeductible',
           'costingMethod',
           'codePrefix',
           'referenceLabel',
           'referencePatterns',
+          'gdtSavedAccount',
           'createdAt',
           'updatedAt'
         ])
@@ -284,131 +325,12 @@ service cloud.firestore {
         && data.nganhNghe in ['AUTO', 'TRADE', 'CONSTRUCTION', 'MANUFACTURING', 'SERVICE', 'CUSTOM']
         && (!('vatMethod' in data) || data.vatMethod in ['DEDUCTION', 'DIRECT'])
         && (!('vatFilingCycle' in data) || data.vatFilingCycle in ['MONTHLY', 'QUARTERLY'])
+        && isOptionalString(data, 'vatOpeningDeductible', 32)
         && (!('costingMethod' in data) || data.costingMethod in ['WEIGHTED_END', 'WEIGHTED_MOVING', 'FIFO'])
         && isOptionalString(data, 'codePrefix', 20)
         && isOptionalString(data, 'referenceLabel', 120)
         && (!('referencePatterns' in data) || isValidReferencePatterns(data.referencePatterns))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidSummaryMetric(data, userId, periodDocId) {
-      return isVerifiedUser()
-        && data.keys().hasAll([
-          'id',
-          'ownerUid',
-          'entityId',
-          'periodKey',
-          'tongDoanhThu',
-          'tongChiPhi',
-          'tongThueGTGT_DauVao',
-          'tongThueGTGT_DauRa',
-          'soLuongHDMua',
-          'soLuongHDBan',
-          'congNoPhaiThu',
-          'congNoPhaiTra',
-          'trangThaiKhoaKy',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id',
-          'ownerUid',
-          'entityId',
-          'periodKey',
-          'tongDoanhThu',
-          'tongChiPhi',
-          'tongThueGTGT_DauVao',
-          'tongThueGTGT_DauRa',
-          'soLuongHDMua',
-          'soLuongHDBan',
-          'congNoPhaiThu',
-          'congNoPhaiTra',
-          'trangThaiKhoaKy',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidId(data.id) && data.id == periodDocId
-        && isValidId(data.ownerUid) && data.ownerUid == userId
-        && isValidId(data.entityId)
-        && data.periodKey is string && data.periodKey.size() >= 4 && data.periodKey.size() <= 32
-        && (data.tongDoanhThu is int || data.tongDoanhThu is float)
-        && (data.tongChiPhi is int || data.tongChiPhi is float)
-        && (data.tongThueGTGT_DauVao is int || data.tongThueGTGT_DauVao is float)
-        && (data.tongThueGTGT_DauRa is int || data.tongThueGTGT_DauRa is float)
-        && data.soLuongHDMua is int && data.soLuongHDMua >= 0
-        && data.soLuongHDBan is int && data.soLuongHDBan >= 0
-        && (data.congNoPhaiThu is int || data.congNoPhaiThu is float)
-        && (data.congNoPhaiTra is int || data.congNoPhaiTra is float)
-        && data.trangThaiKhoaKy is bool
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidLocalFileRef(m) {
-      return m is map
-        && m.keys().hasAll(['fileName', 'fileSize', 'fileType', 'sha256Hash'])
-        && m.keys().hasOnly(['fileName', 'fileSize', 'fileType', 'sha256Hash'])
-        && m.fileName is string && m.fileName.size() <= 260
-        && (m.fileSize is int || m.fileSize is float) && m.fileSize >= 0
-        && m.fileType in ['xml', 'pdf', 'zip', 'xlsx', 'csv', 'image']
-        && m.sha256Hash is string && m.sha256Hash.size() <= 128;
-    }
-
-    function isValidInvoiceIndex(data, userId, invoiceDocId) {
-      return isVerifiedUser()
-        && data.keys().hasAll([
-          'id',
-          'ownerUid',
-          'entityId',
-          'invoiceKey',
-          'loai',
-          'kyHieu',
-          'soHoaDon',
-          'ngayLap',
-          'mstDoiTac',
-          'tenDoiTac',
-          'tienChuaThue',
-          'tienThue',
-          'tongTienThanhToan',
-          'trangThai',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id',
-          'ownerUid',
-          'entityId',
-          'invoiceKey',
-          'loai',
-          'kyHieu',
-          'soHoaDon',
-          'ngayLap',
-          'mstDoiTac',
-          'tenDoiTac',
-          'tienChuaThue',
-          'tienThue',
-          'tongTienThanhToan',
-          'trangThai',
-          'localFileRef',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidId(data.id) && data.id == invoiceDocId
-        && isValidId(data.ownerUid) && data.ownerUid == userId
-        && isValidId(data.entityId)
-        && data.invoiceKey is string && data.invoiceKey.size() >= 1 && data.invoiceKey.size() <= 180
-        && data.loai in ['PURCHASE', 'SALE']
-        && data.kyHieu is string && data.kyHieu.size() <= 40
-        && data.soHoaDon is string && data.soHoaDon.size() <= 40
-        && data.ngayLap is string && data.ngayLap.size() <= 32
-        && data.mstDoiTac is string && data.mstDoiTac.size() <= 32
-        && data.tenDoiTac is string && data.tenDoiTac.size() <= 300
-        && (data.tienChuaThue is int || data.tienChuaThue is float)
-        && (data.tienThue is int || data.tienThue is float)
-        && (data.tongTienThanhToan is int || data.tongTienThanhToan is float)
-        && data.trangThai is string && data.trangThai.size() <= 40
-        && (!('localFileRef' in data) || data.localFileRef == null || isValidLocalFileRef(data.localFileRef))
+        && (!('gdtSavedAccount' in data) || data.gdtSavedAccount == null || isValidGdtSavedAccount(data.gdtSavedAccount))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -567,10 +489,12 @@ service cloud.firestore {
             'nganhNghe',
             'vatMethod',
             'vatFilingCycle',
+            'vatOpeningDeductible',
             'costingMethod',
             'codePrefix',
             'referenceLabel',
             'referencePatterns',
+            'gdtSavedAccount',
             'updatedAt'
           ])
           && hasParentUser(userId);
@@ -582,7 +506,8 @@ service cloud.firestore {
       }
 
       // =========================================================
-      // 4. Summary Metrics Subcollection (users/{userId}/summaryMetrics/{periodDocId})
+      // 4. Legacy Summary Metrics Subcollection (Read/Delete-Only Cleanup)
+      //    All period metrics now stay 100% local in browser IndexedDB.
       // =========================================================
       match /summaryMetrics/{periodDocId} {
         allow get: if isValidId(userId)
@@ -596,39 +521,8 @@ service cloud.firestore {
           )
           && hasParentUser(userId);
 
-        allow create: if isValidId(userId)
-          && isValidId(periodDocId)
-          && isValidSummaryMetric(incoming(), userId, periodDocId)
-          && isVerifiedOwner(userId)
-          && isAllowedActiveUser()
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && hasParentUser(userId);
-
-        allow update: if isValidId(userId)
-          && isValidId(periodDocId)
-          && isValidSummaryMetric(incoming(), userId, periodDocId)
-          && isVerifiedOwner(userId)
-          && isAllowedActiveUser()
-          && incoming().id == existing().id
-          && incoming().ownerUid == existing().ownerUid
-          && incoming().entityId == existing().entityId
-          && incoming().periodKey == existing().periodKey
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'tongDoanhThu',
-            'tongChiPhi',
-            'tongThueGTGT_DauVao',
-            'tongThueGTGT_DauRa',
-            'soLuongHDMua',
-            'soLuongHDBan',
-            'congNoPhaiThu',
-            'congNoPhaiTra',
-            'trangThaiKhoaKy',
-            'updatedAt'
-          ])
-          && hasParentUser(userId);
+        allow create: if false;
+        allow update: if false;
 
         allow delete: if isValidId(userId)
           && isValidId(periodDocId)
@@ -637,7 +531,8 @@ service cloud.firestore {
       }
 
       // =========================================================
-      // 5. Invoice Indexes Subcollection (users/{userId}/invoiceIndexes/{invoiceDocId})
+      // 5. Legacy Invoice Indexes Subcollection (Read/Delete-Only Cleanup)
+      //    All invoice files & invoice indexes stay 100% local in browser IndexedDB.
       // =========================================================
       match /invoiceIndexes/{invoiceDocId} {
         allow get: if isValidId(userId)
@@ -651,41 +546,8 @@ service cloud.firestore {
           )
           && hasParentUser(userId);
 
-        allow create: if isValidId(userId)
-          && isValidId(invoiceDocId)
-          && isValidInvoiceIndex(incoming(), userId, invoiceDocId)
-          && isVerifiedOwner(userId)
-          && isAllowedActiveUser()
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && hasParentUser(userId);
-
-        allow update: if isValidId(userId)
-          && isValidId(invoiceDocId)
-          && isValidInvoiceIndex(incoming(), userId, invoiceDocId)
-          && isVerifiedOwner(userId)
-          && isAllowedActiveUser()
-          && incoming().id == existing().id
-          && incoming().ownerUid == existing().ownerUid
-          && incoming().entityId == existing().entityId
-          && incoming().invoiceKey == existing().invoiceKey
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'loai',
-            'kyHieu',
-            'soHoaDon',
-            'ngayLap',
-            'mstDoiTac',
-            'tenDoiTac',
-            'tienChuaThue',
-            'tienThue',
-            'tongTienThanhToan',
-            'trangThai',
-            'localFileRef',
-            'updatedAt'
-          ])
-          && hasParentUser(userId);
+        allow create: if false;
+        allow update: if false;
 
         allow delete: if isValidId(userId)
           && isValidId(invoiceDocId)

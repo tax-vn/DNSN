@@ -881,8 +881,7 @@ export const SettingsView: React.FC = () => {
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Luồng 1 hoạt động 100% cục bộ bằng IndexedDB không cần đăng nhập. Luồng 2 (chỉ dành cho email được{' '}
-              <strong>{PRIMARY_ADMIN_EMAIL}</strong> cấp phép) chỉ đồng bộ số liệu nhẹ lên Cloud Firestore — toàn bộ file
-              hóa đơn gốc XML/PDF/Excel luôn giữ 100% tại máy người dùng.
+              <strong>{PRIMARY_ADMIN_EMAIL}</strong> cấp phép) <strong>chỉ lưu trên Cloud cấu hình doanh nghiệp &amp; tài khoản đăng nhập tải hóa đơn (mã hóa AES-256)</strong> — toàn bộ file hóa đơn, chỉ mục và dữ liệu hạch toán luôn lưu 100% tại máy người dùng.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -920,10 +919,10 @@ export const SettingsView: React.FC = () => {
                   Đang dùng Luồng 1 — Lưu tại máy (LOCAL_ALL · IndexedDB)
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  100% số liệu &amp; file hóa đơn gốc ({localBreakdown.fileCount} file ·{' '}
+                  100% dữ liệu, chỉ mục &amp; file hóa đơn gốc ({localBreakdown.fileCount} file ·{' '}
                   {formatFileSize(localBreakdown.totalBytes)}) đang lưu trực tiếp trên trình duyệt này, không gửi dữ liệu
-                  ra máy chủ ngoài. Nếu email của bạn đã được cấp phép, bạn có thể đăng nhập Luồng 2 để đồng bộ số liệu
-                  nhẹ lên Cloud.
+                  ra máy chủ ngoài. Nếu email của bạn đã được cấp phép, bạn có thể đăng nhập Luồng 2 để đồng bộ cấu hình
+                  doanh nghiệp &amp; tài khoản đăng nhập tải hóa đơn lên Cloud.
                 </p>
               </div>
               <button
@@ -975,7 +974,7 @@ export const SettingsView: React.FC = () => {
                       {' · '}
                       Cloud:{' '}
                       <span className="num font-medium text-slate-700">
-                        {cloudUsage?.entityCount ?? 0} ĐV · {cloudUsage?.invoiceIndexCount ?? 0} chỉ mục HĐ (
+                        {cloudUsage?.entityCount ?? 0} cấu hình ĐV &amp; TK Thuế (
                         {formatFileSize(cloudUsage?.estimatedBytes ?? 0)})
                       </span>
                       {' · '}
@@ -999,7 +998,7 @@ export const SettingsView: React.FC = () => {
                     ) : (
                       <CloudUpload className="w-3.5 h-3.5" />
                     )}
-                    {syncStatus === 'syncing' ? 'Đang đồng bộ...' : 'Đồng bộ số liệu lên Cloud'}
+                    {syncStatus === 'syncing' ? 'Đang đồng bộ...' : 'Đồng bộ cấu hình & TK Thuế'}
                   </button>
                   <button
                     type="button"
@@ -1008,7 +1007,7 @@ export const SettingsView: React.FC = () => {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50"
                   >
                     <CloudDownload className="w-3.5 h-3.5" />
-                    Tải đơn vị từ Cloud
+                    Tải cấu hình &amp; TK Thuế từ Cloud
                   </button>
                   <button
                     type="button"

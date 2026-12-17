@@ -153,7 +153,7 @@
     },
     "CloudEntity": {
       "title": "CloudEntity",
-      "description": "Lightweight company/entity master profile stored under users/{uid}/entities/{entityId}.",
+      "description": "Company configuration profile and encrypted GDT invoice portal login account (AES-256-GCM) stored under users/{uid}/entities/{entityId}.",
       "type": "object",
       "properties": {
         "id": {
@@ -197,6 +197,10 @@
           "type": "string",
           "enum": ["MONTHLY", "QUARTERLY"]
         },
+        "vatOpeningDeductible": {
+          "type": "string",
+          "maxLength": 32
+        },
         "costingMethod": {
           "type": "string",
           "enum": ["WEIGHTED_END", "WEIGHTED_MOVING", "FIFO"]
@@ -212,6 +216,10 @@
         "referencePatterns": {
           "type": "array",
           "description": "Bounded regex string list (max 30)."
+        },
+        "gdtSavedAccount": {
+          "type": "object",
+          "description": "Optional AES-256-GCM encrypted GDT tax portal login credential { username, encryptedPassword, savedAt, updatedAt }."
         },
         "createdAt": {
           "type": "string",

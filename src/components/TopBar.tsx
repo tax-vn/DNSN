@@ -170,7 +170,7 @@ export const TopBar: React.FC = () => {
               type="button"
               disabled={isLocked || authBusy}
               onClick={openAuthModal}
-              title="Đăng nhập Online bằng Email được cấp phép (Luồng 2) — số liệu nhẹ đồng bộ Cloud, file gốc vẫn giữ 100% tại máy"
+              title="Đăng nhập Online bằng Email được cấp phép (Luồng 2) — Cloud chỉ lưu cấu hình doanh nghiệp & TK tải hóa đơn; file & chỉ mục HĐ giữ 100% tại máy"
               className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <LogIn className="w-3.5 h-3.5 text-indigo-600" />
@@ -236,7 +236,7 @@ export const TopBar: React.FC = () => {
                     <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
                     <div className="text-[11px] text-slate-500 pt-1 flex items-center justify-between">
                       <span>
-                        Cloud: <strong className="num text-slate-700">{cloudUsage?.entityCount ?? 0} ĐV</strong> ·{' '}
+                        Cloud: <strong className="num text-slate-700">{cloudUsage?.entityCount ?? 0} ĐV &amp; TK Thuế</strong> ·{' '}
                         <strong className="num text-slate-700">{localBreakdown.fileCount} file máy</strong>
                       </span>
                       <span className="num text-slate-500">{formatShortSyncTime(lastSyncedAt)}</span>
@@ -254,7 +254,7 @@ export const TopBar: React.FC = () => {
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 transition-colors"
                     >
                       <CloudUpload className="w-3.5 h-3.5 shrink-0" />
-                      Đồng bộ số liệu nhẹ lên Cloud
+                      Đồng bộ cấu hình ĐV &amp; TK Thuế lên Cloud
                     </button>
 
                     <button
@@ -267,7 +267,7 @@ export const TopBar: React.FC = () => {
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 transition-colors"
                     >
                       <CloudDownload className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-                      Tải danh sách đơn vị từ Cloud
+                      Tải cấu hình ĐV &amp; TK Thuế từ Cloud
                     </button>
 
                     <button

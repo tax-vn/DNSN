@@ -6,6 +6,7 @@ import { toSafeFirestoreId } from '../firebase/validators';
 import {
   computeLocalPreparedCloudUsage,
   createCloudRepositories,
+  purgeOwnLegacyCloudInvoiceData,
 } from '../services/storage/cloud/cloudRepositories';
 import { localFileService, LocalStorageBreakdown } from '../services/storage/local/localFileService';
 import { createLocalRepositories } from '../services/storage/local/localRepositories';
@@ -92,10 +93,12 @@ function buildEntityRecord(ownerUid: string, company: CompanyProfile): StorageEn
     nganhNghe: company.industryType || 'CUSTOM',
     vatMethod: company.vatMethod,
     vatFilingCycle: company.vatFilingCycle || 'QUARTERLY',
+    vatOpeningDeductible: company.vatOpeningDeductible || '',
     costingMethod: company.costingMethod || 'WEIGHTED_END',
     codePrefix: company.codePrefix || 'HH',
     referenceLabel: company.referenceLabel || 'Đối tượng',
     referencePatterns: company.referencePatterns || [],
+    gdtSavedAccount: company.gdtSavedAccount ?? null,
     createdAt: company.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -264,6 +267,7 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
     dataVersion,
     uiAppearance,
     gdtProxyConfig,
+    updateGdtProxyConfig,
     gdtDownloadLock,
     notify,
     refreshDataset,
@@ -361,7 +365,7 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
           invoiceIndexes.push(...idxs);
         }
 
-        // 1. Ensure profile doc exists first (Master Gate in CLOUD_HYBRID)
+        // 1. Ensure profile doc exists first (Master Gate in CLOUD_HYBRID) — saves account & GDT proxy settings
         await repos.profileRepo.saveProfile({
           displayName:
             appMode === 'CLOUD_HYBRID'
@@ -378,17 +382,24 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
           },
         });
 
-        // 2. Push lightweight entities, summaries, and invoice indexes (NO raw files!)
+        // 2. Push company configurations & encrypted GDT accounts to active repo (Cloud in Stream 2, Dexie in Stream 1)
         await repos.entityRepo.upsertEntitiesBatch(entityRecords);
+
+        // 3. Keep 100% of period summaries & invoice indexes strictly LOCAL in IndexedDB (Dexie) in BOTH streams
         await repos.summaryRepo.upsertSummariesBatch(summaryRecords);
         await repos.invoiceIndexRepo.upsertInvoiceIndexesBatch(invoiceIndexes);
 
-        // 3. Report lightweight local storage summary & cloud usage snapshot
+        // 4. On explicit manual sync in Stream 2, clean up any legacy invoiceIndexes / summaryMetrics on Cloud
+        let purgedLegacy = 0;
+        if (appMode === 'CLOUD_HYBRID' && user && !options?.silent) {
+          const purgeRes = await purgeOwnLegacyCloudInvoiceData(user.uid);
+          purgedLegacy = purgeRes.deletedDocs;
+        }
+
+        // 5. Report lightweight local storage summary & Cloud config usage snapshot (entities only!)
         const bd = await refreshLocalBreakdown();
         const usage = computeLocalPreparedCloudUsage({
           entities: entityRecords,
-          summaries: summaryRecords,
-          invoiceIndexes,
         });
         setCloudUsage(usage);
 
@@ -408,9 +419,12 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setSyncStatus('synced');
 
         if (!options?.silent) {
+          const gdtCount = entityRecords.filter((e) => Boolean(e.gdtSavedAccount)).length;
           notify(
             appMode === 'CLOUD_HYBRID'
-              ? `Đã đồng bộ số liệu nhẹ lên Cloud (${entityRecords.length} đơn vị, ${invoiceIndexes.length} chỉ mục HĐ). File gốc giữ 100% tại máy.`
+              ? `Đã đồng bộ ${entityRecords.length} cấu hình doanh nghiệp & ${gdtCount} tài khoản Thuế GDT lên Cloud${
+                  purgedLegacy > 0 ? ` (đã dọn ${purgedLegacy} chỉ mục/kỳ cũ khỏi Cloud)` : ''
+                }. Toàn bộ file & chỉ mục hóa đơn lưu 100% tại máy.`
               : `Đã cập nhật kho cục bộ IndexedDB (${entityRecords.length} đơn vị, ${bd.fileCount} file gốc).`
           );
         }
@@ -445,8 +459,7 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
       uiAppearance.brandName,
       uiAppearance.fontFamily,
       uiAppearance.fontSizePx,
-      user?.displayName,
-      user?.email,
+      user,
     ]
   );
 
@@ -470,41 +483,52 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [authReady, dataVersion, syncWorkspaceToActiveRepos]);
 
   /**
-   * Pulls lightweight Cloud entities into the signed-in user's isolated workspace (Stream 2 on a new device).
+   * Pulls company configurations, encrypted GDT login accounts, and proxy settings from Cloud (Stream 2).
+   * Invoice files, indexes, and ledger data remain strictly local on each machine.
    */
   const pullEntitiesFromCloud = useCallback(async (): Promise<number> => {
     if (appMode !== 'CLOUD_HYBRID' || !user) {
-      notify('Vui lòng đăng nhập Online (Luồng 2) để tải danh sách đơn vị từ Cloud.', 'error');
+      notify('Vui lòng đăng nhập Online (Luồng 2) để tải cấu hình doanh nghiệp & tài khoản Thuế từ Cloud.', 'error');
       return 0;
     }
     setSyncStatus('syncing');
     setSyncError(null);
     try {
-      const [cloudEntities, cloudSummaries, cloudIndexes] = await Promise.all([
+      const [cloudProfile, cloudEntities] = await Promise.all([
+        repos.profileRepo.getProfile(),
         repos.entityRepo.listEntities(),
-        repos.summaryRepo.listSummaries(),
-        repos.invoiceIndexRepo.listInvoiceIndexes(),
       ]);
+
+      // Restore GDT Proxy / Worker configuration if present on Cloud
+      const ds = cloudProfile?.defaultSettings;
+      if (ds && (ds.gdtProxyMode === 'BUILTIN_PROXY' || ds.gdtProxyMode === 'CUSTOM_PROXY')) {
+        await updateGdtProxyConfig({
+          mode: ds.gdtProxyMode,
+          customProxyUrl: ds.gdtCustomProxyUrl || '',
+        });
+      }
 
       const usage = computeLocalPreparedCloudUsage({
         entities: cloudEntities,
-        summaries: cloudSummaries,
-        invoiceIndexes: cloudIndexes,
       });
       setCloudUsage(usage);
 
       if (cloudEntities.length === 0) {
         setSyncStatus('synced');
-        notify('Chưa có đơn vị nào được lưu trên Cloud cho tài khoản này.', 'info');
+        notify('Chưa có cấu hình doanh nghiệp nào được lưu trên Cloud cho tài khoản này.', 'info');
         return 0;
       }
 
       const existingCompanies = await localSoKhoDb.ensureCompaniesInitialized();
       const existingById = new Map(existingCompanies.map((c) => [c.id, c]));
       const toSave: CompanyProfile[] = [];
+      let restoredGdtCount = 0;
 
       for (const ce of cloudEntities) {
         const existing = existingById.get(ce.id);
+        const restoredGdt = ce.gdtSavedAccount ?? existing?.gdtSavedAccount;
+        if (ce.gdtSavedAccount) restoredGdtCount += 1;
+
         const merged: CompanyProfile = existing
           ? {
               ...existing,
@@ -514,6 +538,7 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
               industryType: ce.nganhNghe || existing.industryType,
               vatMethod: ce.vatMethod || existing.vatMethod,
               vatFilingCycle: ce.vatFilingCycle || existing.vatFilingCycle,
+              vatOpeningDeductible: ce.vatOpeningDeductible ?? existing.vatOpeningDeductible,
               costingMethod: ce.costingMethod || existing.costingMethod,
               codePrefix: ce.codePrefix || existing.codePrefix,
               referenceLabel: ce.referenceLabel || existing.referenceLabel,
@@ -521,20 +546,25 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 ce.referencePatterns && ce.referencePatterns.length > 0
                   ? ce.referencePatterns
                   : existing.referencePatterns,
+              ...(restoredGdt ? { gdtSavedAccount: restoredGdt } : {}),
             }
-          : createDefaultCompany({
-              id: ce.id,
-              name: ce.tenDonVi,
-              mst: ce.mst,
-              address: ce.diaChi,
-              industryType: ce.nganhNghe,
-              vatMethod: ce.vatMethod || 'DEDUCTION',
-              vatFilingCycle: ce.vatFilingCycle || 'QUARTERLY',
-              costingMethod: ce.costingMethod || 'WEIGHTED_END',
-              codePrefix: ce.codePrefix,
-              referenceLabel: ce.referenceLabel,
-              referencePatterns: ce.referencePatterns,
-            });
+          : {
+              ...createDefaultCompany({
+                id: ce.id,
+                name: ce.tenDonVi,
+                mst: ce.mst,
+                address: ce.diaChi,
+                industryType: ce.nganhNghe,
+                vatMethod: ce.vatMethod || 'DEDUCTION',
+                vatFilingCycle: ce.vatFilingCycle || 'QUARTERLY',
+                vatOpeningDeductible: ce.vatOpeningDeductible,
+                costingMethod: ce.costingMethod || 'WEIGHTED_END',
+                codePrefix: ce.codePrefix,
+                referenceLabel: ce.referenceLabel,
+                referencePatterns: ce.referencePatterns,
+              }),
+              ...(restoredGdt ? { gdtSavedAccount: restoredGdt } : {}),
+            };
         toSave.push(merged);
       }
 
@@ -543,7 +573,7 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setSyncStatus('synced');
       setLastSyncedAt(new Date().toISOString());
       notify(
-        `Đã nạp ${toSave.length} đơn vị & ${cloudIndexes.length} chỉ mục hóa đơn từ Cloud (file hóa đơn gốc luôn giữ cục bộ tại từng máy).`
+        `Đã tải ${toSave.length} cấu hình doanh nghiệp & ${restoredGdtCount} tài khoản Thuế GDT từ Cloud (file & chỉ mục hóa đơn luôn lưu cục bộ tại máy).`
       );
       return toSave.length;
     } catch (err) {
@@ -551,14 +581,14 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? 'Đã vượt hạn mức miễn phí trong ngày của Firestore.'
         : err instanceof Error
         ? err.message
-        : 'Không thể tải dữ liệu từ Cloud.';
+        : 'Không thể tải cấu hình từ Cloud.';
       setSyncError(msg);
       setQuotaUpgradeUrl(isFirestoreQuotaError(err) ? getFirestoreQuotaUpgradeUrl() : null);
       setSyncStatus('error');
       notify(msg, 'error');
       return 0;
     }
-  }, [appMode, notify, refreshDataset, repos, user]);
+  }, [appMode, notify, refreshDataset, repos, updateGdtProxyConfig, user]);
 
   /**
    * Migrates Stream 1 (LOCAL_GUEST) data into the signed-in Stream 2 (CLOUD_HYBRID) account:

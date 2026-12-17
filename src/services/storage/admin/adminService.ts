@@ -21,6 +21,8 @@ import {
 } from 'firebase/firestore';
 import { db } from '../../../firebase/config';
 import { handleFirestoreError, OperationType } from '../../../firebase/errors';
+import { sanitizeGdtSavedAccount } from '../cloud/cloudRepositories';
+import { estimateFirestoreDocBytes } from '../cloud/numbersOnlyGuard';
 import {
   AllowedUserRecord,
   CloudUserDoc,
@@ -29,6 +31,7 @@ import {
   StorageEntityRecord,
   SummaryMetricRecord,
 } from '../types';
+import { GdtSavedAccount } from '../../../types/inventory';
 
 const PAGE_LIMIT = 400;
 const DELETE_BATCH_LIMIT = 300;
@@ -313,6 +316,7 @@ export const adminService = {
         diaChi: String(e.diaChi || ''),
         cheDoKeToan: String(e.cheDoKeToan || ''),
         nganhNghe: (e.nganhNghe || 'CUSTOM') as StorageEntityRecord['nganhNghe'],
+        gdtSavedAccount: sanitizeGdtSavedAccount(e.gdtSavedAccount as GdtSavedAccount | null | undefined),
         createdAt: tsToIsoOrNull(e.createdAt) || '',
         updatedAt: tsToIsoOrNull(e.updatedAt) || '',
       };
@@ -390,12 +394,17 @@ export const adminService = {
       }
     }
 
-    // Refresh usageSnapshot to zero/updated after cleanup
+    // Refresh usageSnapshot with accurate remaining counts & bytes after cleanup
     const [remEnt, remSum, remIdx] = await Promise.all([
       this.listUserSubcollectionDocs(uid, 'entities'),
       this.listUserSubcollectionDocs(uid, 'summaryMetrics'),
       this.listUserSubcollectionDocs(uid, 'invoiceIndexes'),
     ]);
+
+    let remBytes = 0;
+    for (const d of remEnt) remBytes += estimateFirestoreDocBytes(d.data());
+    for (const d of remSum) remBytes += estimateFirestoreDocBytes(d.data());
+    for (const d of remIdx) remBytes += estimateFirestoreDocBytes(d.data());
 
     const userPath = `users/${uid}`;
     try {
@@ -404,7 +413,7 @@ export const adminService = {
           entityCount: remEnt.length,
           summaryCount: remSum.length,
           invoiceIndexCount: remIdx.length,
-          estimatedBytes: 0,
+          estimatedBytes: remBytes,
           updatedAt: new Date().toISOString(),
         },
         updatedAt: serverTimestamp(),

@@ -1,4 +1,4 @@
-import { CostingMethod, IndustryType, VatFilingCycle, VatMethod } from '../../types/inventory';
+import { CostingMethod, GdtSavedAccount, IndustryType, VatFilingCycle, VatMethod } from '../../types/inventory';
 
 export const PRIMARY_ADMIN_EMAIL = 'thongbao.khaithue@gmail.com';
 export const LOCAL_GUEST_UID = 'LOCAL_GUEST';
@@ -49,10 +49,12 @@ export interface StorageEntityRecord {
   nganhNghe: IndustryType;
   vatMethod?: VatMethod;
   vatFilingCycle?: VatFilingCycle;
+  vatOpeningDeductible?: string;
   costingMethod?: CostingMethod;
   codePrefix?: string;
   referenceLabel?: string;
   referencePatterns?: string[];
+  gdtSavedAccount?: GdtSavedAccount | null;
   createdAt: string;
   updatedAt: string;
 }
