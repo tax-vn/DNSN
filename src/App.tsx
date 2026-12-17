@@ -206,9 +206,9 @@ const WorkspaceShell: React.FC = () => {
       <div className="flex-1 min-w-0 flex flex-col">
         <TopBar />
 
-        <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-5 lg:p-6 max-w-[1440px] w-full mx-auto">
           {showBackupReminder && (
-            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+            <div className="mb-4 rounded-lg border border-amber-200/90 bg-amber-50/80 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">{backupReminderReason}</span>
@@ -217,14 +217,14 @@ const WorkspaceShell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void exportJsonBackup('ALL')}
-                  className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700"
+                  className="h-7 px-3 rounded-md bg-amber-700 text-white font-medium hover:bg-amber-800 transition-colors"
                 >
                   Sao lưu JSON ngay
                 </button>
                 <button
                   type="button"
                   onClick={openLocalStorageModal}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-800 font-medium hover:bg-amber-100"
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-amber-300 bg-white text-amber-900 font-medium hover:bg-amber-100/70 transition-colors"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
                   Kho máy

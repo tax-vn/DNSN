@@ -75,17 +75,17 @@ if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedConfig);
   authInstance = getAuth(appInstance);
 
-  // Use experimentalAutoDetectLongPolling so Firestore connects reliably behind
-  // proxies/VPNs/iframes without multi-tab IndexedDB lease stalls (Dexie handles local persistence).
+  // Use experimentalForceLongPolling so Firestore connects immediately over standard HTTP
+  // behind proxies/VPNs/iframes without WebChannel startup timeouts that falsely report offline.
   try {
     dbInstance = resolvedConfig.firestoreDatabaseId
       ? initializeFirestore(
           appInstance,
-          { experimentalAutoDetectLongPolling: true },
+          { experimentalForceLongPolling: true },
           resolvedConfig.firestoreDatabaseId
         )
       : initializeFirestore(appInstance, {
-          experimentalAutoDetectLongPolling: true,
+          experimentalForceLongPolling: true,
         });
   } catch {
     dbInstance = resolvedConfig.firestoreDatabaseId
@@ -113,8 +113,7 @@ async function testConnection(): Promise<void> {
     await attempt();
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      // Retry once after a brief settle delay in case iframe transport is still negotiating long-polling
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 2500));
       try {
         await attempt();
       } catch (retryError) {

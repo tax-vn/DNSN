@@ -538,9 +538,20 @@ export const AdminDashboardModal: React.FC = () => {
                             </td>
                             <td className="px-4 py-2.5 text-right whitespace-nowrap">
                               {isPrimary ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-medium px-2 py-1 rounded-md bg-amber-50 border border-amber-200">
-                                  <Lock className="w-3 h-3" /> Được bảo vệ cứng
-                                </span>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEdit(item)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100"
+                                    title="Chỉnh sửa hạn mức Cloud và ghi chú (vai trò & trạng thái luôn được bảo vệ cứng)"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    Sửa
+                                  </button>
+                                  <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-medium px-2 py-1 rounded-md bg-amber-50 border border-amber-200">
+                                    <Lock className="w-3 h-3" /> Bảo vệ cứng
+                                  </span>
+                                </div>
                               ) : confirmDeleteEmail === item.email ? (
                                 <span className="inline-flex items-center gap-1.5">
                                   <button

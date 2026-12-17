@@ -2844,11 +2844,11 @@ export const TaxInvoicesView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Top Acquisition Card: Online GDT vs Offline XML/ZIP */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+      <section className="bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+        <div className="px-5 py-3 border-b border-slate-200/80 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg self-start">
             <button
               type="button"
               onClick={() => setSourceTab('GDT_ONLINE')}
@@ -2873,7 +2873,7 @@ export const TaxInvoicesView: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
             <span className="text-xs text-slate-500 hidden lg:inline">
               Trung chuyển:{' '}
               <span className="font-medium text-slate-800">
@@ -2883,7 +2883,7 @@ export const TaxInvoicesView: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowProxyModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap"
             >
               <Settings2 className="w-3.5 h-3.5 text-slate-500" />
               Cấu hình Proxy / Worker
@@ -2939,8 +2939,10 @@ export const TaxInvoicesView: React.FC = () => {
                           Chưa kết nối · Lỗi lúc <span className="num">{lastAuthFailure.time}</span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-                          <span className="w-2 h-2 rounded-full bg-slate-300" aria-hidden="true" />
+                        <span className="text-xs text-slate-400">
+                          <span aria-hidden="true" className="mr-1.5">
+                            ·
+                          </span>
                           Chưa kết nối phiên Thuế
                         </span>
                       )}
@@ -3183,7 +3185,7 @@ export const TaxInvoicesView: React.FC = () => {
 
                 {/* Save & encrypted backup options (shown when no saved account yet or user clicks "Đổi mật khẩu / PIN") */}
                 {(credStatus === 'NONE' || editingSavedCred) && (
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-3">
+                  <div className="pt-3.5 border-t border-slate-100 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
                         <input
@@ -3200,7 +3202,7 @@ export const TaxInvoicesView: React.FC = () => {
                     </div>
 
                     {saveCredentials && (
-                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                         <div className="flex items-center gap-2">
                           <label className="text-xs text-slate-600 whitespace-nowrap">
                             Mã PIN bảo vệ bản sao lưu:
@@ -3211,10 +3213,10 @@ export const TaxInvoicesView: React.FC = () => {
                             onChange={(e) => setBackupPin(e.target.value)}
                             placeholder="Đặt PIN ≥ 4 ký tự..."
                             autoComplete="new-password"
-                            className="w-44 text-xs bg-white border border-slate-300 rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                            className="w-44 h-8 text-xs bg-white border border-slate-300 rounded-md px-2.5 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                           />
                         </div>
-                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={rememberOnDevice}
@@ -3227,9 +3229,9 @@ export const TaxInvoicesView: React.FC = () => {
                           type="button"
                           disabled={savingCred || !username.trim() || !password || backupPin.trim().length < 4}
                           onClick={() => void handleSaveCredentialsOnly()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-300 rounded-md hover:bg-blue-50 disabled:opacity-40 ml-auto"
+                          className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 ml-auto transition-colors whitespace-nowrap"
                         >
-                          <Save className="w-3.5 h-3.5" />
+                          <Save className="w-3.5 h-3.5 text-slate-500" />
                           {savingCred ? 'Đang lưu...' : 'Lưu tài khoản ngay'}
                         </button>
                       </div>
@@ -3469,7 +3471,7 @@ export const TaxInvoicesView: React.FC = () => {
                       value={fetchScope}
                       disabled={fetching}
                       onChange={(e) => setFetchScope(e.target.value as FetchScope)}
-                      className="w-full text-xs border border-slate-300 rounded-md px-2.5 py-2 bg-white"
+                      className="w-full h-9 text-xs border border-slate-300 rounded-md px-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                     >
                       <option value="BOTH">Cả Mua vào &amp; Bán ra</option>
                       <option value="PURCHASE">Chỉ Hóa đơn Mua vào</option>
@@ -3486,7 +3488,7 @@ export const TaxInvoicesView: React.FC = () => {
                         setFetchPeriodMode('CUSTOM');
                         setFromDate(e.target.value);
                       }}
-                      className="w-full text-xs num border border-slate-300 rounded-md px-2.5 py-2"
+                      className="w-full h-9 text-xs num border border-slate-300 rounded-md px-2.5 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                     />
                   </div>
                   <div className="md:col-span-3">
@@ -3499,7 +3501,7 @@ export const TaxInvoicesView: React.FC = () => {
                         setFetchPeriodMode('CUSTOM');
                         setToDate(e.target.value);
                       }}
-                      className="w-full text-xs num border border-slate-300 rounded-md px-2.5 py-2"
+                      className="w-full h-9 text-xs num border border-slate-300 rounded-md px-2.5 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                     />
                   </div>
                   <div className="md:col-span-3 flex items-center gap-2">
@@ -3508,7 +3510,7 @@ export const TaxInvoicesView: React.FC = () => {
                         type="button"
                         disabled={loggingIn || solvingCaptcha || (!includeStandard && !includeSco)}
                         onClick={() => void handleFetchFromGdt()}
-                        className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                        className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
                         {loggingIn ? 'Đang xác thực...' : 'Tải hóa đơn từ Thuế'}
@@ -3517,7 +3519,7 @@ export const TaxInvoicesView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => abortControllerRef.current?.abort()}
-                        className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap"
+                        className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 whitespace-nowrap transition-colors"
                       >
                         <Square className="w-3.5 h-3.5" />
                         Dừng tải
@@ -3526,99 +3528,100 @@ export const TaxInvoicesView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Invoice Source Type Checkboxes (Standard vs POS) + Automatic Full-Archive Summary */}
-                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                    <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
-                      <input
-                        type="checkbox"
-                        checked={includeStandard}
-                        disabled={fetching}
-                        onChange={(e) => setIncludeStandard(e.target.checked)}
-                        className="rounded border-slate-300"
-                      />
-                      Hóa đơn điện tử thông thường
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={includeSco}
-                        disabled={fetching}
-                        onChange={(e) => setIncludeSco(e.target.checked)}
-                        className="rounded border-slate-300"
-                      />
-                      <span>
-                        Hóa đơn khởi tạo từ máy tính tiền (POS){' '}
-                        <span className="text-[11px] text-amber-700">
-                          — thường chậm, có thể bỏ chọn để tải riêng sau
+                {/* Unified Footer Strip: Invoice Source Options + Auto-archive Folder Path (single elevation, no nested cards) */}
+                <div className="pt-3 border-t border-slate-100 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={includeStandard}
+                          disabled={fetching}
+                          onChange={(e) => setIncludeStandard(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        Hóa đơn điện tử thông thường
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={includeSco}
+                          disabled={fetching}
+                          onChange={(e) => setIncludeSco(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>
+                          Hóa đơn khởi tạo từ máy tính tiền (POS){' '}
+                          <span className="text-[11px] text-amber-700">
+                            — thường chậm, có thể bỏ chọn để tải riêng sau
+                          </span>
                         </span>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                      <span>
+                        Tự động tải trọn bộ:{' '}
+                        <strong className="font-medium text-slate-700">
+                          Chi tiết dòng · XML gốc · Bảng kê Excel GDT · PDF A4 (Chữ ký số)
+                        </strong>
                       </span>
-                    </label>
+                      {plannedChunks.length > 1 && (
+                        <span className="text-blue-700 font-medium whitespace-nowrap">
+                          · Tự tách <span className="num">{plannedChunks.length}</span> đợt theo tháng
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
-                    <span>
-                      Tự động tải trọn bộ:{' '}
-                      <strong className="text-slate-800">
-                        Chi tiết dòng · XML gốc · Bảng kê Excel GDT · Tự xuất PDF A4 (Chữ ký số)
-                      </strong>
-                    </span>
-                    {plannedChunks.length > 1 && (
-                      <span className="text-blue-700 font-medium whitespace-nowrap">
-                        · Tự tách <span className="num">{plannedChunks.length}</span> đợt theo tháng
-                      </span>
-                    )}
-                  </div>
-                </div>
 
-                {/* Auto-archive destination strip inside local Backup Folder (<BackupFolder>/<MST_DN>/) */}
-                <div className="px-3 py-2 rounded-lg border border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                    <FolderOpen
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        backupFolderName && backupPermissionState === 'granted'
-                          ? 'text-emerald-600'
-                          : 'text-slate-400'
-                      }`}
-                    />
-                    {backupFolderName ? (
-                      <>
-                        <span className="font-medium text-slate-700">Thư mục lưu file Thuế:</span>
-                        <span className="num font-semibold text-slate-900">
-                          {backupFolderName}/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <FolderOpen
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          backupFolderName && backupPermissionState === 'granted'
+                            ? 'text-emerald-600'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                      {backupFolderName ? (
+                        <>
+                          <span className="font-medium text-slate-600">Thư mục lưu file Thuế:</span>
+                          <span className="num font-semibold text-slate-800">
+                            {backupFolderName}/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
+                          </span>
+                          <span className="text-slate-400">
+                            (XML_MuaVao · XML_BanRa · PDF_MuaVao · PDF_BanRa · Mau04_TBSS · BangKe_Excel)
+                          </span>
+                        </>
+                      ) : (
+                        <span>
+                          Chưa gắn thư mục sao lưu — file XML, PDF, Mẫu 04/SS &amp; Excel bảng kê sẽ tự lưu vào{' '}
+                          <span className="num font-medium text-slate-700">
+                            &lt;Thư mục sao lưu&gt;/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
+                          </span>{' '}
+                          sau khi chọn thư mục.
                         </span>
-                        <span className="text-slate-500">
-                          (XML_MuaVao · XML_BanRa · PDF_MuaVao · PDF_BanRa · Mau04_TBSS · BangKe_Excel)
-                        </span>
-                      </>
-                    ) : (
-                      <span>
-                        Chưa gắn thư mục sao lưu — file XML, PDF, Mẫu 04/SS &amp; Excel bảng kê sẽ tự lưu vào{' '}
-                        <span className="num font-medium text-slate-800">
-                          &lt;Thư mục sao lưu&gt;/{sanitizeCompanyFolderName(dataset.company.mst, dataset.company.name)}/
-                        </span>{' '}
-                        sau khi chọn thư mục.
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {backupFolderName && backupPermissionState === 'prompt' && directoryPickerSupported && (
-                      <button
-                        type="button"
-                        onClick={() => void reconnectBackupFolderPermission(false)}
-                        className="px-2 py-0.5 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 whitespace-nowrap"
-                      >
-                        Cấp quyền ghi thư mục
-                      </button>
-                    )}
-                    {!backupFolderName && directoryPickerSupported && (
-                      <button
-                        type="button"
-                        onClick={() => void selectBackupFolder(false)}
-                        className="px-2 py-0.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 whitespace-nowrap"
-                      >
-                        Chọn thư mục sao lưu
-                      </button>
-                    )}
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {backupFolderName && backupPermissionState === 'prompt' && directoryPickerSupported && (
+                        <button
+                          type="button"
+                          onClick={() => void reconnectBackupFolderPermission(false)}
+                          className="px-2 py-0.5 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 whitespace-nowrap"
+                        >
+                          Cấp quyền ghi thư mục
+                        </button>
+                      )}
+                      {!backupFolderName && directoryPickerSupported && (
+                        <button
+                          type="button"
+                          onClick={() => void selectBackupFolder(false)}
+                          className="px-2 py-0.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 whitespace-nowrap"
+                        >
+                          Chọn thư mục sao lưu
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -3739,73 +3742,79 @@ export const TaxInvoicesView: React.FC = () => {
 
       {/* 4-Column Summary Strip (Strictly separating Mua vào vs Bán ra) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
           <div className="text-xs font-medium text-slate-500">Hóa đơn hợp lệ (trên Thuế / XML)</div>
           <div className="mt-2 flex items-baseline gap-2.5 flex-wrap">
-            <span className="text-2xl font-semibold text-slate-900 num">{summary.validCount}</span>
+            <span className="text-[22px] font-bold tracking-tight text-slate-900 num">{summary.validCount}</span>
             <span className="text-xs text-slate-500 num">
-              Mua: <strong className="text-slate-700">{summary.purchaseCount}</strong> · Bán:{' '}
-              <strong className="text-slate-700">{summary.saleCount}</strong>
+              Mua: <strong className="font-semibold text-slate-700">{summary.purchaseCount}</strong> · Bán:{' '}
+              <strong className="font-semibold text-slate-700">{summary.saleCount}</strong>
             </span>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
             <span>Thay thế / ĐC:</span>
             <span className="num font-medium text-amber-700">{summary.warningCount}</span>
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="text-slate-300">
+              ·
+            </span>
             <span>Đã hủy lọc bỏ:</span>
             <span className="num font-medium text-red-600">{summary.cancelledCount}</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
             <span>Mua vào · Tiền hàng chưa thuế</span>
             <span className="num text-slate-400">{summary.purchaseCount} HĐ</span>
           </div>
-          <div className="mt-2 text-2xl font-semibold text-slate-900 num">
+          <div className="mt-2 text-[22px] font-bold tracking-tight text-slate-900 num">
             {formatVND(summary.purchaseAmount)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center justify-between gap-2">
+          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>Thuế GTGT đầu vào:</span>
             <span className="num font-semibold text-blue-700">{formatVND(summary.purchaseTax)} đ</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
             <span>Bán ra · Tiền hàng chưa thuế</span>
             <span className="num text-slate-400">{summary.saleCount} HĐ</span>
           </div>
-          <div className="mt-2 text-2xl font-semibold text-slate-900 num">
+          <div className="mt-2 text-[22px] font-bold tracking-tight text-slate-900 num">
             {formatVND(summary.saleAmount)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center justify-between gap-2">
+          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>Thuế GTGT đầu ra:</span>
             <span className="num font-semibold text-emerald-700">{formatVND(summary.saleTax)} đ</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
           <div className="text-xs font-medium text-slate-500">Đối chiếu với Sổ hiện tại</div>
-          <div className="mt-2 flex items-baseline gap-3">
-            <div>
-              <span className="text-2xl font-semibold text-blue-700 num">{summary.notInWarehouseCount}</span>
-              <span className="text-xs text-slate-500 ml-1">chưa ghi sổ</span>
-            </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-[22px] font-bold tracking-tight text-blue-700 num">
+              {summary.notInWarehouseCount}
+            </span>
+            <span className="text-xs text-slate-500">chưa ghi sổ</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
             <span>Khớp:</span>
             <span className="num font-medium text-emerald-700">{summary.matchedCount}</span>
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="text-slate-300">
+              ·
+            </span>
             <span>Lệch:</span>
             <span className={`num font-medium ${summary.mismatchCount > 0 ? 'text-amber-700' : 'text-slate-600'}`}>
               {summary.mismatchCount}
             </span>
             {summary.cancelledInWarehouseCount > 0 && (
               <>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
                 <span className="text-red-600 font-semibold num">
                   {summary.cancelledInWarehouseCount} HĐ hủy còn trong sổ!
                 </span>
@@ -3816,14 +3825,14 @@ export const TaxInvoicesView: React.FC = () => {
       </div>
 
       {/* Main Tax Invoice Table & Detailed Classification Tab */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        {/* Top Segmented Tab Switcher: Summary List vs Detailed Invoice Classification */}
-        <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+        {/* Consolidated Top Bar: View Tabs (left) + Time Period Filter (right) */}
+        <div className="px-5 py-3 border-b border-slate-200/80 bg-slate-50/50 flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-lg">
             <button
               type="button"
               onClick={() => setTableViewTab('SUMMARY')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 tableViewTab === 'SUMMARY'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -3835,7 +3844,7 @@ export const TaxInvoicesView: React.FC = () => {
             <button
               type="button"
               onClick={() => setTableViewTab('DETAILS')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 tableViewTab === 'DETAILS'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -3845,168 +3854,163 @@ export const TaxInvoicesView: React.FC = () => {
               Chi tiết hóa đơn &amp; Phân loại Kho / Chi phí ({detailTabStats.totalLines} dòng)
             </button>
           </div>
-        </div>
 
-        {/* Filter & Batch Action Bar */}
-        <div className="px-5 py-3.5 border-b border-slate-200 space-y-3">
-          {/* Time Filter Strip (Month / Quarter / Year) */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-slate-100">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                Lọc hóa đơn theo thời gian:
-              </span>
-              <div className="inline-flex items-center bg-slate-100 rounded-md p-0.5">
-                {(
-                  [
-                    { id: 'ALL', label: 'Tất cả' },
-                    { id: 'MONTH', label: 'Tháng' },
-                    { id: 'QUARTER', label: 'Quý' },
-                    { id: 'YEAR', label: 'Năm' },
-                  ] as const
-                ).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => setTablePeriodMode(mode.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                      tablePeriodMode === mode.id
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                ))}
-              </div>
-
-              {tablePeriodMode === 'MONTH' && (
-                <select
-                  aria-label="Lọc theo tháng"
-                  value={tableMonth}
-                  onChange={(e) => setTableMonth(Number(e.target.value))}
-                  className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white num"
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1 text-slate-500">
+              <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              <span className="hidden xl:inline">Thời gian:</span>
+            </span>
+            <div className="inline-flex items-center bg-slate-200/60 rounded-md p-0.5">
+              {(
+                [
+                  { id: 'ALL', label: 'Tất cả' },
+                  { id: 'MONTH', label: 'Tháng' },
+                  { id: 'QUARTER', label: 'Quý' },
+                  { id: 'YEAR', label: 'Năm' },
+                ] as const
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setTablePeriodMode(mode.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                    tablePeriodMode === mode.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
-                    <option key={m} value={m}>
-                      Tháng {String(m).padStart(2, '0')}
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+
+            {tablePeriodMode === 'MONTH' && (
+              <select
+                aria-label="Lọc theo tháng"
+                value={tableMonth}
+                onChange={(e) => setTableMonth(Number(e.target.value))}
+                className="h-7 text-xs border border-slate-200 rounded-md px-2 bg-white num"
+              >
+                {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                  <option key={m} value={m}>
+                    Tháng {String(m).padStart(2, '0')}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {tablePeriodMode === 'QUARTER' && (
+              <select
+                aria-label="Lọc theo quý"
+                value={tableQuarter}
+                onChange={(e) => setTableQuarter(Number(e.target.value))}
+                className="h-7 text-xs border border-slate-200 rounded-md px-2 bg-white"
+              >
+                <option value={1}>Quý I (T1–T3)</option>
+                <option value={2}>Quý II (T4–T6)</option>
+                <option value={3}>Quý III (T7–T9)</option>
+                <option value={4}>Quý IV (T10–T12)</option>
+              </select>
+            )}
+
+            {tablePeriodMode !== 'ALL' && (
+              <>
+                <select
+                  aria-label="Lọc theo năm"
+                  value={tableYear}
+                  onChange={(e) => setTableYear(Number(e.target.value))}
+                  className="h-7 text-xs border border-slate-200 rounded-md px-2 bg-white num"
+                >
+                  {availableYears.map((y) => (
+                    <option key={y} value={y}>
+                      Năm {y}
                     </option>
                   ))}
                 </select>
-              )}
-
-              {tablePeriodMode === 'QUARTER' && (
-                <select
-                  aria-label="Lọc theo quý"
-                  value={tableQuarter}
-                  onChange={(e) => setTableQuarter(Number(e.target.value))}
-                  className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white"
-                >
-                  <option value={1}>Quý I (T1–T3)</option>
-                  <option value={2}>Quý II (T4–T6)</option>
-                  <option value={3}>Quý III (T7–T9)</option>
-                  <option value={4}>Quý IV (T10–T12)</option>
-                </select>
-              )}
-
-              {tablePeriodMode !== 'ALL' && (
-                <>
-                  <select
-                    aria-label="Lọc theo năm"
-                    value={tableYear}
-                    onChange={(e) => setTableYear(Number(e.target.value))}
-                    className="text-xs border border-slate-300 rounded-md px-2.5 py-1 bg-white num"
-                  >
-                    {availableYears.map((y) => (
-                      <option key={y} value={y}>
-                        Năm {y}
-                      </option>
-                    ))}
-                  </select>
-                  {tablePeriodRange && (
-                    <span className="text-[11px] text-slate-500 num">
-                      ({formatDisplayDate(tablePeriodRange.from)} – {formatDisplayDate(tablePeriodRange.to)})
-                    </span>
-                  )}
-                </>
-              )}
-            </div>
+                {tablePeriodRange && (
+                  <span className="text-[11px] text-slate-500 num hidden 2xl:inline">
+                    ({formatDisplayDate(tablePeriodRange.from)} – {formatDisplayDate(tablePeriodRange.to)})
+                  </span>
+                )}
+              </>
+            )}
 
             {taxInvoices.length > 0 && (
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="text-xs font-medium text-slate-500 hover:text-red-600 whitespace-nowrap"
+                className="ml-1 text-xs font-medium text-slate-400 hover:text-red-600 transition-colors whitespace-nowrap"
               >
-                Xóa toàn bộ danh sách ({taxInvoices.length})
+                Xóa tất cả ({taxInvoices.length})
               </button>
             )}
           </div>
+        </div>
 
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Tìm MST, đối tác, ký hiệu, số HĐ..."
-                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-60 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                />
-              </div>
-
-              <select
-                aria-label="Lọc loại hóa đơn"
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value as 'ALL' | InvoiceType)}
-                className="text-xs border border-slate-300 rounded-md px-2.5 py-1.5 bg-white"
-              >
-                <option value="ALL">Tất cả loại HĐ</option>
-                <option value="PURCHASE">Hóa đơn Mua vào</option>
-                <option value="SALE">Hóa đơn Bán ra</option>
-              </select>
-
-              <select
-                aria-label="Lọc trạng thái đối chiếu sổ kho"
-                value={reconcileFilter}
-                onChange={(e) => setReconcileFilter(e.target.value as 'ALL' | TaxReconcileStatus)}
-                className="text-xs border border-slate-300 rounded-md px-2.5 py-1.5 bg-white"
-              >
-                <option value="ALL">Tất cả đối chiếu kho</option>
-                <option value="NOT_IN_WAREHOUSE">Chưa nhập vào kho</option>
-                <option value="MATCHED">Đã khớp sổ kho</option>
-                <option value="MISMATCH_AMOUNT">Lệch tiền / thuế với kho</option>
-                <option value="CANCELLED_ON_TAX_IN_WAREHOUSE">Cảnh báo: Đã hủy trên Thuế nhưng còn trong kho</option>
-              </select>
-
-              <select
-                aria-label="Lọc trạng thái trên Tổng cục Thuế"
-                value={gdtStatusFilter}
-                onChange={(e) => setGdtStatusFilter(e.target.value as 'ALL' | 'VALID' | 'WARNING' | 'CANCELLED')}
-                className="text-xs border border-slate-300 rounded-md px-2.5 py-1.5 bg-white"
-              >
-                <option value="ALL">Mọi trạng thái GDT</option>
-                <option value="VALID">Chỉ hóa đơn hợp lệ</option>
-                <option value="WARNING">Thay thế / Điều chỉnh</option>
-                <option value="CANCELLED">Đã bị hủy</option>
-              </select>
-
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer ml-1">
-                <input
-                  type="checkbox"
-                  checked={showCancelledRows}
-                  onChange={(e) => setShowCancelledRows(e.target.checked)}
-                  className="rounded border-slate-300"
-                />
-                Hiện HĐ đã hủy ({summary.cancelledCount})
-              </label>
+        {/* Filter & Batch Action Bar */}
+        <div className="px-5 py-3 border-b border-slate-200/80 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm MST, đối tác, ký hiệu, số HĐ..."
+                className="pl-8 pr-3 h-8 text-xs border border-slate-200 rounded-md w-60 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
             </div>
+
+            <select
+              aria-label="Lọc loại hóa đơn"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as 'ALL' | InvoiceType)}
+              className="h-8 text-xs border border-slate-200 rounded-md px-2.5 bg-white text-slate-700"
+            >
+              <option value="ALL">Tất cả loại HĐ</option>
+              <option value="PURCHASE">Hóa đơn Mua vào</option>
+              <option value="SALE">Hóa đơn Bán ra</option>
+            </select>
+
+            <select
+              aria-label="Lọc trạng thái đối chiếu sổ kho"
+              value={reconcileFilter}
+              onChange={(e) => setReconcileFilter(e.target.value as 'ALL' | TaxReconcileStatus)}
+              className="h-8 text-xs border border-slate-200 rounded-md px-2.5 bg-white text-slate-700"
+            >
+              <option value="ALL">Tất cả đối chiếu kho</option>
+              <option value="NOT_IN_WAREHOUSE">Chưa nhập vào kho</option>
+              <option value="MATCHED">Đã khớp sổ kho</option>
+              <option value="MISMATCH_AMOUNT">Lệch tiền / thuế với kho</option>
+              <option value="CANCELLED_ON_TAX_IN_WAREHOUSE">Cảnh báo: Đã hủy trên Thuế nhưng còn trong kho</option>
+            </select>
+
+            <select
+              aria-label="Lọc trạng thái trên Tổng cục Thuế"
+              value={gdtStatusFilter}
+              onChange={(e) => setGdtStatusFilter(e.target.value as 'ALL' | 'VALID' | 'WARNING' | 'CANCELLED')}
+              className="h-8 text-xs border border-slate-200 rounded-md px-2.5 bg-white text-slate-700"
+            >
+              <option value="ALL">Mọi trạng thái GDT</option>
+              <option value="VALID">Chỉ hóa đơn hợp lệ</option>
+              <option value="WARNING">Thay thế / Điều chỉnh</option>
+              <option value="CANCELLED">Đã bị hủy</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer ml-1">
+              <input
+                type="checkbox"
+                checked={showCancelledRows}
+                onChange={(e) => setShowCancelledRows(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Hiện HĐ đã hủy ({summary.cancelledCount})
+            </label>
           </div>
 
           {/* Batch operations toolbar */}
           <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="text-xs text-slate-600">
+            <div className="text-xs text-slate-500">
               Đang hiển thị <span className="num font-semibold text-slate-900">{filteredItems.length}</span> hóa đơn
               {selectedIds.size > 0 && (
                 <>
@@ -4022,7 +4026,7 @@ export const TaxInvoicesView: React.FC = () => {
                 disabled={busyAction || filteredItems.length === 0}
                 onClick={() => void handleDownloadXmlZip()}
                 title="Tên file tự động: Ngày_KýHiệu_SốHĐ_MSTNgườiBán (Mua vào) hoặc MSTNgườiMua (Bán ra)"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 disabled:opacity-40 whitespace-nowrap transition-colors"
               >
                 <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
                 {busyAction && busyActionLabel?.includes('XML')
@@ -4037,9 +4041,9 @@ export const TaxInvoicesView: React.FC = () => {
                 disabled={busyAction || a4Exporting || filteredItems.length === 0}
                 onClick={() => setShowBatchA4PdfModal(true)}
                 title="Xuất bản hàng loạt file PDF khổ A4 chuẩn tiếng Việt có hình ảnh chữ ký số hợp lệ (tách từng file hoặc gộp 1 file nhiều trang để in)"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 disabled:opacity-40 whitespace-nowrap transition-colors"
               >
-                <FileText className="w-3.5 h-3.5 text-indigo-700" />
+                <FileText className="w-3.5 h-3.5 text-indigo-600" />
                 Xuất PDF A4 (Chữ ký số)
               </button>
 
@@ -4052,9 +4056,9 @@ export const TaxInvoicesView: React.FC = () => {
                     disabled={busyAction || filteredItems.length === 0}
                     onClick={() => void handleDownloadNotice04Batch()}
                     title="Tra cứu & tải Thông báo Mẫu 04/SS-HĐĐT thật trên cổng Tổng cục Thuế (không tự sinh file nếu GDT không có)"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 disabled:opacity-40 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 disabled:opacity-40 whitespace-nowrap transition-colors"
                   >
-                    <FileWarning className="w-3.5 h-3.5 text-amber-700" />
+                    <FileWarning className="w-3.5 h-3.5 text-amber-600" />
                     {busyAction && busyActionLabel?.includes('04/SS')
                       ? busyActionLabel
                       : flagged > 0 && selectedIds.size === 0
@@ -4068,9 +4072,9 @@ export const TaxInvoicesView: React.FC = () => {
                 type="button"
                 disabled={busyAction || filteredItems.length === 0}
                 onClick={() => void handleExportExcel()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 disabled:opacity-40 whitespace-nowrap transition-colors"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                 {busyAction &&
                 busyActionLabel &&
                 !busyActionLabel.includes('XML') &&
@@ -4085,7 +4089,7 @@ export const TaxInvoicesView: React.FC = () => {
                   type="button"
                   disabled={busyAction || filteredItems.length === 0}
                   onClick={() => handlePushToWarehouse(typeFilter !== 'ALL' ? typeFilter : undefined)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap transition-colors"
                 >
                   Đẩy vào Nhập kho
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -4096,7 +4100,7 @@ export const TaxInvoicesView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleDeleteSelected()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md whitespace-nowrap"
+                  className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md whitespace-nowrap transition-colors"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Xóa ({selectedIds.size})
