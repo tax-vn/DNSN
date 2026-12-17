@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
-  ArrowUpFromLine,
   Cloud,
   Database,
   Download,
@@ -22,7 +21,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useStorage } from '../contexts/StorageContext';
 import * as localSoKhoDb from '../db/indexedDb';
 import { localFileService } from '../services/storage/local/localFileService';
-import { LOCAL_GUEST_UID, LocalInvoiceFileRecord, LocalInvoiceFileType } from '../services/storage/types';
+import { LocalInvoiceFileRecord, LocalInvoiceFileType } from '../services/storage/types';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -53,11 +52,9 @@ export const LocalStorageModal: React.FC = () => {
     repos,
     localBreakdown,
     cloudUsage,
-    isMigrating,
     localStorageModalOpen,
     closeLocalStorageModal,
     refreshLocalBreakdown,
-    migrateGuestDataToCloud,
     seedSampleDemoData,
     openAuthModal,
   } = useStorage();
@@ -68,24 +65,17 @@ export const LocalStorageModal: React.FC = () => {
   const [typeFilter, setTypeFilter] = useState<'ALL' | LocalInvoiceFileType>('ALL');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [seeding, setSeeding] = useState(false);
-  const [guestFileCount, setGuestFileCount] = useState(0);
 
   const loadFiles = useCallback(async () => {
     setLoadingFiles(true);
     try {
-      const [list, guestSummary] = await Promise.all([
-        localFileService.listFilesByOwner(activeOwnerUid),
-        appMode === 'CLOUD_HYBRID'
-          ? localFileService.getLocalStorageSummary(LOCAL_GUEST_UID)
-          : Promise.resolve({ fileCount: 0, totalBytes: 0, lastReportedAt: '' }),
-      ]);
+      const list = await localFileService.listFilesByOwner(activeOwnerUid);
       setFiles(list);
-      setGuestFileCount(guestSummary.fileCount);
       await refreshLocalBreakdown();
     } finally {
       setLoadingFiles(false);
     }
-  }, [activeOwnerUid, appMode, refreshLocalBreakdown]);
+  }, [activeOwnerUid, refreshLocalBreakdown]);
 
   useEffect(() => {
     if (localStorageModalOpen) {
@@ -182,20 +172,11 @@ export const LocalStorageModal: React.FC = () => {
     }
   };
 
-  const handleMigrateGuest = async () => {
-    try {
-      await migrateGuestDataToCloud();
-      await loadFiles();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không thể chuyển dữ liệu cục bộ.', 'error');
-    }
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !isMigrating && !seeding) closeLocalStorageModal();
+        if (e.target === e.currentTarget && !seeding) closeLocalStorageModal();
       }}
     >
       <div className="w-full max-w-4xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]">
@@ -312,7 +293,7 @@ export const LocalStorageModal: React.FC = () => {
               {seeding ? 'Đang tạo dữ liệu mẫu...' : 'Tạo dữ liệu mẫu dùng thử'}
             </button>
 
-            {appMode === 'LOCAL_ALL' ? (
+            {appMode === 'LOCAL_ALL' && (
               <button
                 type="button"
                 onClick={() => {
@@ -323,21 +304,6 @@ export const LocalStorageModal: React.FC = () => {
               >
                 <Cloud className="w-3.5 h-3.5" />
                 Đăng nhập Online (Email) để đồng bộ cấu hình &amp; TK Thuế
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={isMigrating}
-                onClick={() => void handleMigrateGuest()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100 disabled:opacity-60"
-                title="Sao chép dữ liệu từ Luồng 1 (Khách) sang tài khoản Online hiện tại"
-              >
-                <ArrowUpFromLine className="w-3.5 h-3.5" />
-                {isMigrating
-                  ? 'Đang chuyển dữ liệu...'
-                  : `Chuyển dữ liệu cục bộ lên tài khoản Online${
-                      guestFileCount > 0 ? ` (${guestFileCount} file gốc)` : ''
-                    }`}
               </button>
             )}
 

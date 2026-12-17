@@ -35,7 +35,6 @@ interface StorageContextValue {
   userRole: UserRole;
   isPrimaryAdmin: boolean;
   repos: IStorageRepositories;
-  isMigrating: boolean;
   syncStatus: DualSyncStatus;
   lastSyncedAt: string | null;
   syncError: string | null;
@@ -50,7 +49,6 @@ interface StorageContextValue {
   refreshLocalBreakdown: () => Promise<LocalStorageBreakdown>;
   syncWorkspaceToActiveRepos: (options?: { silent?: boolean }) => Promise<boolean>;
   pullEntitiesFromCloud: (options?: { silent?: boolean }) => Promise<number>;
-  migrateGuestDataToCloud: () => Promise<{ entities: number; indexes: number; localFiles: number }>;
   seedSampleDemoData: () => Promise<void>;
   // Dual-Mode UI Modal controls
   authModalOpen: boolean;
@@ -305,7 +303,6 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return createLocalRepositories(LOCAL_GUEST_UID);
   }, [appMode, user]);
 
-  const [isMigrating, setIsMigrating] = useState(false);
   const [syncStatus, setSyncStatus] = useState<DualSyncStatus>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -326,14 +323,11 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const syncBusyRef = useRef(false);
   const resyncRequestedRef = useRef(false);
+  const pendingSyncWhileLockedRef = useRef(false);
   const debounceRef = useRef<number | null>(null);
   const hydratedUidRef = useRef<string | null>(null);
   const legacyPurgedUidRef = useRef<string | null>(null);
   const gdtLockedRef = useRef(Boolean(gdtDownloadLock?.active));
-
-  useEffect(() => {
-    gdtLockedRef.current = Boolean(gdtDownloadLock?.active);
-  }, [gdtDownloadLock?.active]);
 
   // Reset transient cloud/local breakdown state when switching ownerUid
   useEffect(() => {
@@ -342,9 +336,11 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
       debounceRef.current = null;
     }
     resyncRequestedRef.current = false;
+    pendingSyncWhileLockedRef.current = false;
     hydratedUidRef.current = null;
     legacyPurgedUidRef.current = null;
     setSyncStatus('idle');
+    setLastSyncedAt(null);
     setSyncError(null);
     setQuotaUpgradeUrl(null);
     setCloudUsage(null);
@@ -518,17 +514,33 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ]
   );
 
-  // Fast debounced background auto-sync on data/company changes (1.2s so deletions mirror to Cloud promptly)
+  // Track GDT download lock and automatically flush any change that happened while downloading
   useEffect(() => {
-    if (!authReady || appLoading || dataVersion <= 0 || gdtLockedRef.current) return;
+    const locked = Boolean(gdtDownloadLock?.active);
+    gdtLockedRef.current = locked;
+    if (!locked && pendingSyncWhileLockedRef.current && authReady && !appLoading) {
+      pendingSyncWhileLockedRef.current = false;
+      void syncWorkspaceToActiveRepos({ silent: true });
+    }
+  }, [appLoading, authReady, gdtDownloadLock?.active, syncWorkspaceToActiveRepos]);
+
+  // Fast debounced background auto-sync on any data/company/GDT/settings change (1.2s)
+  useEffect(() => {
+    if (!authReady || appLoading || dataVersion <= 0) return;
+    if (gdtLockedRef.current) {
+      pendingSyncWhileLockedRef.current = true;
+      return;
+    }
     if (debounceRef.current !== null) {
       window.clearTimeout(debounceRef.current);
     }
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
-      if (!gdtLockedRef.current) {
-        void syncWorkspaceToActiveRepos({ silent: true });
+      if (gdtLockedRef.current) {
+        pendingSyncWhileLockedRef.current = true;
+        return;
       }
+      void syncWorkspaceToActiveRepos({ silent: true });
     }, 1200);
     return () => {
       if (debounceRef.current !== null) {
@@ -536,6 +548,29 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     };
   }, [appLoading, authReady, dataVersion, syncWorkspaceToActiveRepos]);
+
+  // Flush pending auto-sync immediately when tab hides, and retry automatically when network returns online
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && debounceRef.current !== null && !gdtLockedRef.current) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+        void syncWorkspaceToActiveRepos({ silent: true });
+      }
+    };
+    const handleOnline = () => {
+      if (appMode === 'CLOUD_HYBRID' && user && !gdtLockedRef.current && (syncStatus === 'error' || resyncRequestedRef.current)) {
+        resyncRequestedRef.current = false;
+        void syncWorkspaceToActiveRepos({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [appMode, syncStatus, syncWorkspaceToActiveRepos, user]);
 
   /**
    * Pulls company configurations, encrypted GDT login accounts, and proxy settings from Cloud (Stream 2).
@@ -684,8 +719,9 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   // Initial Cloud hydration on login:
-  // 1) Immediately show accurate Cloud entity count & clean up legacy invoice docs if any.
-  // 2) On a fresh/blank device (only untouched comp_default), auto-pull company configs & GDT accounts from Cloud!
+  // 1) Fetch Cloud profile + entities with transient offline retry and immediately show accurate count & last sync time.
+  // 2) On a fresh/blank device (untouched comp_default), auto-pull company configs & GDT accounts from Cloud.
+  // 3) If Cloud is still empty while local workspace already has real companies, auto-push them to Cloud.
   useEffect(() => {
     if (!authReady || appLoading || appMode !== 'CLOUD_HYBRID' || !user) return;
     if (hydratedUidRef.current === user.uid) return;
@@ -693,79 +729,65 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     let cancelled = false;
     void (async () => {
+      const fetchCloudState = async () => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            return await Promise.all([
+              localSoKhoDb.exportBackup(),
+              repos.profileRepo.getProfile(),
+              repos.entityRepo.listEntities(),
+            ]);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.toLowerCase() : '';
+            const isTransient = msg.includes('offline') || msg.includes('unavailable') || msg.includes('network');
+            if (isTransient && attempt === 0 && !cancelled) {
+              await new Promise((r) => window.setTimeout(r, 800));
+              continue;
+            }
+            throw err;
+          }
+        }
+        return null;
+      };
+
       try {
-        const [localBackup, cloudEntities] = await Promise.all([
-          localSoKhoDb.exportBackup(),
-          repos.entityRepo.listEntities(),
-        ]);
-        if (cancelled) return;
+        const fetched = await fetchCloudState();
+        if (cancelled || !fetched) return;
+        const [localBackup, cloudProfile, cloudEntities] = fetched;
 
         setCloudUsage(computeLocalPreparedCloudUsage({ entities: cloudEntities }));
 
-        if (isUntouchedDefaultWorkspace(localBackup) && cloudEntities.length > 0) {
+        const timestamps = [
+          cloudProfile?.updatedAt,
+          ...cloudEntities.map((e) => e.updatedAt),
+        ].filter((t): t is string => Boolean(t));
+        if (timestamps.length > 0) {
+          timestamps.sort((a, b) => b.localeCompare(a));
+          setLastSyncedAt(timestamps[0]);
+          setSyncStatus('synced');
+        }
+
+        const localIsUntouchedDefault = isUntouchedDefaultWorkspace(localBackup);
+        if (localIsUntouchedDefault && cloudEntities.length > 0) {
           const count = await pullEntitiesFromCloud({ silent: true });
           if (!cancelled && count > 0) {
             notify(`Đã tự động đồng bộ ${count} cấu hình doanh nghiệp & TK Thuế từ Cloud về máy này.`);
           }
+        } else if (!localIsUntouchedDefault && cloudEntities.length === 0) {
+          await syncWorkspaceToActiveRepos({ silent: true });
         }
       } catch {
-        // Non-blocking hydration: manual sync/pull still works if network was momentarily offline
+        // Allow retry if initial hydration hit a transient offline state
+        if (!cancelled) {
+          hydratedUidRef.current = null;
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [appLoading, appMode, authReady, notify, pullEntitiesFromCloud, repos, user]);
-
-  /**
-   * Migrates Stream 1 (LOCAL_GUEST) data into the signed-in Stream 2 (CLOUD_HYBRID) account:
-   * - Copies businesses/datasets into the signed-in user's isolated IndexedDB namespace
-   * - Copies raw local files in Dexie from LOCAL_GUEST -> user.uid (stays 100% on device!)
-   * - Syncs ONLY numbers/entities/summaries/invoiceIndexes to Cloud Firestore via assertNumbersOnlyPayload!
-   */
-  const migrateGuestDataToCloud = useCallback(async () => {
-    if (appMode !== 'CLOUD_HYBRID' || !user) {
-      throw new Error('Cần đăng nhập tài khoản Online để chuyển dữ liệu từ chế độ Lưu tại máy.');
-    }
-    setIsMigrating(true);
-    try {
-      const prevOwner = localSoKhoDb.getActiveOwnerNamespace();
-      await localSoKhoDb.setActiveOwnerNamespace(LOCAL_GUEST_UID);
-      const guestBackup = await localSoKhoDb.exportBackup();
-      await localSoKhoDb.setActiveOwnerNamespace(prevOwner);
-
-      // Copy local raw files under LOCAL_GUEST -> user.uid (never uploaded to Cloud!)
-      const copiedFiles = await localFileService.copyFilesBetweenOwners(LOCAL_GUEST_UID, user.uid);
-
-      // Import guest datasets into the signed-in user's isolated local namespace (merge mode)
-      if (guestBackup.datasets.length > 0) {
-        await localSoKhoDb.restoreBackup(guestBackup, false);
-        await refreshDataset();
-      }
-
-      // Push lightweight numbers & indexes to Cloud Firestore
-      const ok = await syncWorkspaceToActiveRepos({ silent: true });
-      const idxCount = guestBackup.datasets.reduce(
-        (sum, d) => sum + (d.taxInvoices?.length ?? 0) + (d.invoices?.length ?? 0),
-        0
-      );
-
-      if (ok) {
-        notify(
-          `Đã chuyển ${guestBackup.datasets.length} doanh nghiệp lên tài khoản ${user.email} (${copiedFiles} file gốc giữ an toàn tại máy).`
-        );
-      }
-
-      return {
-        entities: guestBackup.datasets.length,
-        indexes: idxCount,
-        localFiles: copiedFiles,
-      };
-    } finally {
-      setIsMigrating(false);
-    }
-  }, [appMode, notify, refreshDataset, syncWorkspaceToActiveRepos, user]);
+  }, [appLoading, appMode, authReady, notify, pullEntitiesFromCloud, repos, syncWorkspaceToActiveRepos, user]);
 
   /**
    * Creates realistic Vietnamese sample company + invoices + products + local XML file for Stream 1 trial.
@@ -1086,7 +1108,6 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
         userRole,
         isPrimaryAdmin,
         repos,
-        isMigrating,
         syncStatus,
         lastSyncedAt,
         syncError,
@@ -1099,7 +1120,6 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
         refreshLocalBreakdown,
         syncWorkspaceToActiveRepos,
         pullEntitiesFromCloud,
-        migrateGuestDataToCloud,
         seedSampleDemoData,
         authModalOpen,
         openAuthModal: () => setAuthModalOpen(true),

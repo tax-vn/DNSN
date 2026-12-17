@@ -1597,6 +1597,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?:
       });
       await refreshBackupHistory();
       setHasUnsavedSessionChanges(false);
+      setDataVersion((v) => v + 1);
 
       notify(`Đã phục hồi dữ liệu thành công (${restoredIds.length} hồ sơ doanh nghiệp).`);
     },

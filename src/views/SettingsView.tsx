@@ -32,7 +32,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { Shield, ArrowUpFromLine } from 'lucide-react';
+import { Shield } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { PRIMARY_ADMIN_EMAIL, useAuth } from '../contexts/AuthContext';
 import { useStorage } from '../contexts/StorageContext';
@@ -121,10 +121,8 @@ export const SettingsView: React.FC = () => {
     quotaUpgradeUrl,
     localBreakdown,
     cloudUsage,
-    isMigrating,
     syncWorkspaceToActiveRepos,
     pullEntitiesFromCloud,
-    migrateGuestDataToCloud,
     openAuthModal,
     openLocalStorageModal,
     openAdminModal,
@@ -967,9 +965,13 @@ export const SettingsView: React.FC = () => {
                     </div>
                     <div className="text-xs text-slate-600 truncate">{user.email}</div>
                     <div className="text-[11px] text-slate-500">
-                      Đồng bộ gần nhất:{' '}
+                      Tự động đồng bộ:{' '}
                       <span className="num font-medium text-slate-700">
-                        {lastSyncedAt ? formatHistoryTime(lastSyncedAt) : 'Tự động theo thay đổi'}
+                        {syncStatus === 'syncing'
+                          ? 'Đang đồng bộ...'
+                          : lastSyncedAt
+                          ? formatHistoryTime(lastSyncedAt)
+                          : 'Bật (khi có thay đổi)'}
                       </span>
                       {' · '}
                       Cloud:{' '}
@@ -989,7 +991,7 @@ export const SettingsView: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={syncStatus === 'syncing' || isMigrating}
+                    disabled={syncStatus === 'syncing'}
                     onClick={() => void syncWorkspaceToActiveRepos({ silent: false })}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-50"
                   >
@@ -998,29 +1000,16 @@ export const SettingsView: React.FC = () => {
                     ) : (
                       <CloudUpload className="w-3.5 h-3.5" />
                     )}
-                    {syncStatus === 'syncing' ? 'Đang đồng bộ...' : 'Đồng bộ cấu hình & TK Thuế'}
+                    {syncStatus === 'syncing' ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
                   </button>
                   <button
                     type="button"
-                    disabled={syncStatus === 'syncing' || isMigrating}
+                    disabled={syncStatus === 'syncing'}
                     onClick={() => void pullEntitiesFromCloud()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50"
                   >
                     <CloudDownload className="w-3.5 h-3.5" />
                     Tải cấu hình &amp; TK Thuế từ Cloud
-                  </button>
-                  <button
-                    type="button"
-                    disabled={syncStatus === 'syncing' || isMigrating}
-                    onClick={() =>
-                      void migrateGuestDataToCloud().catch((err) =>
-                        notify(err instanceof Error ? err.message : 'Không thể chuyển dữ liệu cục bộ.', 'error')
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    <ArrowUpFromLine className="w-3.5 h-3.5" />
-                    {isMigrating ? 'Đang chuyển...' : 'Chuyển dữ liệu cục bộ lên tài khoản này'}
                   </button>
                   <button
                     type="button"
