@@ -56,14 +56,14 @@ export const Sidebar: React.FC = () => {
 
   return (
     <>
-      <aside className="w-64 shrink-0 bg-white border-r border-slate-200/90 flex flex-col h-screen sticky top-0 select-none">
+      <aside className="w-[276px] shrink-0 bg-white border-r border-slate-200/90 flex flex-col h-screen sticky top-0 select-none">
         {/* Brand mark */}
-        <div className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-200/80 shrink-0">
+        <div className="min-h-14 px-4 py-2 flex items-center gap-2.5 border-b border-slate-200/80 shrink-0">
           {uiAppearance.logoDataUrl ? (
             <img
               src={uiAppearance.logoDataUrl}
               alt={brandTitle}
-              className="max-h-9 max-w-[200px] w-auto object-contain"
+              className="max-h-9 max-w-[220px] w-auto object-contain"
             />
           ) : (
             <>
@@ -72,7 +72,7 @@ export const Sidebar: React.FC = () => {
                 alt={`Biểu tượng ${brandTitle}`}
                 className="w-7 h-7 rounded-lg shrink-0 object-cover ring-1 ring-slate-900/5"
               />
-              <span className="text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
+              <span className="text-[15px] font-bold tracking-tight text-slate-900 leading-snug">
                 {brandTitle}
               </span>
             </>
@@ -124,7 +124,7 @@ export const Sidebar: React.FC = () => {
                   disabled={disabledTab}
                   title={disabledTab ? 'Đang tải hóa đơn từ Tổng cục Thuế — không thể chuyển tab' : undefined}
                   onClick={() => navigate({ view: item.id })}
-                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors text-left leading-snug ${
                     isActive
                       ? 'bg-slate-900 text-white shadow-xs'
                       : disabledTab
@@ -134,7 +134,7 @@ export const Sidebar: React.FC = () => {
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
+                    <span>{item.label}</span>
                   </span>
                   {disabledTab ? (
                     <Lock className="w-3.5 h-3.5 text-slate-300 shrink-0" />
@@ -164,7 +164,7 @@ export const Sidebar: React.FC = () => {
               disabled={isLocked}
               onClick={openLocalStorageModal}
               title="Quản lý kho lưu trữ cục bộ IndexedDB, file hóa đơn gốc & dữ liệu mẫu"
-              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors text-left leading-snug disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 {appMode === 'LOCAL_ALL' ? (
@@ -172,7 +172,7 @@ export const Sidebar: React.FC = () => {
                 ) : (
                   <HardDrive className="w-4 h-4 shrink-0 text-slate-400" />
                 )}
-                <span className="truncate">
+                <span>
                   {appMode === 'LOCAL_ALL' ? 'Kho lưu tại máy' : 'Kho file gốc máy'}
                 </span>
               </span>
@@ -189,11 +189,11 @@ export const Sidebar: React.FC = () => {
                 disabled={isLocked}
                 onClick={openAdminModal}
                 title="Quản trị Hệ thống Luồng 2: Cấp quyền email, đo dung lượng và quản lý dữ liệu Cloud"
-                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-700 hover:bg-amber-50/80 hover:text-amber-900 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-700 hover:bg-amber-50/80 hover:text-amber-900 transition-colors text-left leading-snug disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <Shield className="w-4 h-4 shrink-0 text-amber-600" />
-                  <span className="truncate">Quản trị Hệ thống</span>
+                  <span>Quản trị Hệ thống</span>
                 </span>
               </button>
             )}
@@ -203,11 +203,11 @@ export const Sidebar: React.FC = () => {
               disabled={isLocked}
               onClick={() => setShowGuide(true)}
               title="Xem tài liệu hướng dẫn sử dụng, tải file hướng dẫn hoặc in PDF A4"
-              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors text-left leading-snug disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <BookOpen className="w-4 h-4 shrink-0 text-slate-400" />
-                <span className="truncate">Hướng dẫn sử dụng</span>
+                <span>Hướng dẫn sử dụng</span>
               </span>
             </button>
           </div>

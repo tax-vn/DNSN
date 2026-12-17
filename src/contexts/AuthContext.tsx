@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -170,6 +170,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isPrimaryAdmin, setIsPrimaryAdmin] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authDenialMessage, setAuthDenialMessage] = useState<string | null>(null);
+  const authSessionSeqRef = useRef(0);
 
   const clearAuthDenial = useCallback(() => setAuthDenialMessage(null), []);
 
@@ -177,7 +178,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    * Evaluates a Google-authenticated Firebase user strictly AFTER confirming `emailVerified === true`
    * and checking the Admin-managed allowlist (`allowedUsers/{emailLower}`).
    */
-  const authorizeVerifiedFirebaseUser = useCallback(async (fbUser: User): Promise<boolean> => {
+  const authorizeVerifiedFirebaseUser = useCallback(
+    async (fbUser: User, expectedSeq?: number): Promise<boolean> => {
+      const isStale = () =>
+        (expectedSeq !== undefined && expectedSeq !== authSessionSeqRef.current) ||
+        auth?.currentUser?.uid !== fbUser.uid;
     const emailLower = (fbUser.email || '').toLowerCase().trim();
     if (!emailLower) {
       await signOut(auth);
@@ -238,6 +243,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       await ensureUserProfileDocOnLogin(fbUser);
+      if (isStale()) return false;
 
       setUser(fbUser);
       setUserRole('admin');
@@ -282,6 +288,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     await ensureUserProfileDocOnLogin(fbUser);
+    if (isStale()) return false;
 
     setUser(fbUser);
     setUserRole(grantedRole);
@@ -300,6 +307,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let cancelled = false;
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (cancelled) return;
+      const seq = ++authSessionSeqRef.current;
 
       if (!fbUser) {
         setUser(null);
@@ -316,7 +324,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch {
           // ignore
         }
-        if (!cancelled) {
+        if (!cancelled && seq === authSessionSeqRef.current) {
           setUser(null);
           setUserRole('guest');
           setIsPrimaryAdmin(false);
@@ -326,9 +334,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        await authorizeVerifiedFirebaseUser(fbUser);
+        await authorizeVerifiedFirebaseUser(fbUser, seq);
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && seq === authSessionSeqRef.current) {
           setUser(null);
           setUserRole('guest');
           setIsPrimaryAdmin(false);
@@ -344,7 +352,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
       } finally {
-        if (!cancelled) setAuthReady(true);
+        if (!cancelled && seq === authSessionSeqRef.current) setAuthReady(true);
       }
     });
 
@@ -365,7 +373,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthDenialMessage('Tài khoản Google chưa xác thực email. Vui lòng dùng tài khoản Gmail hợp lệ.');
         return false;
       }
-      return await authorizeVerifiedFirebaseUser(cred.user);
+      const seq = ++authSessionSeqRef.current;
+      return await authorizeVerifiedFirebaseUser(cred.user, seq);
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
       if (msg) setAuthDenialMessage(msg);
@@ -376,15 +385,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [authorizeVerifiedFirebaseUser]);
 
   const logout = useCallback(async (): Promise<void> => {
+    authSessionSeqRef.current += 1;
     setAuthBusy(true);
     try {
-      if (isFirebaseConfigured && auth) {
-        await signOut(auth);
-      }
       setUser(null);
       setUserRole('guest');
       setIsPrimaryAdmin(false);
       setAuthDenialMessage(null);
+      if (isFirebaseConfigured && auth) {
+        await signOut(auth);
+      }
     } finally {
       setAuthBusy(false);
     }

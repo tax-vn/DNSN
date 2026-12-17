@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../contexts/AuthContext';
 import { BackupHistoryEntry, BackupPreviewInfo } from '../types/inventory';
 import {
   formatFileSize,
@@ -293,10 +294,14 @@ export const ExitBackupModal: React.FC = () => {
     backupHistory,
     selectBackupFolder,
     runSessionBackup,
+    notify,
   } = useApp();
+  const { user, logout, authBusy } = useAuth();
 
   const [completedEntry, setCompletedEntry] = useState<BackupHistoryEntry | null>(null);
   const [completedMode, setCompletedMode] = useState<'FOLDER' | 'DOWNLOAD' | null>(null);
+  const [signedOutOnComplete, setSignedOutOnComplete] = useState(false);
+  const [signOutOnExit, setSignOutOnExit] = useState(true);
   const [localError, setLocalError] = useState<string | null>(null);
 
   if (!showExitModal) return null;
@@ -304,8 +309,16 @@ export const ExitBackupModal: React.FC = () => {
   const handleClose = () => {
     setCompletedEntry(null);
     setCompletedMode(null);
+    setSignedOutOnComplete(false);
     setLocalError(null);
     closeExitModal();
+  };
+
+  const finalizeOptionalLogout = async () => {
+    if (user && signOutOnExit) {
+      await logout();
+      setSignedOutOnComplete(true);
+    }
   };
 
   const handlePickFolderAndBackup = async () => {
@@ -314,6 +327,7 @@ export const ExitBackupModal: React.FC = () => {
     if (!ok) return;
     const res = await runSessionBackup('EXIT_SESSION', { allowDownloadFallback: false, silent: false });
     if (res.ok && res.entry) {
+      await finalizeOptionalLogout();
       setCompletedEntry(res.entry);
       setCompletedMode(res.mode ?? 'FOLDER');
     } else if (res.error) {
@@ -325,6 +339,7 @@ export const ExitBackupModal: React.FC = () => {
     setLocalError(null);
     const res = await runSessionBackup('EXIT_SESSION', { allowDownloadFallback: false, silent: false });
     if (res.ok && res.entry) {
+      await finalizeOptionalLogout();
       setCompletedEntry(res.entry);
       setCompletedMode(res.mode ?? 'FOLDER');
     } else if (res.error) {
@@ -336,11 +351,21 @@ export const ExitBackupModal: React.FC = () => {
     setLocalError(null);
     const res = await runSessionBackup('EXIT_SESSION', { allowDownloadFallback: true, silent: false });
     if (res.ok && res.entry) {
+      await finalizeOptionalLogout();
       setCompletedEntry(res.entry);
       setCompletedMode(res.mode ?? 'DOWNLOAD');
     } else if (res.error) {
       setLocalError(res.error);
     }
+  };
+
+  const handleExitAndLogoutOnly = async () => {
+    setLocalError(null);
+    if (user) {
+      await logout();
+      notify('Đã đăng xuất tài khoản Online và chuyển về chế độ Lưu tại máy.', 'info');
+    }
+    handleClose();
   };
 
   const recentEntries = backupHistory.slice(0, 3);
@@ -403,8 +428,13 @@ export const ExitBackupModal: React.FC = () => {
                   </div>
                 )}
               </div>
-              <div className="pt-2 border-t border-emerald-200/80 text-xs text-emerald-800">
-                Bạn có thể đóng tab hoặc cửa sổ trình duyệt ngay bây giờ mà không lo mất dữ liệu.
+              <div className="pt-2 border-t border-emerald-200/80 text-xs text-emerald-800 space-y-1">
+                {signedOutOnComplete && (
+                  <div className="font-semibold text-emerald-900">
+                    Đã đăng xuất tài khoản Online an toàn — trình duyệt sẽ không tự đăng nhập lại khi mở lại trang.
+                  </div>
+                )}
+                <div>Bạn có thể đóng tab hoặc cửa sổ trình duyệt ngay bây giờ mà không lo mất dữ liệu.</div>
               </div>
             </div>
           ) : (
@@ -451,6 +481,21 @@ export const ExitBackupModal: React.FC = () => {
                     động sao lưu các phiên sau và tự xóa các file cũ quá 1 năm.
                   </p>
                 </div>
+              )}
+
+              {user && (
+                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={signOutOnExit}
+                    onChange={(e) => setSignOutOnExit(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-slate-900"
+                  />
+                  <span>
+                    Đăng xuất tài khoản Online (<strong className="text-slate-900">{user.email}</strong>) sau khi sao lưu
+                    để hệ thống không tự động đăng nhập lại ở phiên sau.
+                  </span>
+                </label>
               )}
 
               {localError && (
@@ -565,23 +610,37 @@ export const ExitBackupModal: React.FC = () => {
         <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3">
           <button
             type="button"
+            disabled={backupInProgress || authBusy}
             onClick={handleClose}
-            className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+            className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
           >
             {completedEntry ? 'Tiếp tục làm việc' : 'Quay lại ứng dụng'}
           </button>
-          {completedEntry && (
-            <button
-              type="button"
-              onClick={() => {
-                handleClose();
-                window.close();
-              }}
-              className="px-3.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-100 border border-emerald-200 rounded-md hover:bg-emerald-200/70"
-            >
-              Đóng cửa sổ
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {!completedEntry && user && (
+              <button
+                type="button"
+                disabled={backupInProgress || authBusy}
+                onClick={() => void handleExitAndLogoutOnly()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 disabled:opacity-50"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {authBusy ? 'Đang đăng xuất...' : 'Thoát & Đăng xuất ngay'}
+              </button>
+            )}
+            {completedEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleClose();
+                  window.close();
+                }}
+                className="px-3.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-100 border border-emerald-200 rounded-md hover:bg-emerald-200/70"
+              >
+                Đóng cửa sổ
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
