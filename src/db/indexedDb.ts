@@ -947,6 +947,49 @@ export async function clearCompanyTaxInvoices(companyId: string): Promise<void> 
   await tx.done;
 }
 
+/**
+ * Strips heavy embedded `rawXml` payloads from all `taxInvoices` records in the active owner's DB
+ * while preserving 100% of invoice metadata, amounts, partner info, and parsed line items.
+ * Prevents deleted XML files from being re-archived into Dexie `localInvoiceFiles` on subsequent syncs.
+ */
+export async function clearAllTaxInvoiceRawXml(): Promise<number> {
+  const db = await getDb();
+  const tx = db.transaction('taxInvoices', 'readwrite');
+  const store = tx.objectStore('taxInvoices');
+  const all = await store.getAll();
+  let stripped = 0;
+  for (const item of all) {
+    if (item.rawXml) {
+      const { rawXml: _removed, ...rest } = item;
+      await store.put(rest);
+      stripped += 1;
+    }
+  }
+  await tx.done;
+  return stripped;
+}
+
+/**
+ * Strips embedded `rawXml` for a specific invoice `uniqueKey` when a user deletes a single XML file.
+ */
+export async function clearTaxInvoiceRawXmlByKey(uniqueKey: string): Promise<number> {
+  if (!uniqueKey) return 0;
+  const db = await getDb();
+  const tx = db.transaction('taxInvoices', 'readwrite');
+  const store = tx.objectStore('taxInvoices');
+  const all = await store.getAll();
+  let stripped = 0;
+  for (const item of all) {
+    if (item.uniqueKey === uniqueKey && item.rawXml) {
+      const { rawXml: _removed, ...rest } = item;
+      await store.put(rest);
+      stripped += 1;
+    }
+  }
+  await tx.done;
+  return stripped;
+}
+
 export async function getAppMeta<T = unknown>(key: string): Promise<T | undefined> {
   const db = await getDb();
   const row = await db.get('appMeta', key);

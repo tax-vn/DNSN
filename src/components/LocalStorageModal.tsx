@@ -20,6 +20,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useStorage } from '../contexts/StorageContext';
+import * as localSoKhoDb from '../db/indexedDb';
 import { localFileService } from '../services/storage/local/localFileService';
 import { LOCAL_GUEST_UID, LocalInvoiceFileRecord, LocalInvoiceFileType } from '../services/storage/types';
 
@@ -45,10 +46,11 @@ const FILE_TYPE_META: Record<
 
 export const LocalStorageModal: React.FC = () => {
   const { user } = useAuth();
-  const { exportJsonBackup, notify } = useApp();
+  const { exportJsonBackup, refreshDataset, notify } = useApp();
   const {
     appMode,
     activeOwnerUid,
+    repos,
     localBreakdown,
     cloudUsage,
     isMigrating,
@@ -123,20 +125,51 @@ export const LocalStorageModal: React.FC = () => {
   };
 
   const handleDeleteOne = async (fileId: string) => {
+    const target = files.find((f) => f.id === fileId);
     const ok = await localFileService.deleteFile(activeOwnerUid, fileId);
     if (ok) {
+      if (target && target.fileType === 'xml' && target.invoiceKey) {
+        await localSoKhoDb.clearTaxInvoiceRawXmlByKey(target.invoiceKey);
+        await refreshDataset();
+      }
       setFiles((prev) => prev.filter((f) => f.id !== fileId));
-      await refreshLocalBreakdown();
-      notify('Đã xóa file khỏi kho lưu trữ cục bộ.');
+      const bd = await refreshLocalBreakdown();
+      if (repos.profileRepo.updateLocalSummary) {
+        void repos.profileRepo
+          .updateLocalSummary({
+            fileCount: bd.fileCount,
+            totalBytes: bd.totalBytes,
+            lastReportedAt: bd.lastReportedAt,
+          })
+          .catch(() => {});
+      }
+      notify('Đã xóa vĩnh viễn file khỏi kho lưu trữ cục bộ.');
     }
   };
 
   const handleClearAll = async () => {
-    const removed = await localFileService.clearOwnerFiles(activeOwnerUid);
+    const [removed, strippedXml] = await Promise.all([
+      localFileService.clearOwnerFiles(activeOwnerUid),
+      localSoKhoDb.clearAllTaxInvoiceRawXml(),
+    ]);
+    await refreshDataset();
     setConfirmClearAll(false);
     setFiles([]);
-    await refreshLocalBreakdown();
-    notify(`Đã dọn ${removed} file hóa đơn gốc trong kho cục bộ của phiên hiện tại.`);
+    const bd = await refreshLocalBreakdown();
+    if (repos.profileRepo.updateLocalSummary) {
+      void repos.profileRepo
+        .updateLocalSummary({
+          fileCount: bd.fileCount,
+          totalBytes: bd.totalBytes,
+          lastReportedAt: bd.lastReportedAt,
+        })
+        .catch(() => {});
+    }
+    notify(
+      `Đã dọn sạch ${removed} file gốc${
+        strippedXml > 0 ? ` & gỡ ${strippedXml} bản XML nhúng` : ''
+      } khỏi trình duyệt (số liệu hóa đơn & hạch toán vẫn giữ nguyên).`
+    );
   };
 
   const handleSeedDemo = async () => {
