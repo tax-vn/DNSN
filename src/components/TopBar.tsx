@@ -61,7 +61,7 @@ export const TopBar: React.FC = () => {
     gdtDownloadLock,
     notify,
   } = useApp();
-  const { authReady, user, pendingVerificationUser, userRole, isPrimaryAdmin, authBusy, logout } = useAuth();
+  const { authReady, user, userRole, isPrimaryAdmin, authBusy, logout } = useAuth();
   const {
     syncStatus,
     lastSyncedAt,
@@ -155,16 +155,6 @@ export const TopBar: React.FC = () => {
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ...
             </div>
-          ) : pendingVerificationUser ? (
-            <button
-              type="button"
-              disabled={isLocked}
-              onClick={openAuthModal}
-              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 whitespace-nowrap shrink-0"
-            >
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-              Xác thực Email
-            </button>
           ) : !user ? (
             <button
               type="button"

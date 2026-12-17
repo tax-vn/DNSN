@@ -49,9 +49,6 @@ const resolvedConfig = hasCompleteCustomEnvConfig
 export const FIREBASE_PROJECT_ID = resolvedConfig.projectId;
 export const FIRESTORE_DATABASE_ID = resolvedConfig.firestoreDatabaseId;
 
-export const ALLOW_PUBLIC_SIGNUP =
-  String(env.VITE_ALLOW_PUBLIC_SIGNUP ?? 'false').toLowerCase() === 'true';
-
 export const EXTRA_ADMIN_EMAILS: string[] = String(env.VITE_ADMIN_EMAILS ?? PRIMARY_ADMIN_EMAIL)
   .split(',')
   .map((s) => s.trim().toLowerCase())

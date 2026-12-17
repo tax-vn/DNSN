@@ -393,7 +393,7 @@ export const AdminDashboardModal: React.FC = () => {
               >
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                    {editingEmail ? `Cập nhật quyền cho ${editingEmail}` : 'Cấp quyền Email mới (Luồng 2)'}
+                    {editingEmail ? `Cập nhật quyền cho ${editingEmail}` : 'Thêm tài khoản Gmail được phép đăng nhập (Luồng 2)'}
                   </h3>
                   {editingEmail && (
                     <button
@@ -408,14 +408,14 @@ export const AdminDashboardModal: React.FC = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                   <div className="sm:col-span-4">
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Email</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Tài khoản Gmail</label>
                     <input
                       type="email"
                       required
                       disabled={Boolean(editingEmail)}
                       value={formEmail}
                       onChange={(e) => setFormEmail(e.target.value)}
-                      placeholder="ketoan@congty.vn"
+                      placeholder="ketoan@gmail.com"
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>

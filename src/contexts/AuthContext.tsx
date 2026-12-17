@@ -1,13 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
   onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  updateProfile,
   User,
 } from 'firebase/auth';
 import {
@@ -21,7 +16,6 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
-  ALLOW_PUBLIC_SIGNUP,
   auth,
   db,
   EXTRA_ADMIN_EMAILS,
@@ -38,22 +32,14 @@ export { PRIMARY_ADMIN_EMAIL };
 interface AuthContextValue {
   authReady: boolean;
   isFirebaseConfigured: boolean;
-  allowPublicSignup: boolean;
-  /** Authorized, email-verified user allowed into Stream 2 (CLOUD_HYBRID) */
+  /** Authorized, Google-verified user allowed into Stream 2 (CLOUD_HYBRID) */
   user: User | null;
-  /** Signed-in Email/Password user awaiting email verification BEFORE any Firestore access */
-  pendingVerificationUser: User | null;
   userRole: UserRole;
   isPrimaryAdmin: boolean;
   authBusy: boolean;
   authDenialMessage: string | null;
   clearAuthDenial: () => void;
   signInWithGoogle: () => Promise<boolean>;
-  signInWithEmail: (email: string, password: string) => Promise<boolean>;
-  registerWithEmail: (email: string, password: string, displayName: string) => Promise<boolean>;
-  resendVerificationEmail: () => Promise<void>;
-  confirmEmailVerified: () => Promise<boolean>;
-  sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -64,7 +50,7 @@ function isBootstrapAdminEmail(emailLower: string): boolean {
 }
 
 function buildUnauthorizedMessage(emailLower: string): string {
-  return `Tài khoản ${emailLower} chưa được cấp quyền đăng nhập Online (hoặc đang tạm khóa). Vui lòng liên hệ quản trị viên ${PRIMARY_ADMIN_EMAIL} để được mở quyền, hoặc tiếp tục dùng chế độ Lưu tại máy.`;
+  return `Tài khoản Gmail ${emailLower} chưa được Quản trị viên cấp phép truy cập hệ thống (hoặc đang tạm khóa). Vui lòng liên hệ ${PRIMARY_ADMIN_EMAIL} để thêm Gmail vào danh sách cấp phép, hoặc tiếp tục dùng chế độ Lưu tại máy.`;
 }
 
 function mapFirebaseAuthError(err: unknown): string {
@@ -73,22 +59,12 @@ function mapFirebaseAuthError(err: unknown): string {
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return '';
-    case 'auth/invalid-email':
-      return 'Địa chỉ email không hợp lệ.';
-    case 'auth/user-not-found':
-    case 'auth/wrong-password':
-    case 'auth/invalid-credential':
-      return 'Email hoặc mật khẩu không đúng.';
-    case 'auth/email-already-in-use':
-      return 'Email này đã được đăng ký. Hãy chuyển sang tab Đăng nhập hoặc dùng Quên mật khẩu.';
-    case 'auth/weak-password':
-      return 'Mật khẩu quá yếu (cần tối thiểu 6 ký tự).';
-    case 'auth/operation-not-allowed':
-      return 'Phương thức đăng nhập Email/Mật khẩu chưa được bật trong Firebase Console (Authentication → Sign-in method → Email/Password). Bạn có thể dùng Đăng nhập Google hoặc bật Email/Password trong Firebase Console.';
+    case 'auth/popup-blocked':
+      return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng cho phép popup rồi thử lại.';
     case 'auth/too-many-requests':
       return 'Quá nhiều lần thử liên tiếp. Vui lòng chờ vài phút rồi thử lại.';
     default:
-      return err instanceof Error ? err.message : 'Đăng nhập không thành công.';
+      return err instanceof Error ? err.message : 'Đăng nhập Google không thành công.';
   }
 }
 
@@ -190,7 +166,6 @@ async function ensureUserProfileDocOnLogin(fbUser: User): Promise<void> {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [user, setUser] = useState<User | null>(null);
-  const [pendingVerificationUser, setPendingVerificationUser] = useState<User | null>(null);
   const [userRole, setUserRole] = useState<UserRole>('guest');
   const [isPrimaryAdmin, setIsPrimaryAdmin] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -199,7 +174,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const clearAuthDenial = useCallback(() => setAuthDenialMessage(null), []);
 
   /**
-   * Evaluates an authenticated Firebase user strictly AFTER confirming `emailVerified === true`.
+   * Evaluates a Google-authenticated Firebase user strictly AFTER confirming `emailVerified === true`
+   * and checking the Admin-managed allowlist (`allowedUsers/{emailLower}`).
    */
   const authorizeVerifiedFirebaseUser = useCallback(async (fbUser: User): Promise<boolean> => {
     const emailLower = (fbUser.email || '').toLowerCase().trim();
@@ -208,7 +184,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(null);
       setUserRole('guest');
       setIsPrimaryAdmin(false);
-      setAuthDenialMessage('Tài khoản không có địa chỉ email hợp lệ.');
+      setAuthDenialMessage('Tài khoản không có địa chỉ Gmail hợp lệ.');
       return false;
     }
 
@@ -264,14 +240,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await ensureUserProfileDocOnLogin(fbUser);
 
       setUser(fbUser);
-      setPendingVerificationUser(null);
       setUserRole('admin');
       setIsPrimaryAdmin(emailLower === PRIMARY_ADMIN_EMAIL);
       setAuthDenialMessage(null);
       return true;
     }
 
-    // 2. Non-primary email: ONLY single-document getDoc on allowedUsers/{emailLower} (NEVER list!)
+    // 2. Non-primary Gmail: ONLY single-document getDoc on allowedUsers/{emailLower} (NEVER list!)
     const allowedPath = `allowedUsers/${emailLower}`;
     const allowedRef = doc(db, 'allowedUsers', emailLower);
     let allowSnap;
@@ -284,7 +259,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!allowSnap.exists() || allowSnap.data()?.active !== true) {
       await signOut(auth);
       setUser(null);
-      setPendingVerificationUser(null);
       setUserRole('guest');
       setIsPrimaryAdmin(false);
       setAuthDenialMessage(buildUnauthorizedMessage(emailLower));
@@ -310,7 +284,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await ensureUserProfileDocOnLogin(fbUser);
 
     setUser(fbUser);
-    setPendingVerificationUser(null);
     setUserRole(grantedRole);
     setIsPrimaryAdmin(false);
     setAuthDenialMessage(null);
@@ -330,20 +303,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!fbUser) {
         setUser(null);
-        setPendingVerificationUser(null);
         setUserRole('guest');
         setIsPrimaryAdmin(false);
         setAuthReady(true);
         return;
       }
 
-      // Gate: strictly require emailVerified === true BEFORE ANY Firestore read/write
+      // Gate: strictly require verified Google account before accessing Firestore
       if (!fbUser.emailVerified) {
-        setUser(null);
-        setPendingVerificationUser(fbUser);
-        setUserRole('guest');
-        setIsPrimaryAdmin(false);
-        setAuthReady(true);
+        try {
+          await signOut(auth);
+        } catch {
+          // ignore
+        }
+        if (!cancelled) {
+          setUser(null);
+          setUserRole('guest');
+          setIsPrimaryAdmin(false);
+          setAuthReady(true);
+        }
         return;
       }
 
@@ -383,7 +361,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       if (!cred.user.emailVerified) {
-        setPendingVerificationUser(cred.user);
+        await signOut(auth);
+        setAuthDenialMessage('Tài khoản Google chưa xác thực email. Vui lòng dùng tài khoản Gmail hợp lệ.');
         return false;
       }
       return await authorizeVerifiedFirebaseUser(cred.user);
@@ -396,109 +375,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [authorizeVerifiedFirebaseUser]);
 
-  const signInWithEmail = useCallback(
-    async (email: string, password: string): Promise<boolean> => {
-      if (!isFirebaseConfigured || !auth) return false;
-      setAuthBusy(true);
-      setAuthDenialMessage(null);
-      try {
-        const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
-        if (!cred.user.emailVerified) {
-          setPendingVerificationUser(cred.user);
-          return false;
-        }
-        return await authorizeVerifiedFirebaseUser(cred.user);
-      } catch (err) {
-        const msg = mapFirebaseAuthError(err);
-        if (msg) setAuthDenialMessage(msg);
-        return false;
-      } finally {
-        setAuthBusy(false);
-      }
-    },
-    [authorizeVerifiedFirebaseUser]
-  );
-
-  const registerWithEmail = useCallback(
-    async (email: string, password: string, displayName: string): Promise<boolean> => {
-      if (!isFirebaseConfigured || !auth) return false;
-      setAuthBusy(true);
-      setAuthDenialMessage(null);
-      try {
-        const cleanEmail = email.trim().toLowerCase();
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        if (displayName.trim()) {
-          await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 120) });
-        }
-        await sendEmailVerification(cred.user);
-        // Do NOT call Firestore yet! Wait for user to verify email first.
-        setPendingVerificationUser(cred.user);
-        setUser(null);
-        setUserRole('guest');
-        setIsPrimaryAdmin(false);
-        return true;
-      } catch (err) {
-        const msg = mapFirebaseAuthError(err);
-        if (msg) setAuthDenialMessage(msg);
-        return false;
-      } finally {
-        setAuthBusy(false);
-      }
-    },
-    []
-  );
-
-  const resendVerificationEmail = useCallback(async (): Promise<void> => {
-    const target = pendingVerificationUser ?? auth?.currentUser;
-    if (!target) return;
-    setAuthBusy(true);
-    try {
-      await sendEmailVerification(target);
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [pendingVerificationUser]);
-
-  const confirmEmailVerified = useCallback(async (): Promise<boolean> => {
-    const target = pendingVerificationUser ?? auth?.currentUser;
-    if (!target) return false;
-    setAuthBusy(true);
-    setAuthDenialMessage(null);
-    try {
-      await target.reload();
-      await target.getIdToken(true);
-      const refreshed = auth.currentUser;
-      if (!refreshed || !refreshed.emailVerified) {
-        setAuthDenialMessage(
-          'Email vẫn chưa được xác thực. Vui lòng kiểm tra hộp thư (kể cả mục Spam/Quảng cáo), bấm đường link xác thực rồi thử lại.'
-        );
-        return false;
-      }
-      return await authorizeVerifiedFirebaseUser(refreshed);
-    } catch (err) {
-      const msg = mapFirebaseAuthError(err);
-      if (msg) setAuthDenialMessage(msg);
-      return false;
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [authorizeVerifiedFirebaseUser, pendingVerificationUser]);
-
-  const sendPasswordReset = useCallback(async (email: string): Promise<void> => {
-    if (!isFirebaseConfigured || !auth) {
-      throw new Error('Chưa cấu hình Firebase cho môi trường này.');
-    }
-    setAuthBusy(true);
-    try {
-      await sendPasswordResetEmail(auth, email.trim().toLowerCase());
-    } catch (err) {
-      const msg = mapFirebaseAuthError(err);
-      throw new Error(msg || 'Không thể gửi email đặt lại mật khẩu.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
-
   const logout = useCallback(async (): Promise<void> => {
     setAuthBusy(true);
     try {
@@ -506,7 +382,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await signOut(auth);
       }
       setUser(null);
-      setPendingVerificationUser(null);
       setUserRole('guest');
       setIsPrimaryAdmin(false);
       setAuthDenialMessage(null);
@@ -520,20 +395,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         authReady,
         isFirebaseConfigured,
-        allowPublicSignup: ALLOW_PUBLIC_SIGNUP,
         user,
-        pendingVerificationUser,
         userRole,
         isPrimaryAdmin,
         authBusy,
         authDenialMessage,
         clearAuthDenial,
         signInWithGoogle,
-        signInWithEmail,
-        registerWithEmail,
-        resendVerificationEmail,
-        confirmEmailVerified,
-        sendPasswordReset,
         logout,
       }}
     >
