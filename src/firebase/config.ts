@@ -6,8 +6,6 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
 } from 'firebase/firestore';
 import appletConfig from '../../firebase-applet-config.json';
 
@@ -15,14 +13,40 @@ export const PRIMARY_ADMIN_EMAIL = 'thongbao.khaithue@gmail.com';
 
 const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
 
-const resolvedConfig = {
-  apiKey: (env.VITE_FIREBASE_API_KEY || appletConfig.apiKey || '').trim(),
-  authDomain: (env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || '').trim(),
-  projectId: (env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || '').trim(),
-  appId: (env.VITE_FIREBASE_APP_ID || appletConfig.appId || '').trim(),
-  messagingSenderId: (env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId || '').trim(),
-  firestoreDatabaseId: (env.VITE_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || '').trim(),
-};
+function cleanEnvValue(value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed || trimmed.startsWith('MY_') || trimmed === 'remixed-project-id') {
+    return '';
+  }
+  return trimmed;
+}
+
+// Only apply VITE_FIREBASE_* overrides when a complete custom config is provided;
+// otherwise always keep the provisioned firebase-applet-config.json intact.
+const hasCompleteCustomEnvConfig = Boolean(
+  cleanEnvValue(env.VITE_FIREBASE_API_KEY) &&
+    cleanEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN) &&
+    cleanEnvValue(env.VITE_FIREBASE_PROJECT_ID) &&
+    cleanEnvValue(env.VITE_FIREBASE_APP_ID)
+);
+
+const resolvedConfig = hasCompleteCustomEnvConfig
+  ? {
+      apiKey: cleanEnvValue(env.VITE_FIREBASE_API_KEY),
+      authDomain: cleanEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN),
+      projectId: cleanEnvValue(env.VITE_FIREBASE_PROJECT_ID),
+      appId: cleanEnvValue(env.VITE_FIREBASE_APP_ID),
+      messagingSenderId: cleanEnvValue(env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+      firestoreDatabaseId: cleanEnvValue(env.VITE_FIREBASE_DATABASE_ID),
+    }
+  : {
+      apiKey: (appletConfig.apiKey || '').trim(),
+      authDomain: (appletConfig.authDomain || '').trim(),
+      projectId: (appletConfig.projectId || '').trim(),
+      appId: (appletConfig.appId || '').trim(),
+      messagingSenderId: (appletConfig.messagingSenderId || '').trim(),
+      firestoreDatabaseId: (appletConfig.firestoreDatabaseId || '').trim(),
+    };
 
 export const FIREBASE_PROJECT_ID = resolvedConfig.projectId;
 export const FIRESTORE_DATABASE_ID = resolvedConfig.firestoreDatabaseId;
@@ -51,21 +75,17 @@ if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedConfig);
   authInstance = getAuth(appInstance);
 
+  // Use experimentalAutoDetectLongPolling so Firestore connects reliably behind
+  // proxies/VPNs/iframes without multi-tab IndexedDB lease stalls (Dexie handles local persistence).
   try {
     dbInstance = resolvedConfig.firestoreDatabaseId
       ? initializeFirestore(
           appInstance,
-          {
-            localCache: persistentLocalCache({
-              tabManager: persistentMultipleTabManager(),
-            }),
-          },
+          { experimentalAutoDetectLongPolling: true },
           resolvedConfig.firestoreDatabaseId
         )
       : initializeFirestore(appInstance, {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
+          experimentalAutoDetectLongPolling: true,
         });
   } catch {
     dbInstance = resolvedConfig.firestoreDatabaseId
@@ -83,11 +103,25 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 async function testConnection(): Promise<void> {
   if (!isFirebaseConfigured || !dbInstance) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+  const attempt = async (): Promise<void> => {
+    await getDocFromServer(doc(dbInstance!, 'test', 'connection'));
+  };
+
   try {
-    await getDocFromServer(doc(dbInstance, 'test', 'connection'));
+    await attempt();
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      // Retry once after a brief settle delay in case iframe transport is still negotiating long-polling
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        await attempt();
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }
