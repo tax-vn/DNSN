@@ -28,7 +28,21 @@ const hasCompleteCustomEnvConfig = Boolean(
     cleanEnvValue(env.VITE_FIREBASE_APP_ID)
 );
 
-const resolvedConfig = hasCompleteCustomEnvConfig
+const PROVISIONED_PROJECT_ID = 'gen-lang-client-0331175774';
+const PROVISIONED_DATABASE_ID = 'ai-studio-qunldoanhnghipsi-142da569-f498-4090-8602-06e696ed680b';
+
+function resolveFirestoreDatabaseId(projectId: string, rawDatabaseId: string): string {
+  const cleaned = rawDatabaseId.trim();
+  if (
+    projectId === PROVISIONED_PROJECT_ID &&
+    (!cleaned || cleaned === '(default)' || cleaned === 'ai-studio-applet-webapp')
+  ) {
+    return PROVISIONED_DATABASE_ID;
+  }
+  return cleaned;
+}
+
+const rawResolvedConfig = hasCompleteCustomEnvConfig
   ? {
       apiKey: cleanEnvValue(env.VITE_FIREBASE_API_KEY),
       authDomain: cleanEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN),
@@ -45,6 +59,14 @@ const resolvedConfig = hasCompleteCustomEnvConfig
       messagingSenderId: (appletConfig.messagingSenderId || '').trim(),
       firestoreDatabaseId: (appletConfig.firestoreDatabaseId || '').trim(),
     };
+
+const resolvedConfig = {
+  ...rawResolvedConfig,
+  firestoreDatabaseId: resolveFirestoreDatabaseId(
+    rawResolvedConfig.projectId,
+    rawResolvedConfig.firestoreDatabaseId
+  ),
+};
 
 export const FIREBASE_PROJECT_ID = resolvedConfig.projectId;
 export const FIRESTORE_DATABASE_ID = resolvedConfig.firestoreDatabaseId;

@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const ROOT_DIR = import.meta.dirname;
+
 export default defineConfig(() => {
   return {
     base: './',
@@ -20,8 +22,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(ROOT_DIR, 'dist');
+          const srcAssets = path.resolve(ROOT_DIR, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -31,7 +33,24 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(ROOT_DIR, '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 700,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 40},
+              {name: 'vendor-firebase', test: /node_modules[\\/](@?firebase)[\\/]/, priority: 35},
+              {name: 'vendor-xlsx', test: /node_modules[\\/]xlsx[\\/]/, priority: 30},
+              {name: 'vendor-pdf', test: /node_modules[\\/](jspdf|html2canvas|dompurify|canvg|fflate)[\\/]/, priority: 25},
+              {name: 'vendor-ocr-zip', test: /node_modules[\\/](tesseract\.js|jszip)[\\/]/, priority: 20},
+              {name: 'vendor-db', test: /node_modules[\\/](dexie|idb|decimal\.js)[\\/]/, priority: 15},
+            ],
+          },
+        },
       },
     },
     server: {

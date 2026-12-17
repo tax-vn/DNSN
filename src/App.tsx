@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FolderOpen, HardDrive, Loader2, Lock, Square, X } from 'lucide-react';
 import { AppProvider, GdtPipelineStage, useApp } from './context/AppContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -6,18 +6,46 @@ import { StorageProvider, useStorage } from './contexts/StorageContext';
 import { LOCAL_GUEST_UID } from './services/storage/types';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
-import { AuthModal } from './components/AuthModal';
-import { LocalStorageModal } from './components/LocalStorageModal';
-import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { DashboardView } from './views/DashboardView';
-import { ImportView } from './views/ImportView';
-import { VouchersView } from './views/VouchersView';
-import { CatalogView } from './views/CatalogView';
-import { WarehouseOpsView } from './views/WarehouseOpsView';
-import { ReportsView } from './views/ReportsView';
-import { SettingsView } from './views/SettingsView';
-import { TaxInvoicesView } from './views/TaxInvoicesView';
 import { ExitBackupModal, FirstRunModal } from './components/BackupModals';
+
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const LocalStorageModal = lazy(() =>
+  import('./components/LocalStorageModal').then((m) => ({ default: m.LocalStorageModal }))
+);
+const AdminDashboardModal = lazy(() =>
+  import('./components/AdminDashboardModal').then((m) => ({ default: m.AdminDashboardModal }))
+);
+const ImportView = lazy(() =>
+  import('./views/ImportView').then((m) => ({ default: m.ImportView }))
+);
+const VouchersView = lazy(() =>
+  import('./views/VouchersView').then((m) => ({ default: m.VouchersView }))
+);
+const CatalogView = lazy(() =>
+  import('./views/CatalogView').then((m) => ({ default: m.CatalogView }))
+);
+const WarehouseOpsView = lazy(() =>
+  import('./views/WarehouseOpsView').then((m) => ({ default: m.WarehouseOpsView }))
+);
+const ReportsView = lazy(() =>
+  import('./views/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const SettingsView = lazy(() =>
+  import('./views/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const TaxInvoicesView = lazy(() =>
+  import('./views/TaxInvoicesView').then((m) => ({ default: m.TaxInvoicesView }))
+);
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="bg-white border border-slate-200 rounded-lg p-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+    <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+    <span>Đang tải phân hệ...</span>
+  </div>
+);
 
 const GDT_PIPELINE_STEPS: { stage: GdtPipelineStage; label: string }[] = [
   { stage: 'LIST', label: 'Tải danh sách hóa đơn Mua vào & Bán ra từ cổng GDT' },
@@ -197,6 +225,9 @@ const WorkspaceShell: React.FC = () => {
     backupReminderReason,
     dismissBackupReminder,
     openLocalStorageModal,
+    authModalOpen,
+    localStorageModalOpen,
+    adminModalOpen,
   } = useStorage();
 
   return (
@@ -246,7 +277,7 @@ const WorkspaceShell: React.FC = () => {
               Đang tải cơ sở dữ liệu kho cục bộ...
             </div>
           ) : (
-            <>
+            <Suspense fallback={<ViewLoadingFallback />}>
               {activeView === 'dashboard' && <DashboardView />}
               {activeView === 'tax-invoices' && <TaxInvoicesView />}
               {activeView === 'import' && <ImportView />}
@@ -255,7 +286,7 @@ const WorkspaceShell: React.FC = () => {
               {activeView === 'operations' && <WarehouseOpsView />}
               {activeView === 'reports' && <ReportsView />}
               {activeView === 'settings' && <SettingsView />}
-            </>
+            </Suspense>
           )}
         </main>
       </div>
@@ -267,10 +298,12 @@ const WorkspaceShell: React.FC = () => {
       <FirstRunModal />
       <ExitBackupModal />
 
-      {/* Dual-Mode Auth, Local Storage, and Admin Modals */}
-      <AuthModal />
-      <LocalStorageModal />
-      {userRole === 'admin' && <AdminDashboardModal />}
+      {/* Dual-Mode Auth, Local Storage, and Admin Modals (lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {authModalOpen && <AuthModal />}
+        {localStorageModalOpen && <LocalStorageModal />}
+        {userRole === 'admin' && adminModalOpen && <AdminDashboardModal />}
+      </Suspense>
 
       {/* Toast stack */}
       {toasts.length > 0 && (

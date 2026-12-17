@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -19,7 +19,10 @@ import { AppView, useApp } from '../context/AppContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useStorage } from '../contexts/StorageContext';
 import { INDUSTRY_PRESETS } from '../utils/industryPresets';
-import { UserGuideModal } from './UserGuideModal';
+
+const UserGuideModal = lazy(() =>
+  import('./UserGuideModal').then((m) => ({ default: m.UserGuideModal }))
+);
 
 const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Tổng quan kho', icon: LayoutDashboard },
@@ -233,7 +236,11 @@ export const Sidebar: React.FC = () => {
           </div>
         </div>
       </aside>
-      <UserGuideModal open={showGuide} onClose={() => setShowGuide(false)} />
+      {showGuide && (
+        <Suspense fallback={null}>
+          <UserGuideModal open={showGuide} onClose={() => setShowGuide(false)} />
+        </Suspense>
+      )}
     </>
   );
 };
