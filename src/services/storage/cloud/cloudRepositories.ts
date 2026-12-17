@@ -431,10 +431,16 @@ export function createCloudRepositories(params: {
         }
       },
 
-      async upsertEntitiesBatch(entities: StorageEntityRecord[]): Promise<void> {
-        if (entities.length === 0) return;
+      async upsertEntitiesBatch(
+        entities: StorageEntityRecord[],
+        options?: { pruneMissing?: boolean }
+      ): Promise<{ deletedCount: number }> {
+        const pruneMissing = Boolean(options?.pruneMissing);
+        if (entities.length === 0 && !pruneMissing) return { deletedCount: 0 };
+
         const existingDocs = await listSubcollectionPaginated(uid, 'entities');
         const existingSet = new Set(existingDocs.map((d) => d.id));
+        const incomingIds = new Set(entities.map((e) => toSafeFirestoreId(e.id, 'ent')));
         const path = `users/${uid}/entities`;
 
         for (let i = 0; i < entities.length; i += WRITE_BATCH_LIMIT) {
@@ -457,6 +463,26 @@ export function createCloudRepositories(params: {
             handleFirestoreError(error, OperationType.WRITE, path);
           }
         }
+
+        let deletedCount = 0;
+        if (pruneMissing) {
+          const staleDocs = existingDocs.filter((d) => !incomingIds.has(d.id));
+          for (let i = 0; i < staleDocs.length; i += WRITE_BATCH_LIMIT) {
+            const chunk = staleDocs.slice(i, i + WRITE_BATCH_LIMIT);
+            const batch = writeBatch(db);
+            for (const stale of chunk) {
+              batch.delete(stale.ref);
+              deletedCount += 1;
+            }
+            try {
+              await batch.commit();
+            } catch (error) {
+              handleFirestoreError(error, OperationType.DELETE, path);
+            }
+          }
+        }
+
+        return { deletedCount };
       },
 
       async deleteEntity(entityId: string): Promise<void> {

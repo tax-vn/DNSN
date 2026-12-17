@@ -10,7 +10,16 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  doc,
+  DocumentData,
+  DocumentReference,
+  DocumentSnapshot,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
 import {
   ALLOW_PUBLIC_SIGNUP,
   auth,
@@ -83,6 +92,33 @@ function mapFirebaseAuthError(err: unknown): string {
   }
 }
 
+function isTransientOfflineError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return code === 'unavailable' || /client is offline|unavailable/i.test(msg);
+}
+
+async function getDocWithOfflineRetry(
+  ref: DocumentReference<DocumentData>
+): Promise<DocumentSnapshot<DocumentData>> {
+  const delays = [0, 800, 1800];
+  let lastError: unknown;
+  for (let i = 0; i < delays.length; i += 1) {
+    if (delays[i] > 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, delays[i]));
+    }
+    try {
+      return await getDoc(ref);
+    } catch (err) {
+      lastError = err;
+      if (!isTransientOfflineError(err) || i === delays.length - 1) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
+}
+
 async function ensureUserProfileDocOnLogin(fbUser: User): Promise<void> {
   const uid = fbUser.uid;
   const userPath = `users/${uid}`;
@@ -90,7 +126,7 @@ async function ensureUserProfileDocOnLogin(fbUser: User): Promise<void> {
 
   let snap;
   try {
-    snap = await getDoc(userRef);
+    snap = await getDocWithOfflineRetry(userRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, userPath);
   }
@@ -185,7 +221,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       let existing;
       try {
-        existing = await getDoc(allowedRef);
+        existing = await getDocWithOfflineRetry(allowedRef);
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, allowedPath);
       }
@@ -240,7 +276,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const allowedRef = doc(db, 'allowedUsers', emailLower);
     let allowSnap;
     try {
-      allowSnap = await getDoc(allowedRef);
+      allowSnap = await getDocWithOfflineRetry(allowedRef);
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, allowedPath);
     }

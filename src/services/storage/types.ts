@@ -174,7 +174,10 @@ export interface IProfileRepository {
 export interface IEntityRepository {
   listEntities(): Promise<StorageEntityRecord[]>;
   upsertEntity(entity: StorageEntityRecord): Promise<void>;
-  upsertEntitiesBatch(entities: StorageEntityRecord[]): Promise<void>;
+  upsertEntitiesBatch(
+    entities: StorageEntityRecord[],
+    options?: { pruneMissing?: boolean }
+  ): Promise<{ deletedCount: number }>;
   deleteEntity(entityId: string): Promise<void>;
 }
 

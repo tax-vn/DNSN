@@ -49,7 +49,7 @@ interface StorageContextValue {
   // Actions
   refreshLocalBreakdown: () => Promise<LocalStorageBreakdown>;
   syncWorkspaceToActiveRepos: (options?: { silent?: boolean }) => Promise<boolean>;
-  pullEntitiesFromCloud: () => Promise<number>;
+  pullEntitiesFromCloud: (options?: { silent?: boolean }) => Promise<number>;
   migrateGuestDataToCloud: () => Promise<{ entities: number; indexes: number; localFiles: number }>;
   seedSampleDemoData: () => Promise<void>;
   // Dual-Mode UI Modal controls
@@ -102,6 +102,20 @@ function buildEntityRecord(ownerUid: string, company: CompanyProfile): StorageEn
     createdAt: company.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+}
+
+function isUntouchedDefaultWorkspace(backup: { datasets: CompanyDataset[] }): boolean {
+  if (backup.datasets.length !== 1) return false;
+  const ds = backup.datasets[0];
+  if (ds.company.id !== 'comp_default') return false;
+  return (
+    !ds.company.gdtSavedAccount &&
+    ds.invoices.length === 0 &&
+    (ds.taxInvoices?.length ?? 0) === 0 &&
+    ds.products.length === 0 &&
+    ds.openingBalances.length === 0 &&
+    ds.stockAdjustments.length === 0
+  );
 }
 
 function buildSummariesFromDataset(ownerUid: string, ds: CompanyDataset): SummaryMetricRecord[] {
@@ -260,6 +274,7 @@ async function buildIndexesAndArchiveLocalFiles(
 export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, userRole, isPrimaryAdmin, authReady } = useAuth();
   const {
+    loading: appLoading,
     activeCompanyId,
     companies,
     dataset,
@@ -310,7 +325,10 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
   });
 
   const syncBusyRef = useRef(false);
+  const resyncRequestedRef = useRef(false);
   const debounceRef = useRef<number | null>(null);
+  const hydratedUidRef = useRef<string | null>(null);
+  const legacyPurgedUidRef = useRef<string | null>(null);
   const gdtLockedRef = useRef(Boolean(gdtDownloadLock?.active));
 
   useEffect(() => {
@@ -319,6 +337,13 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // Reset transient cloud/local breakdown state when switching ownerUid
   useEffect(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    resyncRequestedRef.current = false;
+    hydratedUidRef.current = null;
+    legacyPurgedUidRef.current = null;
     setSyncStatus('idle');
     setSyncError(null);
     setQuotaUpgradeUrl(null);
@@ -341,12 +366,21 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
   /**
    * Mirrors current workspace data into active repositories:
    * - Stream 1 (LOCAL_ALL): writes to Dexie (`ownerUid = 'LOCAL_GUEST'`), zero Firebase calls.
-   * - Stream 2 (CLOUD_HYBRID): writes ONLY numbers & lightweight indexes to Firestore (`assertNumbersOnlyPayload`),
-   *   keeps 100% of raw files in Dexie `localInvoiceFiles` (`ownerUid = user.uid`), and reports 3-field `localStorageSummary`.
+   * - Stream 2 (CLOUD_HYBRID): syncs ONLY company configurations, encrypted GDT accounts & proxy settings to Firestore
+   *   (pruning deleted companies so they never come back on pull!), keeps 100% of invoice files, invoice indexes,
+   *   and period summaries strictly local in Dexie.
    */
   const syncWorkspaceToActiveRepos = useCallback(
     async (options?: { silent?: boolean }): Promise<boolean> => {
-      if (syncBusyRef.current) return false;
+      if (syncBusyRef.current) {
+        // Never drop a pending deletion/edit while another sync is in flight
+        resyncRequestedRef.current = true;
+        return false;
+      }
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
       syncBusyRef.current = true;
       setSyncStatus('syncing');
       setSyncError(null);
@@ -354,6 +388,7 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       try {
         const backup = await localSoKhoDb.exportBackup();
+        const isBlankDefault = isUntouchedDefaultWorkspace(backup);
         const entityRecords: StorageEntityRecord[] = [];
         const summaryRecords: SummaryMetricRecord[] = [];
         const invoiceIndexes: InvoiceIndexRecord[] = [];
@@ -382,18 +417,26 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
           },
         });
 
-        // 2. Push company configurations & encrypted GDT accounts to active repo (Cloud in Stream 2, Dexie in Stream 1)
-        await repos.entityRepo.upsertEntitiesBatch(entityRecords);
+        // 2. Push company configurations & encrypted GDT accounts to active repo
+        //    Prune deleted companies from Cloud/Dexie whenever workspace has real data (not a fresh blank device)
+        const { deletedCount } = await repos.entityRepo.upsertEntitiesBatch(entityRecords, {
+          pruneMissing: !isBlankDefault,
+        });
 
         // 3. Keep 100% of period summaries & invoice indexes strictly LOCAL in IndexedDB (Dexie) in BOTH streams
         await repos.summaryRepo.upsertSummariesBatch(summaryRecords);
         await repos.invoiceIndexRepo.upsertInvoiceIndexesBatch(invoiceIndexes);
 
-        // 4. On explicit manual sync in Stream 2, clean up any legacy invoiceIndexes / summaryMetrics on Cloud
+        // 4. Automatically purge any leftover legacy invoiceIndexes / summaryMetrics on Cloud once per session (and on manual sync)
         let purgedLegacy = 0;
-        if (appMode === 'CLOUD_HYBRID' && user && !options?.silent) {
+        if (
+          appMode === 'CLOUD_HYBRID' &&
+          user &&
+          (!options?.silent || legacyPurgedUidRef.current !== user.uid)
+        ) {
           const purgeRes = await purgeOwnLegacyCloudInvoiceData(user.uid);
           purgedLegacy = purgeRes.deletedDocs;
+          legacyPurgedUidRef.current = user.uid;
         }
 
         // 5. Report lightweight local storage summary & Cloud config usage snapshot (entities only!)
@@ -420,10 +463,13 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         if (!options?.silent) {
           const gdtCount = entityRecords.filter((e) => Boolean(e.gdtSavedAccount)).length;
+          const cleanupNotes: string[] = [];
+          if (deletedCount > 0) cleanupNotes.push(`đã xóa ${deletedCount} ĐV cũ khỏi Cloud`);
+          if (purgedLegacy > 0) cleanupNotes.push(`đã dọn ${purgedLegacy} chỉ mục/kỳ cũ`);
           notify(
             appMode === 'CLOUD_HYBRID'
               ? `Đã đồng bộ ${entityRecords.length} cấu hình doanh nghiệp & ${gdtCount} tài khoản Thuế GDT lên Cloud${
-                  purgedLegacy > 0 ? ` (đã dọn ${purgedLegacy} chỉ mục/kỳ cũ khỏi Cloud)` : ''
+                  cleanupNotes.length > 0 ? ` (${cleanupNotes.join(', ')})` : ''
                 }. Toàn bộ file & chỉ mục hóa đơn lưu 100% tại máy.`
               : `Đã cập nhật kho cục bộ IndexedDB (${entityRecords.length} đơn vị, ${bd.fileCount} file gốc).`
           );
@@ -444,6 +490,15 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return false;
       } finally {
         syncBusyRef.current = false;
+        if (resyncRequestedRef.current && !gdtLockedRef.current) {
+          resyncRequestedRef.current = false;
+          debounceRef.current = window.setTimeout(() => {
+            debounceRef.current = null;
+            if (!gdtLockedRef.current) {
+              void syncWorkspaceToActiveRepos({ silent: true });
+            }
+          }, 400);
+        }
       }
     },
     [
@@ -463,132 +518,205 @@ export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ]
   );
 
-  // Debounced background sync on data changes (>= 3.5s debounce to stay Spark-tier efficient)
+  // Fast debounced background auto-sync on data/company changes (1.2s so deletions mirror to Cloud promptly)
   useEffect(() => {
-    if (!authReady || dataVersion <= 0 || gdtLockedRef.current) return;
+    if (!authReady || appLoading || dataVersion <= 0 || gdtLockedRef.current) return;
     if (debounceRef.current !== null) {
       window.clearTimeout(debounceRef.current);
     }
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
-      if (!gdtLockedRef.current && !syncBusyRef.current) {
+      if (!gdtLockedRef.current) {
         void syncWorkspaceToActiveRepos({ silent: true });
       }
-    }, 3500);
+    }, 1200);
     return () => {
       if (debounceRef.current !== null) {
         window.clearTimeout(debounceRef.current);
       }
     };
-  }, [authReady, dataVersion, syncWorkspaceToActiveRepos]);
+  }, [appLoading, authReady, dataVersion, syncWorkspaceToActiveRepos]);
 
   /**
    * Pulls company configurations, encrypted GDT login accounts, and proxy settings from Cloud (Stream 2).
    * Invoice files, indexes, and ledger data remain strictly local on each machine.
    */
-  const pullEntitiesFromCloud = useCallback(async (): Promise<number> => {
-    if (appMode !== 'CLOUD_HYBRID' || !user) {
-      notify('Vui lòng đăng nhập Online (Luồng 2) để tải cấu hình doanh nghiệp & tài khoản Thuế từ Cloud.', 'error');
-      return 0;
-    }
-    setSyncStatus('syncing');
-    setSyncError(null);
-    try {
-      const [cloudProfile, cloudEntities] = await Promise.all([
-        repos.profileRepo.getProfile(),
-        repos.entityRepo.listEntities(),
-      ]);
-
-      // Restore GDT Proxy / Worker configuration if present on Cloud
-      const ds = cloudProfile?.defaultSettings;
-      if (ds && (ds.gdtProxyMode === 'BUILTIN_PROXY' || ds.gdtProxyMode === 'CUSTOM_PROXY')) {
-        await updateGdtProxyConfig({
-          mode: ds.gdtProxyMode,
-          customProxyUrl: ds.gdtCustomProxyUrl || '',
-        });
-      }
-
-      const usage = computeLocalPreparedCloudUsage({
-        entities: cloudEntities,
-      });
-      setCloudUsage(usage);
-
-      if (cloudEntities.length === 0) {
-        setSyncStatus('synced');
-        notify('Chưa có cấu hình doanh nghiệp nào được lưu trên Cloud cho tài khoản này.', 'info');
+  const pullEntitiesFromCloud = useCallback(
+    async (options?: { silent?: boolean }): Promise<number> => {
+      if (appMode !== 'CLOUD_HYBRID' || !user) {
+        if (!options?.silent) {
+          notify('Vui lòng đăng nhập Online (Luồng 2) để tải cấu hình doanh nghiệp & tài khoản Thuế từ Cloud.', 'error');
+        }
         return 0;
       }
 
-      const existingCompanies = await localSoKhoDb.ensureCompaniesInitialized();
-      const existingById = new Map(existingCompanies.map((c) => [c.id, c]));
-      const toSave: CompanyProfile[] = [];
-      let restoredGdtCount = 0;
-
-      for (const ce of cloudEntities) {
-        const existing = existingById.get(ce.id);
-        const restoredGdt = ce.gdtSavedAccount ?? existing?.gdtSavedAccount;
-        if (ce.gdtSavedAccount) restoredGdtCount += 1;
-
-        const merged: CompanyProfile = existing
-          ? {
-              ...existing,
-              name: ce.tenDonVi || existing.name,
-              mst: ce.mst || existing.mst,
-              address: ce.diaChi || existing.address,
-              industryType: ce.nganhNghe || existing.industryType,
-              vatMethod: ce.vatMethod || existing.vatMethod,
-              vatFilingCycle: ce.vatFilingCycle || existing.vatFilingCycle,
-              vatOpeningDeductible: ce.vatOpeningDeductible ?? existing.vatOpeningDeductible,
-              costingMethod: ce.costingMethod || existing.costingMethod,
-              codePrefix: ce.codePrefix || existing.codePrefix,
-              referenceLabel: ce.referenceLabel || existing.referenceLabel,
-              referencePatterns:
-                ce.referencePatterns && ce.referencePatterns.length > 0
-                  ? ce.referencePatterns
-                  : existing.referencePatterns,
-              ...(restoredGdt ? { gdtSavedAccount: restoredGdt } : {}),
-            }
-          : {
-              ...createDefaultCompany({
-                id: ce.id,
-                name: ce.tenDonVi,
-                mst: ce.mst,
-                address: ce.diaChi,
-                industryType: ce.nganhNghe,
-                vatMethod: ce.vatMethod || 'DEDUCTION',
-                vatFilingCycle: ce.vatFilingCycle || 'QUARTERLY',
-                vatOpeningDeductible: ce.vatOpeningDeductible,
-                costingMethod: ce.costingMethod || 'WEIGHTED_END',
-                codePrefix: ce.codePrefix,
-                referenceLabel: ce.referenceLabel,
-                referencePatterns: ce.referencePatterns,
-              }),
-              ...(restoredGdt ? { gdtSavedAccount: restoredGdt } : {}),
-            };
-        toSave.push(merged);
+      // If the user just deleted/edited a company locally (< 1.2s ago), flush that change to Cloud FIRST
+      // so stale deleted companies on Cloud can never be pulled back by a race condition!
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+        await syncWorkspaceToActiveRepos({ silent: true });
+      }
+      // Wait briefly if an auto-sync is currently committing to Cloud
+      let waitLoops = 0;
+      while (syncBusyRef.current && waitLoops < 30) {
+        await new Promise((r) => window.setTimeout(r, 150));
+        waitLoops += 1;
       }
 
-      await localSoKhoDb.saveCompaniesBulk(toSave);
-      await refreshDataset();
-      setSyncStatus('synced');
-      setLastSyncedAt(new Date().toISOString());
-      notify(
-        `Đã tải ${toSave.length} cấu hình doanh nghiệp & ${restoredGdtCount} tài khoản Thuế GDT từ Cloud (file & chỉ mục hóa đơn luôn lưu cục bộ tại máy).`
-      );
-      return toSave.length;
-    } catch (err) {
-      const msg = isFirestoreQuotaError(err)
-        ? 'Đã vượt hạn mức miễn phí trong ngày của Firestore.'
-        : err instanceof Error
-        ? err.message
-        : 'Không thể tải cấu hình từ Cloud.';
-      setSyncError(msg);
-      setQuotaUpgradeUrl(isFirestoreQuotaError(err) ? getFirestoreQuotaUpgradeUrl() : null);
-      setSyncStatus('error');
-      notify(msg, 'error');
-      return 0;
-    }
-  }, [appMode, notify, refreshDataset, repos, updateGdtProxyConfig, user]);
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const [cloudProfile, cloudEntities] = await Promise.all([
+          repos.profileRepo.getProfile(),
+          repos.entityRepo.listEntities(),
+        ]);
+
+        // Restore GDT Proxy / Worker configuration if present on Cloud (without triggering echo-sync)
+        const ds = cloudProfile?.defaultSettings;
+        if (ds && (ds.gdtProxyMode === 'BUILTIN_PROXY' || ds.gdtProxyMode === 'CUSTOM_PROXY')) {
+          await updateGdtProxyConfig(
+            {
+              mode: ds.gdtProxyMode,
+              customProxyUrl: ds.gdtCustomProxyUrl || '',
+            },
+            { silent: true, skipDirty: true }
+          );
+        }
+
+        const usage = computeLocalPreparedCloudUsage({
+          entities: cloudEntities,
+        });
+        setCloudUsage(usage);
+
+        if (cloudEntities.length === 0) {
+          setSyncStatus('synced');
+          if (!options?.silent) {
+            notify('Chưa có cấu hình doanh nghiệp nào được lưu trên Cloud cho tài khoản này.', 'info');
+          }
+          return 0;
+        }
+
+        const localBackup = await localSoKhoDb.exportBackup();
+        const hadUntouchedDefault = isUntouchedDefaultWorkspace(localBackup);
+        const existingCompanies = await localSoKhoDb.ensureCompaniesInitialized();
+        const existingById = new Map(existingCompanies.map((c) => [c.id, c]));
+        const toSave: CompanyProfile[] = [];
+        let restoredGdtCount = 0;
+
+        for (const ce of cloudEntities) {
+          const existing = existingById.get(ce.id);
+          const restoredGdt = ce.gdtSavedAccount ?? existing?.gdtSavedAccount;
+          if (ce.gdtSavedAccount) restoredGdtCount += 1;
+
+          const merged: CompanyProfile = existing
+            ? {
+                ...existing,
+                name: ce.tenDonVi || existing.name,
+                mst: ce.mst || existing.mst,
+                address: ce.diaChi || existing.address,
+                industryType: ce.nganhNghe || existing.industryType,
+                vatMethod: ce.vatMethod || existing.vatMethod,
+                vatFilingCycle: ce.vatFilingCycle || existing.vatFilingCycle,
+                vatOpeningDeductible: ce.vatOpeningDeductible ?? existing.vatOpeningDeductible,
+                costingMethod: ce.costingMethod || existing.costingMethod,
+                codePrefix: ce.codePrefix || existing.codePrefix,
+                referenceLabel: ce.referenceLabel || existing.referenceLabel,
+                referencePatterns:
+                  ce.referencePatterns && ce.referencePatterns.length > 0
+                    ? ce.referencePatterns
+                    : existing.referencePatterns,
+                ...(restoredGdt ? { gdtSavedAccount: restoredGdt } : {}),
+              }
+            : {
+                ...createDefaultCompany({
+                  id: ce.id,
+                  name: ce.tenDonVi,
+                  mst: ce.mst,
+                  address: ce.diaChi,
+                  industryType: ce.nganhNghe,
+                  vatMethod: ce.vatMethod || 'DEDUCTION',
+                  vatFilingCycle: ce.vatFilingCycle || 'QUARTERLY',
+                  vatOpeningDeductible: ce.vatOpeningDeductible,
+                  costingMethod: ce.costingMethod || 'WEIGHTED_END',
+                  codePrefix: ce.codePrefix,
+                  referenceLabel: ce.referenceLabel,
+                  referencePatterns: ce.referencePatterns,
+                }),
+                ...(restoredGdt ? { gdtSavedAccount: restoredGdt } : {}),
+              };
+          toSave.push(merged);
+        }
+
+        await localSoKhoDb.saveCompaniesBulk(toSave);
+
+        // If this machine only had the empty auto-seeded placeholder company, remove it after restoring real Cloud companies
+        const cloudHasDefaultId = cloudEntities.some((ce) => ce.id === 'comp_default');
+        if (hadUntouchedDefault && !cloudHasDefaultId) {
+          await localSoKhoDb.deleteCompanyAndData('comp_default');
+        }
+
+        await refreshDataset();
+        setSyncStatus('synced');
+        setLastSyncedAt(new Date().toISOString());
+        if (!options?.silent) {
+          notify(
+            `Đã tải ${toSave.length} cấu hình doanh nghiệp & ${restoredGdtCount} tài khoản Thuế GDT từ Cloud (file & chỉ mục hóa đơn luôn lưu cục bộ tại máy).`
+          );
+        }
+        return toSave.length;
+      } catch (err) {
+        const msg = isFirestoreQuotaError(err)
+          ? 'Đã vượt hạn mức miễn phí trong ngày của Firestore.'
+          : err instanceof Error
+          ? err.message
+          : 'Không thể tải cấu hình từ Cloud.';
+        setSyncError(msg);
+        setQuotaUpgradeUrl(isFirestoreQuotaError(err) ? getFirestoreQuotaUpgradeUrl() : null);
+        setSyncStatus('error');
+        if (!options?.silent) {
+          notify(msg, 'error');
+        }
+        return 0;
+      }
+    },
+    [appMode, notify, refreshDataset, repos, syncWorkspaceToActiveRepos, updateGdtProxyConfig, user]
+  );
+
+  // Initial Cloud hydration on login:
+  // 1) Immediately show accurate Cloud entity count & clean up legacy invoice docs if any.
+  // 2) On a fresh/blank device (only untouched comp_default), auto-pull company configs & GDT accounts from Cloud!
+  useEffect(() => {
+    if (!authReady || appLoading || appMode !== 'CLOUD_HYBRID' || !user) return;
+    if (hydratedUidRef.current === user.uid) return;
+    hydratedUidRef.current = user.uid;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [localBackup, cloudEntities] = await Promise.all([
+          localSoKhoDb.exportBackup(),
+          repos.entityRepo.listEntities(),
+        ]);
+        if (cancelled) return;
+
+        setCloudUsage(computeLocalPreparedCloudUsage({ entities: cloudEntities }));
+
+        if (isUntouchedDefaultWorkspace(localBackup) && cloudEntities.length > 0) {
+          const count = await pullEntitiesFromCloud({ silent: true });
+          if (!cancelled && count > 0) {
+            notify(`Đã tự động đồng bộ ${count} cấu hình doanh nghiệp & TK Thuế từ Cloud về máy này.`);
+          }
+        }
+      } catch {
+        // Non-blocking hydration: manual sync/pull still works if network was momentarily offline
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [appLoading, appMode, authReady, notify, pullEntitiesFromCloud, repos, user]);
 
   /**
    * Migrates Stream 1 (LOCAL_GUEST) data into the signed-in Stream 2 (CLOUD_HYBRID) account:

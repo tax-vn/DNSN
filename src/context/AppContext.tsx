@@ -194,7 +194,10 @@ interface AppContextValue {
   }>;
   // GDT Tax Invoices & direct handoff to ImportView
   gdtProxyConfig: GdtProxyConfig;
-  updateGdtProxyConfig: (cfg: GdtProxyConfig) => Promise<void>;
+  updateGdtProxyConfig: (
+    cfg: GdtProxyConfig,
+    options?: { silent?: boolean; skipDirty?: boolean }
+  ) => Promise<void>;
   saveCompanyGdtAccount: (params: {
     username: string;
     password: string;
@@ -790,16 +793,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?:
   }, [notify]);
 
   const updateGdtProxyConfig = useCallback(
-    async (cfg: GdtProxyConfig) => {
+    async (cfg: GdtProxyConfig, options?: { silent?: boolean; skipDirty?: boolean }) => {
       const normalized: GdtProxyConfig = {
         mode: cfg.mode,
         customProxyUrl: cfg.customProxyUrl.trim().replace(/\/+$/, ''),
       };
       setGdtProxyConfig(normalized);
       await db.setAppMeta(META_GDT_PROXY_CONFIG, normalized);
-      notify('Đã lưu cấu hình cổng trung chuyển Tổng cục Thuế.');
+      if (!options?.skipDirty) {
+        markSessionDirty();
+      }
+      if (!options?.silent) {
+        notify('Đã lưu cấu hình cổng trung chuyển Tổng cục Thuế.');
+      }
     },
-    [notify]
+    [markSessionDirty, notify]
   );
 
   const pushPreviewToImport = useCallback((preview: ImportPreviewResult) => {
@@ -814,10 +822,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?:
   const refreshDataset = useCallback(async () => {
     const list = await db.ensureCompaniesInitialized();
     setCompanies(list);
-    if (activeCompanyId) {
-      await loadForCompany(activeCompanyId);
+    const targetId =
+      activeCompanyId && list.some((c) => c.id === activeCompanyId) ? activeCompanyId : list[0]?.id;
+    if (targetId) {
+      if (targetId !== activeCompanyId) {
+        setActiveCompanyId(targetId);
+        safeSetStorage(activeCompanyStorageKey, targetId);
+      }
+      await loadForCompany(targetId);
     }
-  }, [activeCompanyId, loadForCompany]);
+  }, [activeCompanyId, activeCompanyStorageKey, loadForCompany]);
 
   const refreshAndMarkDirty = useCallback(async () => {
     await refreshDataset();

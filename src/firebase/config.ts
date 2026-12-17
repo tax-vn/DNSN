@@ -73,17 +73,17 @@ if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedConfig);
   authInstance = getAuth(appInstance);
 
-  // Auto-detect long-polling so Firestore connects quickly over native transport
-  // and gracefully falls back to HTTP long-polling behind restrictive proxies/VPNs.
+  // Force HTTP long-polling so Firestore connects reliably behind proxies/VPNs/iframes
+  // without WebChannel handshake failures ("Failed to get document because the client is offline").
   try {
     dbInstance = resolvedConfig.firestoreDatabaseId
       ? initializeFirestore(
           appInstance,
-          { experimentalAutoDetectLongPolling: true },
+          { experimentalForceLongPolling: true },
           resolvedConfig.firestoreDatabaseId
         )
       : initializeFirestore(appInstance, {
-          experimentalAutoDetectLongPolling: true,
+          experimentalForceLongPolling: true,
         });
   } catch {
     dbInstance = resolvedConfig.firestoreDatabaseId

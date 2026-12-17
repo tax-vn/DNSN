@@ -49,16 +49,32 @@ export function createLocalRepositories(ownerUid = LOCAL_GUEST_UID): IStorageRep
           updatedAt: new Date().toISOString(),
         });
       },
-      async upsertEntitiesBatch(entities: StorageEntityRecord[]): Promise<void> {
-        if (entities.length === 0) return;
+      async upsertEntitiesBatch(
+        entities: StorageEntityRecord[],
+        options?: { pruneMissing?: boolean }
+      ): Promise<{ deletedCount: number }> {
+        const pruneMissing = Boolean(options?.pruneMissing);
         const now = new Date().toISOString();
-        await localDexieDb.entities.bulkPut(
-          entities.map((e) => ({
-            ...e,
-            ownerUid,
-            updatedAt: e.updatedAt || now,
-          }))
-        );
+        if (entities.length > 0) {
+          await localDexieDb.entities.bulkPut(
+            entities.map((e) => ({
+              ...e,
+              ownerUid,
+              updatedAt: e.updatedAt || now,
+            }))
+          );
+        }
+        let deletedCount = 0;
+        if (pruneMissing) {
+          const incomingIds = new Set(entities.map((e) => e.id));
+          const existing = await localDexieDb.entities.where('ownerUid').equals(ownerUid).toArray();
+          const staleIds = existing.filter((e) => !incomingIds.has(e.id)).map((e) => e.id);
+          if (staleIds.length > 0) {
+            await localDexieDb.entities.bulkDelete(staleIds);
+            deletedCount = staleIds.length;
+          }
+        }
+        return { deletedCount };
       },
       async deleteEntity(entityId: string): Promise<void> {
         const existing = await localDexieDb.entities.get(entityId);
