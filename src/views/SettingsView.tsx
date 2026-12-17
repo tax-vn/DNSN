@@ -19,6 +19,7 @@ import {
   HardDrive,
   Image as ImageIcon,
   KeyRound,
+  Layers,
   Loader2,
   LogIn,
   LogOut,
@@ -87,6 +88,7 @@ export const SettingsView: React.FC = () => {
   const {
     companies,
     dataset,
+    navigate,
     switchCompany,
     createCompany,
     updateCompany,
@@ -361,6 +363,14 @@ export const SettingsView: React.FC = () => {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => navigate({ view: 'tax-invoices', tab: 'BATCH_GDT' })}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Tải hóa đơn hàng loạt
+            </button>
             <button
               type="button"
               onClick={() => {

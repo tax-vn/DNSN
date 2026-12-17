@@ -947,6 +947,21 @@ export async function clearCompanyTaxInvoices(companyId: string): Promise<void> 
   await tx.done;
 }
 
+export async function getTaxInvoiceCountsByCompany(): Promise<Record<string, number>> {
+  const db = await getDb();
+  const counts: Record<string, number> = {};
+  const tx = db.transaction('taxInvoices', 'readonly');
+  const idx = tx.objectStore('taxInvoices').index('by-company');
+  let cursor = await idx.openKeyCursor();
+  while (cursor) {
+    const cid = String(cursor.key);
+    counts[cid] = (counts[cid] ?? 0) + 1;
+    cursor = await cursor.continue();
+  }
+  await tx.done;
+  return counts;
+}
+
 /**
  * Strips heavy embedded `rawXml` payloads from all `taxInvoices` records in the active owner's DB
  * while preserving 100% of invoice metadata, amounts, partner info, and parsed line items.

@@ -37,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { GdtDownloadLockState, useApp } from '../context/AppContext';
+import { BatchGdtDownloadPanel } from '../components/BatchGdtDownloadPanel';
 import { InvoicePresentationModal } from '../components/InvoicePresentationModal';
 import {
   buildExpenseCommitPayloadFromTaxInvoices,
@@ -102,7 +103,7 @@ import {
 import { solveGdtCaptcha } from '../utils/gdtCaptchaSolver';
 import { formatDisplayDate, getMonthDateRange, getQuarterDateRange, todayIso } from '../utils/normalize';
 
-type SourceTab = 'GDT_ONLINE' | 'XML_OFFLINE';
+type SourceTab = 'GDT_ONLINE' | 'BATCH_GDT' | 'XML_OFFLINE';
 type FetchScope = 'PURCHASE' | 'SALE' | 'BOTH';
 type FetchPeriodMode = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
 type TablePeriodMode = 'ALL' | 'MONTH' | 'QUARTER' | 'YEAR';
@@ -114,6 +115,7 @@ const makeTaxLineKey = (invoiceId: string, lineIdx: number) => `${invoiceId}::${
 export const TaxInvoicesView: React.FC = () => {
   const {
     dataset,
+    navContext,
     gdtProxyConfig,
     updateGdtProxyConfig,
     saveCompanyGdtAccount,
@@ -137,7 +139,14 @@ export const TaxInvoicesView: React.FC = () => {
   } = useApp();
 
   // Source tabs & proxy setup modal
-  const [sourceTab, setSourceTab] = useState<SourceTab>('GDT_ONLINE');
+  const [sourceTab, setSourceTab] = useState<SourceTab>(() =>
+    navContext.tab === 'BATCH_GDT' ? 'BATCH_GDT' : 'GDT_ONLINE'
+  );
+  useEffect(() => {
+    if (navContext.tab === 'BATCH_GDT') {
+      setSourceTab('BATCH_GDT');
+    }
+  }, [navContext.tab]);
   const [showProxyModal, setShowProxyModal] = useState(false);
   const [proxyDraft, setProxyDraft] = useState<GdtProxyConfig>(gdtProxyConfig);
   const [proxyStatus, setProxyStatus] = useState<{
@@ -2848,7 +2857,7 @@ export const TaxInvoicesView: React.FC = () => {
       {/* Top Acquisition Card: Online GDT vs Offline XML/ZIP */}
       <section className="bg-white border border-slate-200/90 rounded-xl overflow-hidden">
         <div className="px-4 py-2.5 border-b border-slate-200/80 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg self-start">
+          <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg self-start flex-wrap">
             <button
               type="button"
               onClick={() => setSourceTab('GDT_ONLINE')}
@@ -2858,7 +2867,18 @@ export const TaxInvoicesView: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Kết nối cổng Thuế (hoadondientu.gdt.gov.vn)
+              Kết nối cổng Thuế (1 hồ sơ)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourceTab('BATCH_GDT')}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                sourceTab === 'BATCH_GDT'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Tải hàng loạt nhiều hồ sơ
             </button>
             <button
               type="button"
@@ -3661,8 +3681,13 @@ export const TaxInvoicesView: React.FC = () => {
                 )}
               </div>
           </div>
+        ) : sourceTab === 'BATCH_GDT' ? (
+          <BatchGdtDownloadPanel
+            proxyStatus={proxyStatus}
+            onOpenProxyModal={() => setShowProxyModal(true)}
+          />
         ) : (
-          /* Tab 2: Offline XML / ZIP Batch Importer */
+          /* Tab 3: Offline XML / ZIP Batch Importer */
           <div className="p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -3741,7 +3766,9 @@ export const TaxInvoicesView: React.FC = () => {
       </section>
 
       {/* 4-Column Summary Strip (Strictly separating Mua vào vs Bán ra) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+      {sourceTab !== 'BATCH_GDT' && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200/90 rounded-xl px-3.5 py-2.5 flex flex-col justify-between">
           <div className="text-xs font-medium text-slate-500">Hóa đơn hợp lệ (trên Thuế / XML)</div>
           <div className="mt-1 flex items-baseline gap-2.5 flex-wrap">
@@ -4861,6 +4888,8 @@ export const TaxInvoicesView: React.FC = () => {
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* Electronic Invoice Presentation Modal */}
       <InvoicePresentationModal

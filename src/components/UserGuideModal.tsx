@@ -436,6 +436,16 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                     xem bản thể hiện có dấu chữ ký số hợp lệ, tải <strong>PDF gốc (NCC)</strong> hoặc mở nhanh liên kết tra
                     cứu kèm Mã tra cứu của nhà cung cấp.
                   </li>
+                  <li>
+                    <strong>Tải hàng loạt nhiều hồ sơ doanh nghiệp:</strong> Chuyển sang tab{' '}
+                    <strong>Tải hàng loạt nhiều hồ sơ</strong> (hoặc bấm nút <strong>Tải hóa đơn hàng loạt</strong> ngay
+                    trong mục <em>Doanh nghiệp &amp; Sao lưu</em>) để chọn nhiều công ty cùng lúc, mở khóa đồng loạt bằng 1{' '}
+                    <strong>Mã PIN chung</strong>, chọn kỳ và chỉ định một thư mục đích duy nhất. Hệ thống tự chạy tuần tự
+                    trọn bộ 5 bước (Chi tiết · XML · Excel GDT · Mẫu 04/SS · PDF A4), ghi ngay ra{' '}
+                    <code>&lt;Thư mục chỉ định&gt;/&lt;MST&gt;/...</code> (hoặc tự tải .zip theo MST khi trình duyệt không hỗ
+                    trợ ghi đĩa), tự bỏ qua hồ sơ lỗi để chạy tiếp và hỗ trợ nút{' '}
+                    <strong>Chạy lại riêng các hồ sơ lỗi</strong>.
+                  </li>
                 </ul>
               </>
             )}

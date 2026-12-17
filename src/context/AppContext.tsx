@@ -183,6 +183,7 @@ interface AppContextValue {
     companyName?: string;
     files: CompanyBackupFileInput[];
     requestPermissionIfNeeded?: boolean;
+    customRootHandle?: LocalDirectoryHandle | null;
   }) => Promise<{
     ok: boolean;
     savedCount: number;
@@ -211,6 +212,7 @@ interface AppContextValue {
   loadSavedCompanyGdtPassword: () => Promise<{ username: string; password: string } | null>;
   removeCompanyGdtAccount: () => Promise<void>;
   upsertTaxInvoices: (records: TaxInvoiceRecord[], silent?: boolean) => Promise<void>;
+  upsertTaxInvoicesForCompany: (companyId: string, records: TaxInvoiceRecord[]) => Promise<void>;
   removeTaxInvoices: (ids: string[]) => Promise<void>;
   clearTaxInvoices: () => Promise<void>;
   pendingImportPreview: ImportPreviewResult | null;
@@ -591,17 +593,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?:
       companyName?: string;
       files: CompanyBackupFileInput[];
       requestPermissionIfNeeded?: boolean;
+      customRootHandle?: LocalDirectoryHandle | null;
     }) => {
       if (!isDirectoryPickerSupported()) {
         return { ok: false, savedCount: 0, failedCount: 0, reason: 'UNSUPPORTED' as const };
       }
-      const handle = backupDirHandleRef.current;
+      const isCustom = Boolean(params.customRootHandle);
+      const handle = params.customRootHandle ?? backupDirHandleRef.current;
       if (!handle) {
         return { ok: false, savedCount: 0, failedCount: 0, reason: 'NO_FOLDER' as const };
       }
       try {
         const perm = await checkDirectoryPermission(handle, params.requestPermissionIfNeeded ?? true);
-        setBackupPermissionState(perm);
+        if (!isCustom) {
+          setBackupPermissionState(perm);
+        }
         if (perm !== 'granted') {
           return {
             ok: false,
@@ -906,6 +912,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?:
       }
     },
     [refreshAndMarkDirty, notify]
+  );
+
+  const upsertTaxInvoicesForCompany = useCallback(
+    async (companyId: string, records: TaxInvoiceRecord[]) => {
+      if (records.length === 0) return;
+      await db.upsertTaxInvoicesBulk(records);
+      if (companyId === activeCompanyId) {
+        await refreshDataset();
+      }
+      markSessionDirty();
+    },
+    [activeCompanyId, refreshDataset, markSessionDirty]
   );
 
   const removeTaxInvoices = useCallback(
@@ -1719,6 +1737,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?:
         loadSavedCompanyGdtPassword,
         removeCompanyGdtAccount,
         upsertTaxInvoices,
+        upsertTaxInvoicesForCompany,
         removeTaxInvoices,
         clearTaxInvoices,
         pendingImportPreview,
