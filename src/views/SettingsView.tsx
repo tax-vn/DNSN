@@ -347,7 +347,7 @@ export const SettingsView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3.5">
       {/* Multi-Company Switcher & Creation */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -439,7 +439,7 @@ export const SettingsView: React.FC = () => {
       </section>
 
       {/* Active Company Industry & Accounting Configuration */}
-      <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+      <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
         <div className="pb-3 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">
             Cấu hình nghiệp vụ & loại hình cho &quot;{dataset.company.name}&quot;
@@ -643,7 +643,7 @@ export const SettingsView: React.FC = () => {
           </button>
         </div>
 
-        <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Background color, Font family & Font size */}
           <div className="space-y-4">
             <div>
@@ -904,7 +904,7 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-4 space-y-3">
           {!authReady ? (
             <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center gap-2 text-xs text-slate-600">
               <Loader2 className="w-4 h-4 animate-spin text-slate-500" />
@@ -1070,7 +1070,7 @@ export const SettingsView: React.FC = () => {
           </label>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-4 space-y-3">
           <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1 min-w-0">
               <div className="text-xs text-slate-500">Đường dẫn thư mục sao lưu đang gắn</div>
@@ -1249,8 +1249,8 @@ export const SettingsView: React.FC = () => {
       </section>
 
       {/* Manual Backup, Restore & Sample Excel Tools */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Sao lưu & Phục hồi thủ công (.json)</h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -1306,7 +1306,7 @@ export const SettingsView: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Tải file Excel mẫu chuẩn cấu trúc Bangke</h2>
             <p className="text-xs text-slate-500 mt-0.5">

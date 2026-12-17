@@ -563,7 +563,7 @@ export const CatalogView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Sub-navigation bar */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg self-start flex-wrap">
@@ -946,7 +946,7 @@ export const CatalogView: React.FC = () => {
 
       {/* TAB 3: UoM Conversions */}
       {tab === 'uom' && (
-        <div className="space-y-5">
+        <div className="space-y-3.5">
           <form
             onSubmit={handleAddQuickUom}
             className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
@@ -1047,7 +1047,7 @@ export const CatalogView: React.FC = () => {
 
       {/* TAB 4: Remembered Classification Rules */}
       {tab === 'rules' && (
-        <div className="space-y-5">
+        <div className="space-y-3.5">
           <form
             onSubmit={handleAddRule}
             className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row gap-3 items-end"

@@ -2844,15 +2844,15 @@ export const TaxInvoicesView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {/* Top Acquisition Card: Online GDT vs Offline XML/ZIP */}
       <section className="bg-white border border-slate-200/90 rounded-xl overflow-hidden">
-        <div className="px-5 py-3 border-b border-slate-200/80 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="px-4 py-2.5 border-b border-slate-200/80 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg self-start">
             <button
               type="button"
               onClick={() => setSourceTab('GDT_ONLINE')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 sourceTab === 'GDT_ONLINE'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -2863,7 +2863,7 @@ export const TaxInvoicesView: React.FC = () => {
             <button
               type="button"
               onClick={() => setSourceTab('XML_OFFLINE')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 sourceTab === 'XML_OFFLINE'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -2873,7 +2873,7 @@ export const TaxInvoicesView: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <span className="text-xs text-slate-500 hidden lg:inline">
               Trung chuyển:{' '}
               <span className="font-medium text-slate-800">
@@ -2883,7 +2883,7 @@ export const TaxInvoicesView: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowProxyModal(true)}
-              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 h-7.5 px-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap"
             >
               <Settings2 className="w-3.5 h-3.5 text-slate-500" />
               Cấu hình Proxy / Worker
@@ -2893,10 +2893,10 @@ export const TaxInvoicesView: React.FC = () => {
 
         {/* Tab 1: Direct GDT Portal Connection */}
         {sourceTab === 'GDT_ONLINE' ? (
-          <div className="p-5 space-y-4">
+          <div className="p-4 space-y-3">
             {/* Proxy guidance banner if unavailable or running outdated Worker */}
             {proxyStatus.checked && !proxyStatus.ok && (
-              <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="text-xs text-amber-900 leading-relaxed flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>{proxyStatus.message}</span>
@@ -2921,7 +2921,7 @@ export const TaxInvoicesView: React.FC = () => {
             )}
 
             {!gdtToken ? (
-              <form onSubmit={handleLoginGdt} className="space-y-4">
+              <form onSubmit={handleLoginGdt} className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -3024,7 +3024,7 @@ export const TaxInvoicesView: React.FC = () => {
 
                 {/* Saved backup credential unlock bar (when restored on a new machine or not auto-remembered on device) */}
                 {credStatus === 'LOCKED_BACKUP' && savedGdtAccount && !editingSavedCred && (
-                  <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/70 space-y-2.5">
+                  <div className="px-3 py-2.5 rounded-lg border border-blue-200 bg-blue-50/70 space-y-2">
                     <div className="flex items-start justify-between gap-3">
                       <div className="text-xs text-slate-800 flex items-start gap-2">
                         <Lock className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
@@ -3355,7 +3355,7 @@ export const TaxInvoicesView: React.FC = () => {
             )}
 
             {/* Always-Visible GDT Fetch Controls (Period Picker + Standard/POS Checkboxes + Download Button) */}
-            <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div className="pt-3 border-t border-slate-200/80 space-y-2.5">
               {/* Period Mode & Month / Quarter / Year Picker */}
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium">
@@ -3529,7 +3529,7 @@ export const TaxInvoicesView: React.FC = () => {
                 </div>
 
                 {/* Unified Footer Strip: Invoice Source Options + Auto-archive Folder Path (single elevation, no nested cards) */}
-                <div className="pt-3 border-t border-slate-100 space-y-2">
+                <div className="pt-2.5 border-t border-slate-100 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs">
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
                       <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
@@ -3663,7 +3663,7 @@ export const TaxInvoicesView: React.FC = () => {
           </div>
         ) : (
           /* Tab 2: Offline XML / ZIP Batch Importer */
-          <div className="p-5 space-y-4">
+          <div className="p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
@@ -3741,17 +3741,17 @@ export const TaxInvoicesView: React.FC = () => {
       </section>
 
       {/* 4-Column Summary Strip (Strictly separating Mua vào vs Bán ra) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-3.5 py-2.5 flex flex-col justify-between">
           <div className="text-xs font-medium text-slate-500">Hóa đơn hợp lệ (trên Thuế / XML)</div>
-          <div className="mt-2 flex items-baseline gap-2.5 flex-wrap">
-            <span className="text-[22px] font-bold tracking-tight text-slate-900 num">{summary.validCount}</span>
+          <div className="mt-1 flex items-baseline gap-2.5 flex-wrap">
+            <span className="text-xl font-bold tracking-tight text-slate-900 num">{summary.validCount}</span>
             <span className="text-xs text-slate-500 num">
               Mua: <strong className="font-semibold text-slate-700">{summary.purchaseCount}</strong> · Bán:{' '}
               <strong className="font-semibold text-slate-700">{summary.saleCount}</strong>
             </span>
           </div>
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+          <div className="mt-2 pt-2 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
             <span>Thay thế / ĐC:</span>
             <span className="num font-medium text-amber-700">{summary.warningCount}</span>
             <span aria-hidden="true" className="text-slate-300">
@@ -3762,45 +3762,45 @@ export const TaxInvoicesView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-3.5 py-2.5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
             <span>Mua vào · Tiền hàng chưa thuế</span>
             <span className="num text-slate-400">{summary.purchaseCount} HĐ</span>
           </div>
-          <div className="mt-2 text-[22px] font-bold tracking-tight text-slate-900 num">
+          <div className="mt-1 text-xl font-bold tracking-tight text-slate-900 num">
             {formatVND(summary.purchaseAmount)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
+          <div className="mt-2 pt-2 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>Thuế GTGT đầu vào:</span>
             <span className="num font-semibold text-blue-700">{formatVND(summary.purchaseTax)} đ</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-3.5 py-2.5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
             <span>Bán ra · Tiền hàng chưa thuế</span>
             <span className="num text-slate-400">{summary.saleCount} HĐ</span>
           </div>
-          <div className="mt-2 text-[22px] font-bold tracking-tight text-slate-900 num">
+          <div className="mt-1 text-xl font-bold tracking-tight text-slate-900 num">
             {formatVND(summary.saleAmount)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
+          <div className="mt-2 pt-2 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>Thuế GTGT đầu ra:</span>
             <span className="num font-semibold text-emerald-700">{formatVND(summary.saleTax)} đ</span>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 flex flex-col justify-between">
+        <div className="bg-white border border-slate-200/90 rounded-xl px-3.5 py-2.5 flex flex-col justify-between">
           <div className="text-xs font-medium text-slate-500">Đối chiếu với Sổ hiện tại</div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-[22px] font-bold tracking-tight text-blue-700 num">
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-xl font-bold tracking-tight text-blue-700 num">
               {summary.notInWarehouseCount}
             </span>
             <span className="text-xs text-slate-500">chưa ghi sổ</span>
           </div>
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+          <div className="mt-2 pt-2 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
             <span>Khớp:</span>
             <span className="num font-medium text-emerald-700">{summary.matchedCount}</span>
             <span aria-hidden="true" className="text-slate-300">
@@ -3827,7 +3827,7 @@ export const TaxInvoicesView: React.FC = () => {
       {/* Main Tax Invoice Table & Detailed Classification Tab */}
       <section className="bg-white border border-slate-200/90 rounded-xl overflow-hidden">
         {/* Consolidated Top Bar: View Tabs (left) + Time Period Filter (right) */}
-        <div className="px-5 py-3 border-b border-slate-200/80 bg-slate-50/50 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-2.5 border-b border-slate-200/80 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2.5">
           <div className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-lg">
             <button
               type="button"
@@ -3948,7 +3948,7 @@ export const TaxInvoicesView: React.FC = () => {
         </div>
 
         {/* Filter & Batch Action Bar */}
-        <div className="px-5 py-3 border-b border-slate-200/80 space-y-2.5">
+        <div className="px-4 py-2.5 border-b border-slate-200/80 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -4009,7 +4009,7 @@ export const TaxInvoicesView: React.FC = () => {
           </div>
 
           {/* Batch operations toolbar */}
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-slate-500">
               Đang hiển thị <span className="num font-semibold text-slate-900">{filteredItems.length}</span> hóa đơn
               {selectedIds.size > 0 && (
@@ -4113,7 +4113,7 @@ export const TaxInvoicesView: React.FC = () => {
         {/* TAB A: Summary Invoice List */}
         {tableViewTab === 'SUMMARY' ? (
           filteredItems.length === 0 ? (
-            <div className="p-12 text-center space-y-2">
+            <div className="py-8 px-4 text-center space-y-1.5">
               <Landmark className="w-8 h-8 text-slate-300 mx-auto" />
               <div className="text-sm font-medium text-slate-700">
                 {taxInvoices.length === 0

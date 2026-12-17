@@ -237,9 +237,9 @@ const WorkspaceShell: React.FC = () => {
       <div className="flex-1 min-w-0 flex flex-col">
         <TopBar />
 
-        <main className="flex-1 p-5 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3.5 lg:p-4 w-full">
           {showBackupReminder && (
-            <div className="mb-4 rounded-lg border border-amber-200/90 bg-amber-50/80 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+            <div className="mb-3 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-900">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">{backupReminderReason}</span>

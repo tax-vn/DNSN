@@ -479,7 +479,7 @@ export const VouchersView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Tabs & Search Toolbar */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg self-start">
@@ -831,7 +831,7 @@ export const VouchersView: React.FC = () => {
 
       {/* TAB 3: Reference Tag History (Biển số xe / Công trình / Lệnh SX) */}
       {tab === 'reference' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
           <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 text-xs font-semibold text-slate-900">
               Danh sách {dataset.company.referenceLabel} ({referenceGroups.length})

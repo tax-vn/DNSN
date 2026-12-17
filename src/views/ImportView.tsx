@@ -409,9 +409,9 @@ export const ImportView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3.5">
       {/* Step 1: Upload Panel */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5">
+      <section className="bg-white border border-slate-200 rounded-lg p-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">

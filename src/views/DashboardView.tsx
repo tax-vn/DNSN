@@ -122,10 +122,10 @@ export const DashboardView: React.FC = () => {
   const activeBatches = dataset.importBatches.filter((b) => b.status === 'ACTIVE').slice(0, 6);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3.5">
       {/* Empty onboarding banner when no data yet */}
       {isEmpty && (
-        <div className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-base font-semibold text-slate-900">
               Bắt đầu sổ kho cho {dataset.company.name}
@@ -174,16 +174,16 @@ export const DashboardView: React.FC = () => {
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
           <div className="text-xs font-medium text-slate-500">
             Giá trị tồn kho · {formatPeriodLabel(activePeriod)}
           </div>
-          <div className="mt-2 text-2xl font-semibold text-slate-900 num">
+          <div className="mt-1.5 text-xl font-semibold text-slate-900 num">
             {formatVND(metrics.stockValue)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5">
+          <div className="mt-1.5 text-xs text-slate-500 flex items-center gap-1.5">
             <span className="num font-medium text-slate-700">{metrics.activeSkuCount}</span>
             <span>mã còn tồn</span>
             <span aria-hidden="true">·</span>
@@ -192,15 +192,15 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
           <div className="text-xs font-medium text-slate-500">
             Doanh thu & Lãi gộp · {formatPeriodLabel(activePeriod)}
           </div>
-          <div className="mt-2 text-2xl font-semibold text-slate-900 num">
+          <div className="mt-1.5 text-xl font-semibold text-slate-900 num">
             {formatVND(metrics.periodSalesRevenue)}
             <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5">
+          <div className="mt-1.5 text-xs text-slate-500 flex items-center gap-1.5">
             <span>Lãi gộp</span>
             <span className="num font-medium text-emerald-700">{formatVND(metrics.periodGrossProfit)} đ</span>
             <span aria-hidden="true">·</span>
@@ -208,9 +208,9 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
           <div className="text-xs font-medium text-slate-500">Tổng đối chiếu toàn sổ</div>
-          <div className="mt-2 space-y-1 text-xs">
+          <div className="mt-1.5 space-y-1 text-xs">
             <div className="flex items-center justify-between">
               <span className="text-slate-600">
                 Mua vào (<span className="num font-medium text-slate-900">{metrics.purchaseCount}</span> HĐ)
@@ -234,7 +234,7 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">
               Thuế GTGT · {metrics.vatRow?.label ?? formatPeriodLabel(activePeriod)}
@@ -250,7 +250,7 @@ export const DashboardView: React.FC = () => {
           {metrics.vatRow ? (
             <>
               <div
-                className={`mt-2 text-2xl font-semibold num ${
+                className={`mt-1.5 text-xl font-semibold num ${
                   metrics.vatRow.status === 'PAYABLE'
                     ? 'text-red-600'
                     : metrics.vatRow.status === 'REFUND_OR_CARRY'
@@ -263,7 +263,7 @@ export const DashboardView: React.FC = () => {
                   : formatVND(metrics.vatRow.vatDeductibleCarry)}
                 <span className="text-xs font-normal text-slate-400 ml-1">đ</span>
               </div>
-              <div className="mt-2 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+              <div className="mt-1.5 text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
                 <span
                   className={`font-medium ${
                     metrics.vatRow.status === 'PAYABLE'
@@ -297,10 +297,10 @@ export const DashboardView: React.FC = () => {
       </div>
 
       {/* Main 2-column operational panels */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3.5">
         {/* Negative Stock Alerts (2 cols) */}
         <section className="xl:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <AlertTriangle
                 className={`w-4 h-4 ${ledger.negativeAlerts.length > 0 ? 'text-red-600' : 'text-slate-400'}`}

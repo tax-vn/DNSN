@@ -275,7 +275,7 @@ export const WarehouseOpsView: React.FC = () => {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Tabs */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5">
         <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg flex-wrap">
@@ -320,8 +320,8 @@ export const WarehouseOpsView: React.FC = () => {
 
       {/* TAB 1: Opening Balances */}
       {tab === 'opening' && (
-        <div className="space-y-5">
-          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="space-y-3.5">
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">Nhập tồn đầu kỳ (Thủ công hoặc Excel)</h2>
@@ -621,10 +621,10 @@ export const WarehouseOpsView: React.FC = () => {
 
       {/* TAB 3: Stocktake & Adjustment */}
       {tab === 'stocktake' && (
-        <div className="space-y-5">
+        <div className="space-y-3.5">
           <form
             onSubmit={handleCreateAdjustment}
-            className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+            className="bg-white border border-slate-200 rounded-lg p-4 space-y-3"
           >
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Lập phiếu điều chỉnh sau kiểm kê</h2>
@@ -791,8 +791,8 @@ export const WarehouseOpsView: React.FC = () => {
 
       {/* TAB 4: Costing Method & Monthly Period Closing */}
       {tab === 'closing' && (
-        <div className="space-y-6">
-          <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="space-y-3.5">
+          <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Phương pháp tính giá vốn xuất kho</h2>
               <p className="text-xs text-slate-500 mt-0.5">

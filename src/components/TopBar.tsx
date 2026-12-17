@@ -93,7 +93,7 @@ export const TopBar: React.FC = () => {
   const isCloudBusy = syncStatus === 'syncing';
 
   return (
-    <header className="h-14 bg-white border-b border-slate-200/90 px-5 lg:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+    <header className="h-13 bg-white border-b border-slate-200/90 px-3.5 lg:px-4 flex items-center justify-between gap-3 sticky top-0 z-20">
       {/* Left: Crisp Breadcrumb */}
       <div className="flex items-center gap-2 text-sm min-w-0">
         <span className="text-slate-400 truncate max-w-[220px] hidden sm:inline">

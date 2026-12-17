@@ -707,7 +707,7 @@ export const ReportsView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Unified Report Tabs + Period Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
@@ -852,7 +852,7 @@ export const ReportsView: React.FC = () => {
 
       {/* REPORT 0: KQKD & Lợi nhuận (Báo cáo Kết quả Hoạt động Kinh doanh - Mẫu B02-DNN) */}
       {tab === 'pnl' && pnlReport && (
-        <div className="space-y-5">
+        <div className="space-y-3.5">
           {/* Source & CIT Rate Control Bar */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
@@ -1889,7 +1889,7 @@ export const ReportsView: React.FC = () => {
 
       {/* REPORT 6: VAT Declaration (Monthly / Quarterly Payable vs Deductible/Refund) */}
       {tab === 'vat' && (
-        <div className="space-y-5">
+        <div className="space-y-3.5">
           {/* VAT Control Bar */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
