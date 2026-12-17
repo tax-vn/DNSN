@@ -1,0 +1,697 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // Global Hardened Primitives & Dual-Mode RBAC
+    // =========================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 320;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isPrimaryAdmin() {
+      return isVerifiedUser()
+        && callerEmail() == 'thongbao.khaithue@gmail.com';
+    }
+
+    function isDelegatedAdmin() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/allowedUsers/$(callerEmail()))
+        && get(/databases/$(database)/documents/allowedUsers/$(callerEmail())).data.active == true
+        && get(/databases/$(database)/documents/allowedUsers/$(callerEmail())).data.role == 'admin';
+    }
+
+    function isAdmin() {
+      return isPrimaryAdmin() || isDelegatedAdmin();
+    }
+
+    function isAllowedActiveUser() {
+      return isPrimaryAdmin()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/allowedUsers/$(callerEmail()))
+          && get(/databases/$(database)/documents/allowedUsers/$(callerEmail())).data.active == true
+        );
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(emailId) {
+      return emailId is string
+        && emailId.size() >= 3
+        && emailId.size() <= 320
+        && emailId == emailId.lower()
+        && emailId.matches('^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$');
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is timestamp;
+    }
+
+    // Master Gate Parent Ownership Check
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == userId;
+    }
+
+    // =========================================================
+    // Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // =========================================================
+    function isValidAllowedUser(data, emailId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'email',
+          'role',
+          'active',
+          'note',
+          'quotaLimitMB',
+          'addedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'uid',
+          'displayName',
+          'photoURL',
+          'role',
+          'active',
+          'note',
+          'quotaLimitMB',
+          'addedBy',
+          'createdAt',
+          'lastLoginAt',
+          'updatedAt'
+        ])
+        && data.email is string
+        && data.email == emailId
+        && isValidEmailDocId(data.email)
+        && isOptionalString(data, 'uid', 128)
+        && isOptionalString(data, 'displayName', 200)
+        && isOptionalString(data, 'photoURL', 1000)
+        && data.role in ['admin', 'member']
+        && data.active is bool
+        && data.note is string && data.note.size() <= 300
+        && (data.quotaLimitMB is int || data.quotaLimitMB is float)
+        && data.quotaLimitMB >= 1 && data.quotaLimitMB <= 10240
+        && data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 320
+        && data.createdAt is timestamp
+        && isOptionalTimestamp(data, 'lastLoginAt')
+        && data.updatedAt is timestamp
+        // Hard protection for Primary Admin
+        && (emailId != 'thongbao.khaithue@gmail.com' || (data.role == 'admin' && data.active == true));
+    }
+
+    function isValidLocalStorageSummary(m) {
+      return m is map
+        && m.keys().hasAll(['fileCount', 'totalBytes', 'lastReportedAt'])
+        && m.keys().hasOnly(['fileCount', 'totalBytes', 'lastReportedAt'])
+        && m.fileCount is int && m.fileCount >= 0 && m.fileCount <= 10000000
+        && (m.totalBytes is int || m.totalBytes is float) && m.totalBytes >= 0
+        && m.lastReportedAt is string && m.lastReportedAt.size() <= 64;
+    }
+
+    function isValidUsageSnapshot(m) {
+      return m is map
+        && m.keys().hasAll([
+          'entityCount',
+          'summaryCount',
+          'invoiceIndexCount',
+          'estimatedBytes',
+          'updatedAt'
+        ])
+        && m.keys().hasOnly([
+          'entityCount',
+          'summaryCount',
+          'invoiceIndexCount',
+          'estimatedBytes',
+          'updatedAt'
+        ])
+        && m.entityCount is int && m.entityCount >= 0 && m.entityCount <= 10000
+        && m.summaryCount is int && m.summaryCount >= 0 && m.summaryCount <= 100000
+        && m.invoiceIndexCount is int && m.invoiceIndexCount >= 0 && m.invoiceIndexCount <= 500000
+        && (m.estimatedBytes is int || m.estimatedBytes is float) && m.estimatedBytes >= 0
+        && m.updatedAt is string && m.updatedAt.size() <= 64;
+    }
+
+    function isValidDefaultSettings(m) {
+      return m is map
+        && m.keys().size() <= 12
+        && m.keys().hasOnly([
+          'activeEntityId',
+          'bgColor',
+          'fontFamily',
+          'fontSizePx',
+          'brandName',
+          'gdtProxyMode',
+          'gdtCustomProxyUrl'
+        ])
+        && isOptionalString(m, 'activeEntityId', 128)
+        && isOptionalString(m, 'bgColor', 20)
+        && isOptionalString(m, 'fontFamily', 40)
+        && (!('fontSizePx' in m) || (m.fontSizePx is int && m.fontSizePx >= 10 && m.fontSizePx <= 24))
+        && isOptionalString(m, 'brandName', 100)
+        && (!('gdtProxyMode' in m) || m.gdtProxyMode in ['BUILTIN_PROXY', 'CUSTOM_PROXY'])
+        && isOptionalString(m, 'gdtCustomProxyUrl', 500);
+    }
+
+    function isValidUserAccount(data, userId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'phone',
+          'defaultSettings',
+          'localStorageSummary',
+          'usageSnapshot',
+          'createdAt',
+          'lastLoginAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'phone',
+          'photoURL',
+          'defaultSettings',
+          'localStorageSummary',
+          'usageSnapshot',
+          'createdAt',
+          'lastLoginAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() <= 320
+        && data.displayName is string && data.displayName.size() <= 200
+        && data.phone is string && data.phone.size() <= 40
+        && isOptionalString(data, 'photoURL', 1000)
+        && isValidDefaultSettings(data.defaultSettings)
+        && isValidLocalStorageSummary(data.localStorageSummary)
+        && isValidUsageSnapshot(data.usageSnapshot)
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReferencePatterns(arr) {
+      return arr is list
+        && arr.size() <= 30
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 200));
+    }
+
+    function isValidCloudEntity(data, userId, entityId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'mst',
+          'tenDonVi',
+          'diaChi',
+          'cheDoKeToan',
+          'nganhNghe',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'mst',
+          'tenDonVi',
+          'diaChi',
+          'cheDoKeToan',
+          'nganhNghe',
+          'vatMethod',
+          'vatFilingCycle',
+          'costingMethod',
+          'codePrefix',
+          'referenceLabel',
+          'referencePatterns',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == entityId
+        && isValidId(data.ownerUid) && data.ownerUid == userId
+        && data.mst is string && data.mst.size() <= 32
+        && data.tenDonVi is string && data.tenDonVi.size() >= 1 && data.tenDonVi.size() <= 300
+        && data.diaChi is string && data.diaChi.size() <= 500
+        && data.cheDoKeToan is string && data.cheDoKeToan.size() <= 64
+        && data.nganhNghe in ['AUTO', 'TRADE', 'CONSTRUCTION', 'MANUFACTURING', 'SERVICE', 'CUSTOM']
+        && (!('vatMethod' in data) || data.vatMethod in ['DEDUCTION', 'DIRECT'])
+        && (!('vatFilingCycle' in data) || data.vatFilingCycle in ['MONTHLY', 'QUARTERLY'])
+        && (!('costingMethod' in data) || data.costingMethod in ['WEIGHTED_END', 'WEIGHTED_MOVING', 'FIFO'])
+        && isOptionalString(data, 'codePrefix', 20)
+        && isOptionalString(data, 'referenceLabel', 120)
+        && (!('referencePatterns' in data) || isValidReferencePatterns(data.referencePatterns))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSummaryMetric(data, userId, periodDocId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'entityId',
+          'periodKey',
+          'tongDoanhThu',
+          'tongChiPhi',
+          'tongThueGTGT_DauVao',
+          'tongThueGTGT_DauRa',
+          'soLuongHDMua',
+          'soLuongHDBan',
+          'congNoPhaiThu',
+          'congNoPhaiTra',
+          'trangThaiKhoaKy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'entityId',
+          'periodKey',
+          'tongDoanhThu',
+          'tongChiPhi',
+          'tongThueGTGT_DauVao',
+          'tongThueGTGT_DauRa',
+          'soLuongHDMua',
+          'soLuongHDBan',
+          'congNoPhaiThu',
+          'congNoPhaiTra',
+          'trangThaiKhoaKy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == periodDocId
+        && isValidId(data.ownerUid) && data.ownerUid == userId
+        && isValidId(data.entityId)
+        && data.periodKey is string && data.periodKey.size() >= 4 && data.periodKey.size() <= 32
+        && (data.tongDoanhThu is int || data.tongDoanhThu is float)
+        && (data.tongChiPhi is int || data.tongChiPhi is float)
+        && (data.tongThueGTGT_DauVao is int || data.tongThueGTGT_DauVao is float)
+        && (data.tongThueGTGT_DauRa is int || data.tongThueGTGT_DauRa is float)
+        && data.soLuongHDMua is int && data.soLuongHDMua >= 0
+        && data.soLuongHDBan is int && data.soLuongHDBan >= 0
+        && (data.congNoPhaiThu is int || data.congNoPhaiThu is float)
+        && (data.congNoPhaiTra is int || data.congNoPhaiTra is float)
+        && data.trangThaiKhoaKy is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLocalFileRef(m) {
+      return m is map
+        && m.keys().hasAll(['fileName', 'fileSize', 'fileType', 'sha256Hash'])
+        && m.keys().hasOnly(['fileName', 'fileSize', 'fileType', 'sha256Hash'])
+        && m.fileName is string && m.fileName.size() <= 260
+        && (m.fileSize is int || m.fileSize is float) && m.fileSize >= 0
+        && m.fileType in ['xml', 'pdf', 'zip', 'xlsx', 'csv', 'image']
+        && m.sha256Hash is string && m.sha256Hash.size() <= 128;
+    }
+
+    function isValidInvoiceIndex(data, userId, invoiceDocId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'entityId',
+          'invoiceKey',
+          'loai',
+          'kyHieu',
+          'soHoaDon',
+          'ngayLap',
+          'mstDoiTac',
+          'tenDoiTac',
+          'tienChuaThue',
+          'tienThue',
+          'tongTienThanhToan',
+          'trangThai',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'entityId',
+          'invoiceKey',
+          'loai',
+          'kyHieu',
+          'soHoaDon',
+          'ngayLap',
+          'mstDoiTac',
+          'tenDoiTac',
+          'tienChuaThue',
+          'tienThue',
+          'tongTienThanhToan',
+          'trangThai',
+          'localFileRef',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == invoiceDocId
+        && isValidId(data.ownerUid) && data.ownerUid == userId
+        && isValidId(data.entityId)
+        && data.invoiceKey is string && data.invoiceKey.size() >= 1 && data.invoiceKey.size() <= 180
+        && data.loai in ['PURCHASE', 'SALE']
+        && data.kyHieu is string && data.kyHieu.size() <= 40
+        && data.soHoaDon is string && data.soHoaDon.size() <= 40
+        && data.ngayLap is string && data.ngayLap.size() <= 32
+        && data.mstDoiTac is string && data.mstDoiTac.size() <= 32
+        && data.tenDoiTac is string && data.tenDoiTac.size() <= 300
+        && (data.tienChuaThue is int || data.tienChuaThue is float)
+        && (data.tienThue is int || data.tienThue is float)
+        && (data.tongTienThanhToan is int || data.tongTienThanhToan is float)
+        && data.trangThai is string && data.trangThai.size() <= 40
+        && (!('localFileRef' in data) || data.localFileRef == null || isValidLocalFileRef(data.localFileRef))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================
+    // 1. Allowlist Collection (allowedUsers/{emailLower})
+    // =========================================================
+    match /allowedUsers/{emailId} {
+      allow get: if isValidEmailDocId(emailId)
+        && (isAdmin() || (isVerifiedUser() && callerEmail() == emailId));
+
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidEmailDocId(emailId)
+        && isValidAllowedUser(incoming(), emailId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidEmailDocId(emailId)
+        && isValidAllowedUser(incoming(), emailId)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin managing allowlist (Primary Admin hard-protected inside isValidAllowedUser)
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'uid',
+            'displayName',
+            'photoURL',
+            'role',
+            'active',
+            'note',
+            'quotaLimitMB',
+            'lastLoginAt',
+            'updatedAt'
+          ]))
+          ||
+          // Tier 2: Verified active member syncing ONLY their own login identity fields
+          (
+            isVerifiedUser()
+            && callerEmail() == emailId
+            && existing().active == true
+            && incoming().role == existing().role
+            && incoming().active == existing().active
+            && incoming().note == existing().note
+            && incoming().quotaLimitMB == existing().quotaLimitMB
+            && incoming().addedBy == existing().addedBy
+            && incoming().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid',
+              'displayName',
+              'photoURL',
+              'lastLoginAt',
+              'updatedAt'
+            ])
+          )
+        );
+
+      // Primary Admin cannot be deleted even by another Admin
+      allow delete: if isAdmin()
+        && isValidEmailDocId(emailId)
+        && emailId != 'thongbao.khaithue@gmail.com';
+    }
+
+    // =========================================================
+    // 2. Users Root Collection (users/{userId}) — Strictly UID Isolated
+    // =========================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId)
+        && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && isVerifiedOwner(userId)
+        && isAllowedActiveUser()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Owner updating profile, settings, local summary, or usage snapshot
+          (
+            isVerifiedOwner(userId)
+            && isAllowedActiveUser()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'email',
+              'displayName',
+              'phone',
+              'photoURL',
+              'defaultSettings',
+              'localStorageSummary',
+              'usageSnapshot',
+              'lastLoginAt',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action: Admin refreshing usageSnapshot during usage meter audit
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'usageSnapshot',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId)
+        && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin());
+
+      // =========================================================
+      // 3. Entities Subcollection (users/{userId}/entities/{entityId})
+      // =========================================================
+      match /entities/{entityId} {
+        allow get: if isValidId(userId)
+          && isValidId(entityId)
+          && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin())
+          && hasParentUser(userId);
+
+        allow list: if (
+            (isVerifiedOwner(userId) && isAllowedActiveUser() && resource.data.ownerUid == request.auth.uid)
+            || isAdmin()
+          )
+          && hasParentUser(userId);
+
+        allow create: if isValidId(userId)
+          && isValidId(entityId)
+          && isValidCloudEntity(incoming(), userId, entityId)
+          && isVerifiedOwner(userId)
+          && isAllowedActiveUser()
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(entityId)
+          && isValidCloudEntity(incoming(), userId, entityId)
+          && isVerifiedOwner(userId)
+          && isAllowedActiveUser()
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'mst',
+            'tenDonVi',
+            'diaChi',
+            'cheDoKeToan',
+            'nganhNghe',
+            'vatMethod',
+            'vatFilingCycle',
+            'costingMethod',
+            'codePrefix',
+            'referenceLabel',
+            'referencePatterns',
+            'updatedAt'
+          ])
+          && hasParentUser(userId);
+
+        allow delete: if isValidId(userId)
+          && isValidId(entityId)
+          && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin())
+          && hasParentUser(userId);
+      }
+
+      // =========================================================
+      // 4. Summary Metrics Subcollection (users/{userId}/summaryMetrics/{periodDocId})
+      // =========================================================
+      match /summaryMetrics/{periodDocId} {
+        allow get: if isValidId(userId)
+          && isValidId(periodDocId)
+          && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin())
+          && hasParentUser(userId);
+
+        allow list: if (
+            (isVerifiedOwner(userId) && isAllowedActiveUser() && resource.data.ownerUid == request.auth.uid)
+            || isAdmin()
+          )
+          && hasParentUser(userId);
+
+        allow create: if isValidId(userId)
+          && isValidId(periodDocId)
+          && isValidSummaryMetric(incoming(), userId, periodDocId)
+          && isVerifiedOwner(userId)
+          && isAllowedActiveUser()
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(periodDocId)
+          && isValidSummaryMetric(incoming(), userId, periodDocId)
+          && isVerifiedOwner(userId)
+          && isAllowedActiveUser()
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().entityId == existing().entityId
+          && incoming().periodKey == existing().periodKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'tongDoanhThu',
+            'tongChiPhi',
+            'tongThueGTGT_DauVao',
+            'tongThueGTGT_DauRa',
+            'soLuongHDMua',
+            'soLuongHDBan',
+            'congNoPhaiThu',
+            'congNoPhaiTra',
+            'trangThaiKhoaKy',
+            'updatedAt'
+          ])
+          && hasParentUser(userId);
+
+        allow delete: if isValidId(userId)
+          && isValidId(periodDocId)
+          && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin())
+          && hasParentUser(userId);
+      }
+
+      // =========================================================
+      // 5. Invoice Indexes Subcollection (users/{userId}/invoiceIndexes/{invoiceDocId})
+      // =========================================================
+      match /invoiceIndexes/{invoiceDocId} {
+        allow get: if isValidId(userId)
+          && isValidId(invoiceDocId)
+          && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin())
+          && hasParentUser(userId);
+
+        allow list: if (
+            (isVerifiedOwner(userId) && isAllowedActiveUser() && resource.data.ownerUid == request.auth.uid)
+            || isAdmin()
+          )
+          && hasParentUser(userId);
+
+        allow create: if isValidId(userId)
+          && isValidId(invoiceDocId)
+          && isValidInvoiceIndex(incoming(), userId, invoiceDocId)
+          && isVerifiedOwner(userId)
+          && isAllowedActiveUser()
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUser(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(invoiceDocId)
+          && isValidInvoiceIndex(incoming(), userId, invoiceDocId)
+          && isVerifiedOwner(userId)
+          && isAllowedActiveUser()
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().entityId == existing().entityId
+          && incoming().invoiceKey == existing().invoiceKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'loai',
+            'kyHieu',
+            'soHoaDon',
+            'ngayLap',
+            'mstDoiTac',
+            'tenDoiTac',
+            'tienChuaThue',
+            'tienThue',
+            'tongTienThanhToan',
+            'trangThai',
+            'localFileRef',
+            'updatedAt'
+          ])
+          && hasParentUser(userId);
+
+        allow delete: if isValidId(userId)
+          && isValidId(invoiceDocId)
+          && ((isVerifiedOwner(userId) && isAllowedActiveUser()) || isAdmin())
+          && hasParentUser(userId);
+      }
+    }
+  }
+}

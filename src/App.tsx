@@ -1,8 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Lock, Square, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FolderOpen, HardDrive, Loader2, Lock, Square, X } from 'lucide-react';
 import { AppProvider, GdtPipelineStage, useApp } from './context/AppContext';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { StorageProvider, useStorage } from './contexts/StorageContext';
+import { LOCAL_GUEST_UID } from './services/storage/types';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { AuthModal } from './components/AuthModal';
+import { LocalStorageModal } from './components/LocalStorageModal';
+import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { DashboardView } from './views/DashboardView';
 import { ImportView } from './views/ImportView';
 import { VouchersView } from './views/VouchersView';
@@ -184,7 +190,14 @@ const GdtDownloadLockOverlay: React.FC = () => {
 };
 
 const WorkspaceShell: React.FC = () => {
-  const { loading, activeView, toasts, dismissToast } = useApp();
+  const { loading, activeView, toasts, dismissToast, exportJsonBackup } = useApp();
+  const {
+    userRole,
+    showBackupReminder,
+    backupReminderReason,
+    dismissBackupReminder,
+    openLocalStorageModal,
+  } = useStorage();
 
   return (
     <div className="min-h-screen flex bg-[var(--app-bg)] text-slate-900">
@@ -194,6 +207,40 @@ const WorkspaceShell: React.FC = () => {
         <TopBar />
 
         <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+          {showBackupReminder && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{backupReminderReason}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void exportJsonBackup('ALL')}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700"
+                >
+                  Sao lưu JSON ngay
+                </button>
+                <button
+                  type="button"
+                  onClick={openLocalStorageModal}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-800 font-medium hover:bg-amber-100"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  Kho máy
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissBackupReminder}
+                  className="p-1 rounded-md text-amber-700 hover:bg-amber-200/60"
+                  title="Tạm ẩn hôm nay"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {loading ? (
             <div className="bg-white border border-slate-200 rounded-lg p-12 text-center text-sm text-slate-500">
               Đang tải cơ sở dữ liệu kho cục bộ...
@@ -219,6 +266,11 @@ const WorkspaceShell: React.FC = () => {
       {/* First-run restore & Exit session backup modals */}
       <FirstRunModal />
       <ExitBackupModal />
+
+      {/* Dual-Mode Auth, Local Storage, and Admin Modals */}
+      <AuthModal />
+      <LocalStorageModal />
+      {userRole === 'admin' && <AdminDashboardModal />}
 
       {/* Toast stack */}
       {toasts.length > 0 && (
@@ -265,15 +317,35 @@ class AppErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      let displayMessage = this.state.message;
+      let isFirestoreErr = false;
+      try {
+        const parsed = JSON.parse(this.state.message) as {
+          error?: string;
+          operationType?: string;
+          path?: string;
+        };
+        if (parsed && parsed.operationType && parsed.error) {
+          isFirestoreErr = true;
+          displayMessage = `Thao tác Firebase (${parsed.operationType} · ${parsed.path || '/'}): ${parsed.error}`;
+        }
+      } catch {
+        // plain error message
+      }
+
       return (
         <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
           <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-6 space-y-3 shadow-sm">
             <h1 className="text-base font-semibold text-slate-900">
-              Không thể hiển thị giao diện ứng dụng
+              {isFirestoreErr
+                ? 'Không thể hoàn tất thao tác đồng bộ đám mây'
+                : 'Không thể hiển thị giao diện ứng dụng'}
             </h1>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Đã phát sinh lỗi trong quá trình khởi chạy trên trình duyệt:{' '}
-              <span className="font-mono text-red-700">{this.state.message}</span>
+              {isFirestoreErr
+                ? 'Hệ thống ghi nhận lỗi quyền truy cập hoặc kết nối Firestore: '
+                : 'Đã phát sinh lỗi trong quá trình khởi chạy trên trình duyệt: '}
+              <span className="font-mono text-red-700 break-words">{displayMessage}</span>
             </p>
             <button
               type="button"
@@ -290,12 +362,25 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+const OwnerScopedApp: React.FC = () => {
+  const { user } = useAuth();
+  const ownerNamespace = user && user.emailVerified ? user.uid : LOCAL_GUEST_UID;
+
+  return (
+    <AppProvider ownerNamespace={ownerNamespace}>
+      <StorageProvider>
+        <WorkspaceShell />
+      </StorageProvider>
+    </AppProvider>
+  );
+};
+
 export default function App() {
   return (
     <AppErrorBoundary>
-      <AppProvider>
-        <WorkspaceShell />
-      </AppProvider>
+      <AuthProvider>
+        <OwnerScopedApp />
+      </AuthProvider>
     </AppErrorBoundary>
   );
 }

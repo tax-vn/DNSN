@@ -1,0 +1,968 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useApp } from '../context/AppContext';
+import * as localSoKhoDb from '../db/indexedDb';
+import { getFirestoreQuotaUpgradeUrl, isFirestoreQuotaError } from '../firebase/errors';
+import { toSafeFirestoreId } from '../firebase/validators';
+import {
+  computeLocalPreparedCloudUsage,
+  createCloudRepositories,
+} from '../services/storage/cloud/cloudRepositories';
+import { localFileService, LocalStorageBreakdown } from '../services/storage/local/localFileService';
+import { createLocalRepositories } from '../services/storage/local/localRepositories';
+import {
+  AppMode,
+  CloudUsageSnapshot,
+  InvoiceIndexRecord,
+  IStorageRepositories,
+  LOCAL_GUEST_UID,
+  LocalFileRef,
+  StorageEntityRecord,
+  SummaryMetricRecord,
+  UserRole,
+} from '../services/storage/types';
+import { CompanyDataset, CompanyProfile, Invoice, InvoiceLine, Product, TaxInvoiceRecord } from '../types/inventory';
+import { D } from '../utils/decimal';
+import { createDefaultCompany } from '../utils/industryPresets';
+import { createId, makeInvoiceUniqueKey, normalizeMatchKey, todayIso } from '../utils/normalize';
+import { useAuth } from './AuthContext';
+
+export type DualSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
+
+interface StorageContextValue {
+  appMode: AppMode;
+  activeOwnerUid: string;
+  userRole: UserRole;
+  isPrimaryAdmin: boolean;
+  repos: IStorageRepositories;
+  isMigrating: boolean;
+  syncStatus: DualSyncStatus;
+  lastSyncedAt: string | null;
+  syncError: string | null;
+  quotaUpgradeUrl: string | null;
+  localBreakdown: LocalStorageBreakdown;
+  cloudUsage: CloudUsageSnapshot | null;
+  // Backup & Incognito reminder (Stream 1)
+  showBackupReminder: boolean;
+  backupReminderReason: string;
+  dismissBackupReminder: () => void;
+  // Actions
+  refreshLocalBreakdown: () => Promise<LocalStorageBreakdown>;
+  syncWorkspaceToActiveRepos: (options?: { silent?: boolean }) => Promise<boolean>;
+  pullEntitiesFromCloud: () => Promise<number>;
+  migrateGuestDataToCloud: () => Promise<{ entities: number; indexes: number; localFiles: number }>;
+  seedSampleDemoData: () => Promise<void>;
+  // Dual-Mode UI Modal controls
+  authModalOpen: boolean;
+  openAuthModal: () => void;
+  closeAuthModal: () => void;
+  localStorageModalOpen: boolean;
+  openLocalStorageModal: () => void;
+  closeLocalStorageModal: () => void;
+  adminModalOpen: boolean;
+  openAdminModal: () => void;
+  closeAdminModal: () => void;
+}
+
+const StorageContext = createContext<StorageContextValue | null>(null);
+
+const EMPTY_BREAKDOWN: LocalStorageBreakdown = {
+  fileCount: 0,
+  totalBytes: 0,
+  lastReportedAt: '',
+  byType: {
+    xml: { count: 0, bytes: 0 },
+    pdf: { count: 0, bytes: 0 },
+    zip: { count: 0, bytes: 0 },
+    xlsx: { count: 0, bytes: 0 },
+    csv: { count: 0, bytes: 0 },
+    image: { count: 0, bytes: 0 },
+  },
+};
+
+const DISMISSED_REMINDER_KEY = 'qdn_dismissed_backup_reminder_date';
+
+function buildEntityRecord(ownerUid: string, company: CompanyProfile): StorageEntityRecord {
+  return {
+    id: toSafeFirestoreId(company.id, 'ent'),
+    ownerUid,
+    mst: company.mst || '',
+    tenDonVi: company.name || 'Doanh nghiệp',
+    diaChi: company.address || '',
+    cheDoKeToan: company.vatMethod === 'DIRECT' ? 'TT88/Trực tiếp' : 'TT200/TT133',
+    nganhNghe: company.industryType || 'CUSTOM',
+    vatMethod: company.vatMethod,
+    vatFilingCycle: company.vatFilingCycle || 'QUARTERLY',
+    costingMethod: company.costingMethod || 'WEIGHTED_END',
+    codePrefix: company.codePrefix || 'HH',
+    referenceLabel: company.referenceLabel || 'Đối tượng',
+    referencePatterns: company.referencePatterns || [],
+    createdAt: company.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function buildSummariesFromDataset(ownerUid: string, ds: CompanyDataset): SummaryMetricRecord[] {
+  const entityId = toSafeFirestoreId(ds.company.id, 'ent');
+  const closedSet = new Set((ds.closedPeriods ?? []).map((c) => c.periodKey));
+  const map = new Map<string, SummaryMetricRecord>();
+
+  const ensurePeriod = (periodKey: string): SummaryMetricRecord => {
+    const existing = map.get(periodKey);
+    if (existing) return existing;
+    const rec: SummaryMetricRecord = {
+      id: toSafeFirestoreId(`${entityId}_${periodKey}`, 'sum'),
+      ownerUid,
+      entityId,
+      periodKey,
+      tongDoanhThu: 0,
+      tongChiPhi: 0,
+      tongThueGTGT_DauVao: 0,
+      tongThueGTGT_DauRa: 0,
+      soLuongHDMua: 0,
+      soLuongHDBan: 0,
+      congNoPhaiThu: 0,
+      congNoPhaiTra: 0,
+      trangThaiKhoaKy: closedSet.has(periodKey),
+      updatedAt: new Date().toISOString(),
+    };
+    map.set(periodKey, rec);
+    return rec;
+  };
+
+  // Prefer recorded ledger invoices; fall back to non-cancelled taxInvoices for periods without recorded vouchers
+  const recordedKeys = new Set<string>();
+  for (const inv of ds.invoices ?? []) {
+    const periodKey = (inv.invoiceDate || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(periodKey)) continue;
+    recordedKeys.add(inv.uniqueKey);
+    const m = ensurePeriod(periodKey);
+    const amt = Number(D(inv.totalAmount || '0').toFixed(2));
+    const tax = Number(D(inv.totalTax || '0').toFixed(2));
+    if (inv.type === 'SALE') {
+      m.tongDoanhThu += amt;
+      m.tongThueGTGT_DauRa += tax;
+      m.soLuongHDBan += 1;
+      m.congNoPhaiThu += amt + tax;
+    } else {
+      m.tongChiPhi += amt;
+      m.tongThueGTGT_DauVao += tax;
+      m.soLuongHDMua += 1;
+      m.congNoPhaiTra += amt + tax;
+    }
+  }
+
+  for (const ti of ds.taxInvoices ?? []) {
+    if (ti.gdtStatus === 'CANCELLED' || recordedKeys.has(ti.uniqueKey)) continue;
+    const periodKey = (ti.invoiceDate || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(periodKey)) continue;
+    const m = ensurePeriod(periodKey);
+    const amt = Number(D(ti.totalAmount || '0').toFixed(2));
+    const tax = Number(D(ti.totalTax || '0').toFixed(2));
+    if (ti.type === 'SALE') {
+      m.tongDoanhThu += amt;
+      m.tongThueGTGT_DauRa += tax;
+      m.soLuongHDBan += 1;
+    } else {
+      m.tongChiPhi += amt;
+      m.tongThueGTGT_DauVao += tax;
+      m.soLuongHDMua += 1;
+    }
+  }
+
+  for (const cp of ds.closedPeriods ?? []) {
+    ensurePeriod(cp.periodKey).trangThaiKhoaKy = true;
+  }
+
+  return Array.from(map.values());
+}
+
+/**
+ * Extracts lightweight numbers-only InvoiceIndex records AND archives raw XML locally in Dexie localInvoiceFiles.
+ * Raw XML NEVER leaves the browser!
+ */
+async function buildIndexesAndArchiveLocalFiles(
+  ownerUid: string,
+  ds: CompanyDataset
+): Promise<InvoiceIndexRecord[]> {
+  const entityId = toSafeFirestoreId(ds.company.id, 'ent');
+  const byKey = new Map<string, InvoiceIndexRecord>();
+  const now = new Date().toISOString();
+
+  for (const ti of ds.taxInvoices ?? []) {
+    let localFileRef: LocalFileRef | null = null;
+    if (ti.rawXml && ti.rawXml.trim().startsWith('<')) {
+      const safeName = `${ti.serialNo || 'HD'}_${ti.invoiceNo || ti.id}.xml`.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const saved = await localFileService.saveRawXmlString({
+        ownerUid,
+        entityId,
+        invoiceKey: ti.uniqueKey,
+        fileName: safeName,
+        rawXml: ti.rawXml,
+        parsedItems: ti.lines,
+      });
+      localFileRef = saved.ref;
+    }
+
+    const amt = Number(D(ti.totalAmount || '0').toFixed(2));
+    const tax = Number(D(ti.totalTax || '0').toFixed(2));
+    const pay = Number(D(ti.totalPayment || '0').toFixed(2)) || amt + tax;
+
+    byKey.set(ti.uniqueKey, {
+      id: toSafeFirestoreId(`ti_${ti.id}`, 'inv'),
+      ownerUid,
+      entityId,
+      invoiceKey: ti.uniqueKey,
+      loai: ti.type === 'SALE' ? 'SALE' : 'PURCHASE',
+      kyHieu: ti.serialNo || '',
+      soHoaDon: ti.invoiceNo || '',
+      ngayLap: ti.invoiceDate || '',
+      mstDoiTac: ti.partnerMst || '',
+      tenDoiTac: ti.partnerName || ti.buyerPersonName || '',
+      tienChuaThue: amt,
+      tienThue: tax,
+      tongTienThanhToan: pay,
+      trangThai: ti.gdtStatus || 'NEW',
+      localFileRef,
+      updatedAt: now,
+    });
+  }
+
+  for (const inv of ds.invoices ?? []) {
+    if (byKey.has(inv.uniqueKey)) continue;
+    const amt = Number(D(inv.totalAmount || '0').toFixed(2));
+    const tax = Number(D(inv.totalTax || '0').toFixed(2));
+    byKey.set(inv.uniqueKey, {
+      id: toSafeFirestoreId(`inv_${inv.id}`, 'inv'),
+      ownerUid,
+      entityId,
+      invoiceKey: inv.uniqueKey,
+      loai: inv.type === 'SALE' ? 'SALE' : 'PURCHASE',
+      kyHieu: inv.serialNo || '',
+      soHoaDon: inv.invoiceNo || '',
+      ngayLap: inv.invoiceDate || '',
+      mstDoiTac: inv.partnerMst || '',
+      tenDoiTac: inv.partnerName || '',
+      tienChuaThue: amt,
+      tienThue: tax,
+      tongTienThanhToan: amt + tax,
+      trangThai: 'RECORDED',
+      localFileRef: null,
+      updatedAt: now,
+    });
+  }
+
+  return Array.from(byKey.values());
+}
+
+export const StorageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, userRole, isPrimaryAdmin, authReady } = useAuth();
+  const {
+    activeCompanyId,
+    companies,
+    dataset,
+    backupHistory,
+    dataVersion,
+    uiAppearance,
+    gdtProxyConfig,
+    gdtDownloadLock,
+    notify,
+    refreshDataset,
+    commitImport,
+    createCompany,
+  } = useApp();
+
+  const appMode: AppMode = user && user.emailVerified ? 'CLOUD_HYBRID' : 'LOCAL_ALL';
+  const activeOwnerUid = appMode === 'CLOUD_HYBRID' && user ? user.uid : LOCAL_GUEST_UID;
+
+  const repos: IStorageRepositories = useMemo(() => {
+    if (appMode === 'CLOUD_HYBRID' && user) {
+      return createCloudRepositories({
+        uid: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || user.email || 'Người dùng',
+        photoURL: user.photoURL,
+      });
+    }
+    return createLocalRepositories(LOCAL_GUEST_UID);
+  }, [appMode, user]);
+
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<DualSyncStatus>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [quotaUpgradeUrl, setQuotaUpgradeUrl] = useState<string | null>(null);
+  const [localBreakdown, setLocalBreakdown] = useState<LocalStorageBreakdown>(EMPTY_BREAKDOWN);
+  const [cloudUsage, setCloudUsage] = useState<CloudUsageSnapshot | null>(null);
+
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [localStorageModalOpen, setLocalStorageModalOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [reminderDismissed, setReminderDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(DISMISSED_REMINDER_KEY) === todayIso();
+    } catch {
+      return false;
+    }
+  });
+
+  const syncBusyRef = useRef(false);
+  const debounceRef = useRef<number | null>(null);
+  const gdtLockedRef = useRef(Boolean(gdtDownloadLock?.active));
+
+  useEffect(() => {
+    gdtLockedRef.current = Boolean(gdtDownloadLock?.active);
+  }, [gdtDownloadLock?.active]);
+
+  // Reset transient cloud/local breakdown state when switching ownerUid
+  useEffect(() => {
+    setSyncStatus('idle');
+    setSyncError(null);
+    setQuotaUpgradeUrl(null);
+    setCloudUsage(null);
+    if (userRole !== 'admin') {
+      setAdminModalOpen(false);
+    }
+  }, [activeOwnerUid, userRole]);
+
+  const refreshLocalBreakdown = useCallback(async (): Promise<LocalStorageBreakdown> => {
+    const bd = await localFileService.getLocalStorageBreakdown(activeOwnerUid);
+    setLocalBreakdown(bd);
+    return bd;
+  }, [activeOwnerUid]);
+
+  useEffect(() => {
+    void refreshLocalBreakdown();
+  }, [refreshLocalBreakdown, dataVersion]);
+
+  /**
+   * Mirrors current workspace data into active repositories:
+   * - Stream 1 (LOCAL_ALL): writes to Dexie (`ownerUid = 'LOCAL_GUEST'`), zero Firebase calls.
+   * - Stream 2 (CLOUD_HYBRID): writes ONLY numbers & lightweight indexes to Firestore (`assertNumbersOnlyPayload`),
+   *   keeps 100% of raw files in Dexie `localInvoiceFiles` (`ownerUid = user.uid`), and reports 3-field `localStorageSummary`.
+   */
+  const syncWorkspaceToActiveRepos = useCallback(
+    async (options?: { silent?: boolean }): Promise<boolean> => {
+      if (syncBusyRef.current) return false;
+      syncBusyRef.current = true;
+      setSyncStatus('syncing');
+      setSyncError(null);
+      setQuotaUpgradeUrl(null);
+
+      try {
+        const backup = await localSoKhoDb.exportBackup();
+        const entityRecords: StorageEntityRecord[] = [];
+        const summaryRecords: SummaryMetricRecord[] = [];
+        const invoiceIndexes: InvoiceIndexRecord[] = [];
+
+        for (const ds of backup.datasets) {
+          entityRecords.push(buildEntityRecord(activeOwnerUid, ds.company));
+          summaryRecords.push(...buildSummariesFromDataset(activeOwnerUid, ds));
+          const idxs = await buildIndexesAndArchiveLocalFiles(activeOwnerUid, ds);
+          invoiceIndexes.push(...idxs);
+        }
+
+        // 1. Ensure profile doc exists first (Master Gate in CLOUD_HYBRID)
+        await repos.profileRepo.saveProfile({
+          displayName:
+            appMode === 'CLOUD_HYBRID'
+              ? user?.displayName || user?.email || 'Người dùng'
+              : 'Khách (Lưu tại máy)',
+          defaultSettings: {
+            activeEntityId: activeCompanyId ? toSafeFirestoreId(activeCompanyId, 'ent') : '',
+            bgColor: uiAppearance.bgColor,
+            fontFamily: uiAppearance.fontFamily,
+            fontSizePx: uiAppearance.fontSizePx,
+            brandName: uiAppearance.brandName,
+            gdtProxyMode: gdtProxyConfig.mode,
+            gdtCustomProxyUrl: gdtProxyConfig.customProxyUrl,
+          },
+        });
+
+        // 2. Push lightweight entities, summaries, and invoice indexes (NO raw files!)
+        await repos.entityRepo.upsertEntitiesBatch(entityRecords);
+        await repos.summaryRepo.upsertSummariesBatch(summaryRecords);
+        await repos.invoiceIndexRepo.upsertInvoiceIndexesBatch(invoiceIndexes);
+
+        // 3. Report lightweight local storage summary & cloud usage snapshot
+        const bd = await refreshLocalBreakdown();
+        const usage = computeLocalPreparedCloudUsage({
+          entities: entityRecords,
+          summaries: summaryRecords,
+          invoiceIndexes,
+        });
+        setCloudUsage(usage);
+
+        if (repos.profileRepo.updateLocalSummary) {
+          await repos.profileRepo.updateLocalSummary({
+            fileCount: bd.fileCount,
+            totalBytes: bd.totalBytes,
+            lastReportedAt: bd.lastReportedAt,
+          });
+        }
+        if (repos.profileRepo.updateUsageSnapshot) {
+          await repos.profileRepo.updateUsageSnapshot(usage);
+        }
+
+        const nowIso = new Date().toISOString();
+        setLastSyncedAt(nowIso);
+        setSyncStatus('synced');
+
+        if (!options?.silent) {
+          notify(
+            appMode === 'CLOUD_HYBRID'
+              ? `Đã đồng bộ số liệu nhẹ lên Cloud (${entityRecords.length} đơn vị, ${invoiceIndexes.length} chỉ mục HĐ). File gốc giữ 100% tại máy.`
+              : `Đã cập nhật kho cục bộ IndexedDB (${entityRecords.length} đơn vị, ${bd.fileCount} file gốc).`
+          );
+        }
+        return true;
+      } catch (err) {
+        const msg = isFirestoreQuotaError(err)
+          ? 'Đã vượt hạn mức miễn phí trong ngày của Firestore (sẽ đặt lại vào ngày hôm sau theo giờ Pacific).'
+          : err instanceof Error
+          ? err.message
+          : 'Không thể đồng bộ dữ liệu.';
+        setSyncError(msg);
+        setQuotaUpgradeUrl(isFirestoreQuotaError(err) ? getFirestoreQuotaUpgradeUrl() : null);
+        setSyncStatus('error');
+        if (!options?.silent) {
+          notify(msg, 'error');
+        }
+        return false;
+      } finally {
+        syncBusyRef.current = false;
+      }
+    },
+    [
+      activeCompanyId,
+      activeOwnerUid,
+      appMode,
+      gdtProxyConfig.customProxyUrl,
+      gdtProxyConfig.mode,
+      notify,
+      refreshLocalBreakdown,
+      repos,
+      uiAppearance.bgColor,
+      uiAppearance.brandName,
+      uiAppearance.fontFamily,
+      uiAppearance.fontSizePx,
+      user?.displayName,
+      user?.email,
+    ]
+  );
+
+  // Debounced background sync on data changes (>= 3.5s debounce to stay Spark-tier efficient)
+  useEffect(() => {
+    if (!authReady || dataVersion <= 0 || gdtLockedRef.current) return;
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+    }
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      if (!gdtLockedRef.current && !syncBusyRef.current) {
+        void syncWorkspaceToActiveRepos({ silent: true });
+      }
+    }, 3500);
+    return () => {
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+      }
+    };
+  }, [authReady, dataVersion, syncWorkspaceToActiveRepos]);
+
+  /**
+   * Pulls lightweight Cloud entities into the signed-in user's isolated workspace (Stream 2 on a new device).
+   */
+  const pullEntitiesFromCloud = useCallback(async (): Promise<number> => {
+    if (appMode !== 'CLOUD_HYBRID' || !user) {
+      notify('Vui lòng đăng nhập Online (Luồng 2) để tải danh sách đơn vị từ Cloud.', 'error');
+      return 0;
+    }
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      const [cloudEntities, cloudSummaries, cloudIndexes] = await Promise.all([
+        repos.entityRepo.listEntities(),
+        repos.summaryRepo.listSummaries(),
+        repos.invoiceIndexRepo.listInvoiceIndexes(),
+      ]);
+
+      const usage = computeLocalPreparedCloudUsage({
+        entities: cloudEntities,
+        summaries: cloudSummaries,
+        invoiceIndexes: cloudIndexes,
+      });
+      setCloudUsage(usage);
+
+      if (cloudEntities.length === 0) {
+        setSyncStatus('synced');
+        notify('Chưa có đơn vị nào được lưu trên Cloud cho tài khoản này.', 'info');
+        return 0;
+      }
+
+      const existingCompanies = await localSoKhoDb.ensureCompaniesInitialized();
+      const existingById = new Map(existingCompanies.map((c) => [c.id, c]));
+      const toSave: CompanyProfile[] = [];
+
+      for (const ce of cloudEntities) {
+        const existing = existingById.get(ce.id);
+        const merged: CompanyProfile = existing
+          ? {
+              ...existing,
+              name: ce.tenDonVi || existing.name,
+              mst: ce.mst || existing.mst,
+              address: ce.diaChi || existing.address,
+              industryType: ce.nganhNghe || existing.industryType,
+              vatMethod: ce.vatMethod || existing.vatMethod,
+              vatFilingCycle: ce.vatFilingCycle || existing.vatFilingCycle,
+              costingMethod: ce.costingMethod || existing.costingMethod,
+              codePrefix: ce.codePrefix || existing.codePrefix,
+              referenceLabel: ce.referenceLabel || existing.referenceLabel,
+              referencePatterns:
+                ce.referencePatterns && ce.referencePatterns.length > 0
+                  ? ce.referencePatterns
+                  : existing.referencePatterns,
+            }
+          : createDefaultCompany({
+              id: ce.id,
+              name: ce.tenDonVi,
+              mst: ce.mst,
+              address: ce.diaChi,
+              industryType: ce.nganhNghe,
+              vatMethod: ce.vatMethod || 'DEDUCTION',
+              vatFilingCycle: ce.vatFilingCycle || 'QUARTERLY',
+              costingMethod: ce.costingMethod || 'WEIGHTED_END',
+              codePrefix: ce.codePrefix,
+              referenceLabel: ce.referenceLabel,
+              referencePatterns: ce.referencePatterns,
+            });
+        toSave.push(merged);
+      }
+
+      await localSoKhoDb.saveCompaniesBulk(toSave);
+      await refreshDataset();
+      setSyncStatus('synced');
+      setLastSyncedAt(new Date().toISOString());
+      notify(
+        `Đã nạp ${toSave.length} đơn vị & ${cloudIndexes.length} chỉ mục hóa đơn từ Cloud (file hóa đơn gốc luôn giữ cục bộ tại từng máy).`
+      );
+      return toSave.length;
+    } catch (err) {
+      const msg = isFirestoreQuotaError(err)
+        ? 'Đã vượt hạn mức miễn phí trong ngày của Firestore.'
+        : err instanceof Error
+        ? err.message
+        : 'Không thể tải dữ liệu từ Cloud.';
+      setSyncError(msg);
+      setQuotaUpgradeUrl(isFirestoreQuotaError(err) ? getFirestoreQuotaUpgradeUrl() : null);
+      setSyncStatus('error');
+      notify(msg, 'error');
+      return 0;
+    }
+  }, [appMode, notify, refreshDataset, repos, user]);
+
+  /**
+   * Migrates Stream 1 (LOCAL_GUEST) data into the signed-in Stream 2 (CLOUD_HYBRID) account:
+   * - Copies businesses/datasets into the signed-in user's isolated IndexedDB namespace
+   * - Copies raw local files in Dexie from LOCAL_GUEST -> user.uid (stays 100% on device!)
+   * - Syncs ONLY numbers/entities/summaries/invoiceIndexes to Cloud Firestore via assertNumbersOnlyPayload!
+   */
+  const migrateGuestDataToCloud = useCallback(async () => {
+    if (appMode !== 'CLOUD_HYBRID' || !user) {
+      throw new Error('Cần đăng nhập tài khoản Online để chuyển dữ liệu từ chế độ Lưu tại máy.');
+    }
+    setIsMigrating(true);
+    try {
+      const prevOwner = localSoKhoDb.getActiveOwnerNamespace();
+      await localSoKhoDb.setActiveOwnerNamespace(LOCAL_GUEST_UID);
+      const guestBackup = await localSoKhoDb.exportBackup();
+      await localSoKhoDb.setActiveOwnerNamespace(prevOwner);
+
+      // Copy local raw files under LOCAL_GUEST -> user.uid (never uploaded to Cloud!)
+      const copiedFiles = await localFileService.copyFilesBetweenOwners(LOCAL_GUEST_UID, user.uid);
+
+      // Import guest datasets into the signed-in user's isolated local namespace (merge mode)
+      if (guestBackup.datasets.length > 0) {
+        await localSoKhoDb.restoreBackup(guestBackup, false);
+        await refreshDataset();
+      }
+
+      // Push lightweight numbers & indexes to Cloud Firestore
+      const ok = await syncWorkspaceToActiveRepos({ silent: true });
+      const idxCount = guestBackup.datasets.reduce(
+        (sum, d) => sum + (d.taxInvoices?.length ?? 0) + (d.invoices?.length ?? 0),
+        0
+      );
+
+      if (ok) {
+        notify(
+          `Đã chuyển ${guestBackup.datasets.length} doanh nghiệp lên tài khoản ${user.email} (${copiedFiles} file gốc giữ an toàn tại máy).`
+        );
+      }
+
+      return {
+        entities: guestBackup.datasets.length,
+        indexes: idxCount,
+        localFiles: copiedFiles,
+      };
+    } finally {
+      setIsMigrating(false);
+    }
+  }, [appMode, notify, refreshDataset, syncWorkspaceToActiveRepos, user]);
+
+  /**
+   * Creates realistic Vietnamese sample company + invoices + products + local XML file for Stream 1 trial.
+   */
+  const seedSampleDemoData = useCallback(async () => {
+    const sampleCompany = createDefaultCompany({
+      id: createId('comp'),
+      name: 'CÔNG TY TNHH THƯƠNG MẠI MẪU MINH ANH',
+      mst: '0318889991',
+      address: 'Số 128 Nguyễn Thị Minh Khai, Quận 3, TP. Hồ Chí Minh',
+      industryType: 'TRADE',
+      vatMethod: 'DEDUCTION',
+      vatFilingCycle: 'QUARTERLY',
+      costingMethod: 'WEIGHTED_END',
+      codePrefix: 'MA',
+      referenceLabel: 'Đơn hàng / Dự án',
+    });
+
+    await createCompany(sampleCompany);
+    const today = todayIso();
+    const batchId = createId('batch');
+    const p1Id = createId('prod');
+    const p2Id = createId('prod');
+
+    const newProducts: Product[] = [
+      {
+        id: p1Id,
+        companyId: sampleCompany.id,
+        code: 'MA-0001',
+        name: 'Giấy in A4 Double A 80gsm (Ram 500 tờ)',
+        normalizedName: normalizeMatchKey('Giấy in A4 Double A 80gsm (Ram 500 tờ)'),
+        baseUnit: 'Ram',
+        minStock: '10',
+        note: 'Hàng mẫu dùng thử',
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: p2Id,
+        companyId: sampleCompany.id,
+        code: 'MA-0002',
+        name: 'Mực in laser Canon 337 chính hãng',
+        normalizedName: normalizeMatchKey('Mực in laser Canon 337 chính hãng'),
+        baseUnit: 'Hộp',
+        minStock: '3',
+        note: 'Hàng mẫu dùng thử',
+        createdAt: new Date().toISOString(),
+      },
+    ];
+
+    const invBuyId = createId('inv');
+    const invSellId = createId('inv');
+    const buyKey = makeInvoiceUniqueKey(sampleCompany.id, 'PURCHASE', '0101234567', 'C26TMA', '0000102');
+    const sellKey = makeInvoiceUniqueKey(sampleCompany.id, 'SALE', '0319998882', 'C26TMA', '0000018');
+
+    const invoices: Invoice[] = [
+      {
+        id: invBuyId,
+        companyId: sampleCompany.id,
+        batchId,
+        type: 'PURCHASE',
+        uniqueKey: buyKey,
+        templateCode: '1',
+        serialNo: 'C26TMA',
+        invoiceNo: '0000102',
+        invoiceDate: today,
+        partnerName: 'CÔNG TY CP PHÂN PHỐI VĂN PHÒNG PHẨM SÀI GÒN',
+        partnerMst: '0101234567',
+        totalAmount: '12500000',
+        totalTax: '1000000',
+        lineCount: 2,
+      },
+      {
+        id: invSellId,
+        companyId: sampleCompany.id,
+        batchId,
+        type: 'SALE',
+        uniqueKey: sellKey,
+        templateCode: '1',
+        serialNo: 'C26TMA',
+        invoiceNo: '0000018',
+        invoiceDate: today,
+        partnerName: 'NGUYỄN VĂN AN (Khách lẻ cá nhân)',
+        partnerMst: '',
+        totalAmount: '8200000',
+        totalTax: '656000',
+        lineCount: 2,
+      },
+    ];
+
+    const lines: InvoiceLine[] = [
+      {
+        id: createId('line'),
+        companyId: sampleCompany.id,
+        invoiceId: invBuyId,
+        batchId,
+        lineIndex: 1,
+        rawItemCode: 'DA-A4',
+        rawItemName: 'Giấy in A4 Double A 80gsm (Ram 500 tờ)',
+        rawUnit: 'Ram',
+        normalizedUnit: 'Ram',
+        quantity: '100',
+        unitPrice: '75000',
+        amount: '7500000',
+        taxRate: '8',
+        taxAmount: '600000',
+        nature: 'Hàng hóa, dịch vụ',
+        lineType: 'INVENTORY',
+        natureEffect: 'NORMAL',
+        referenceTag: 'DH-2026-01',
+        productId: p1Id,
+      },
+      {
+        id: createId('line'),
+        companyId: sampleCompany.id,
+        invoiceId: invBuyId,
+        batchId,
+        lineIndex: 2,
+        rawItemCode: 'CN-337',
+        rawItemName: 'Mực in laser Canon 337 chính hãng',
+        rawUnit: 'Hộp',
+        normalizedUnit: 'Hộp',
+        quantity: '10',
+        unitPrice: '500000',
+        amount: '5000000',
+        taxRate: '8',
+        taxAmount: '400000',
+        nature: 'Hàng hóa, dịch vụ',
+        lineType: 'INVENTORY',
+        natureEffect: 'NORMAL',
+        referenceTag: 'DH-2026-01',
+        productId: p2Id,
+      },
+      {
+        id: createId('line'),
+        companyId: sampleCompany.id,
+        invoiceId: invSellId,
+        batchId,
+        lineIndex: 1,
+        rawItemCode: 'DA-A4',
+        rawItemName: 'Giấy in A4 Double A 80gsm (Ram 500 tờ)',
+        rawUnit: 'Ram',
+        normalizedUnit: 'Ram',
+        quantity: '60',
+        unitPrice: '90000',
+        amount: '5400000',
+        taxRate: '8',
+        taxAmount: '432000',
+        nature: 'Hàng hóa, dịch vụ',
+        lineType: 'INVENTORY',
+        natureEffect: 'NORMAL',
+        referenceTag: 'DH-2026-01',
+        productId: p1Id,
+      },
+      {
+        id: createId('line'),
+        companyId: sampleCompany.id,
+        invoiceId: invSellId,
+        batchId,
+        lineIndex: 2,
+        rawItemCode: 'CN-337',
+        rawItemName: 'Mực in laser Canon 337 chính hãng',
+        rawUnit: 'Hộp',
+        normalizedUnit: 'Hộp',
+        quantity: '4',
+        unitPrice: '700000',
+        amount: '2800000',
+        taxRate: '8',
+        taxAmount: '224000',
+        nature: 'Hàng hóa, dịch vụ',
+        lineType: 'INVENTORY',
+        natureEffect: 'NORMAL',
+        referenceTag: 'DH-2026-01',
+        productId: p2Id,
+      },
+    ];
+
+    await commitImport({
+      batch: {
+        id: batchId,
+        companyId: sampleCompany.id,
+        type: 'PURCHASE',
+        fileName: 'DuLieuMau_DungThu.xlsx',
+        importedAt: new Date().toISOString(),
+        invoiceCount: invoices.length,
+        lineCount: lines.length,
+        totalAmount: '20700000',
+        totalTax: '1656000',
+        status: 'ACTIVE',
+      },
+      invoices,
+      lines,
+      newProducts,
+      newRules: [],
+    });
+
+    const sampleXml = `<?xml version="1.0" encoding="UTF-8"?><HDon><DLHDon><TTChung><THDon>HÓA ĐƠN GIÁ TRỊ GIA TĂNG</THDon><KHMSHDon>1</KHMSHDon><KHHDon>C26TMA</KHHDon><SHDon>0000018</SHDon><NLap>${today}</NLap><DVTTe>VND</DVTTe><HTTToan>TM/CK</HTTToan></TTChung><NDHDon><NBan><Ten>${sampleCompany.name}</Ten><MST>${sampleCompany.mst}</MST></NBan><NMua><HVTNMHang>NGUYỄN VĂN AN</HVTNMHang></NMua><TToan><TgTCThue>8200000</TgTCThue><TgTThue>656000</TgTThue><TgTTTBSo>8856000</TgTTTBSo></TToan></NDHDon></DLHDon></HDon>`;
+
+    const demoTaxInvoice: TaxInvoiceRecord = {
+      id: createId('tax'),
+      companyId: sampleCompany.id,
+      uniqueKey: sellKey,
+      type: 'SALE',
+      source: 'XML_UPLOAD',
+      invoiceTitle: 'HÓA ĐƠN GIÁ TRỊ GIA TĂNG',
+      templateCode: '1',
+      serialNo: 'C26TMA',
+      invoiceNo: '0000018',
+      invoiceDate: today,
+      paymentMethod: 'TM/CK',
+      currencyCode: 'VND',
+      sellerMst: sampleCompany.mst,
+      sellerName: sampleCompany.name,
+      sellerAddress: sampleCompany.address,
+      buyerMst: '',
+      buyerName: 'NGUYỄN VĂN AN',
+      buyerPersonName: 'NGUYỄN VĂN AN',
+      partnerMst: '',
+      partnerName: 'NGUYỄN VĂN AN',
+      totalAmount: '8200000',
+      totalTax: '656000',
+      totalPayment: '8856000',
+      gdtStatus: 'NEW',
+      hasDetailLines: true,
+      lines: [
+        {
+          lineNo: 1,
+          itemCode: 'DA-A4',
+          itemName: 'Giấy in A4 Double A 80gsm (Ram 500 tờ)',
+          unit: 'Ram',
+          quantity: '60',
+          unitPrice: '90000',
+          amount: '5400000',
+          taxRate: '8',
+          taxAmount: '432000',
+          nature: 'Hàng hóa, dịch vụ',
+        },
+        {
+          lineNo: 2,
+          itemCode: 'CN-337',
+          itemName: 'Mực in laser Canon 337 chính hãng',
+          unit: 'Hộp',
+          quantity: '4',
+          unitPrice: '700000',
+          amount: '2800000',
+          taxRate: '8',
+          taxAmount: '224000',
+          nature: 'Hàng hóa, dịch vụ',
+        },
+      ],
+      rawXml: sampleXml,
+      fetchedAt: new Date().toISOString(),
+    };
+
+    await localSoKhoDb.upsertTaxInvoicesBulk([demoTaxInvoice]);
+    await localFileService.saveRawXmlString({
+      ownerUid: activeOwnerUid,
+      entityId: toSafeFirestoreId(sampleCompany.id, 'ent'),
+      invoiceKey: sellKey,
+      fileName: 'C26TMA_0000018_Mau.xml',
+      rawXml: sampleXml,
+      parsedItems: demoTaxInvoice.lines,
+    });
+    await refreshDataset();
+    await refreshLocalBreakdown();
+    notify('Đã tạo bộ dữ liệu mẫu dùng thử (1 công ty, 2 mặt hàng, 2 hóa đơn & 1 file XML mẫu).');
+  }, [activeOwnerUid, commitImport, createCompany, notify, refreshDataset, refreshLocalBreakdown]);
+
+  // Gentle Stream 1 backup & Incognito reminder: >= 20 unsaved invoices OR >= 7 days since last backup
+  const { showBackupReminder, backupReminderReason } = useMemo(() => {
+    if (appMode !== 'LOCAL_ALL' || reminderDismissed) {
+      return { showBackupReminder: false, backupReminderReason: '' };
+    }
+    const invoiceCount = (dataset?.invoices?.length ?? 0) + (dataset?.taxInvoices?.length ?? 0);
+    const lastSuccess = backupHistory.find((h) => h.status === 'SUCCESS');
+    if (invoiceCount >= 20 && !lastSuccess) {
+      return {
+        showBackupReminder: true,
+        backupReminderReason: `Bạn đang có ${invoiceCount} hóa đơn lưu cục bộ tại trình duyệt nhưng chưa sao lưu JSON. Tránh dùng chế độ Ẩn danh (Incognito) và hãy sao lưu định kỳ để an toàn dữ liệu.`,
+      };
+    }
+    if (lastSuccess && invoiceCount > 0) {
+      const daysSince = Math.floor(
+        (Date.now() - new Date(lastSuccess.timestamp).getTime()) / (1000 * 60 * 60 * 24)
+      );
+      if (daysSince >= 7) {
+        return {
+          showBackupReminder: true,
+          backupReminderReason: `Đã ${daysSince} ngày kể từ lần sao lưu cục bộ gần nhất. Khuyến nghị sao lưu file JSON hoặc đăng nhập Online (Luồng 2) để đồng bộ số liệu.`,
+        };
+      }
+      if (invoiceCount - lastSuccess.invoiceCount >= 20) {
+        return {
+          showBackupReminder: true,
+          backupReminderReason: `Bạn có thêm ${invoiceCount - lastSuccess.invoiceCount} hóa đơn mới chưa sao lưu kể từ lần sao lưu gần nhất. Hãy sao lưu định kỳ để tránh mất dữ liệu trình duyệt.`,
+        };
+      }
+    }
+    return { showBackupReminder: false, backupReminderReason: '' };
+  }, [appMode, backupHistory, dataset?.invoices?.length, dataset?.taxInvoices?.length, reminderDismissed]);
+
+  const dismissBackupReminder = useCallback(() => {
+    setReminderDismissed(true);
+    try {
+      window.localStorage.setItem(DISMISSED_REMINDER_KEY, todayIso());
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Avoid unused var warnings while keeping companies tracked
+  void companies;
+
+  return (
+    <StorageContext.Provider
+      value={{
+        appMode,
+        activeOwnerUid,
+        userRole,
+        isPrimaryAdmin,
+        repos,
+        isMigrating,
+        syncStatus,
+        lastSyncedAt,
+        syncError,
+        quotaUpgradeUrl,
+        localBreakdown,
+        cloudUsage,
+        showBackupReminder,
+        backupReminderReason,
+        dismissBackupReminder,
+        refreshLocalBreakdown,
+        syncWorkspaceToActiveRepos,
+        pullEntitiesFromCloud,
+        migrateGuestDataToCloud,
+        seedSampleDemoData,
+        authModalOpen,
+        openAuthModal: () => setAuthModalOpen(true),
+        closeAuthModal: () => setAuthModalOpen(false),
+        localStorageModalOpen,
+        openLocalStorageModal: () => setLocalStorageModalOpen(true),
+        closeLocalStorageModal: () => setLocalStorageModalOpen(false),
+        adminModalOpen,
+        openAdminModal: () => {
+          if (userRole === 'admin') setAdminModalOpen(true);
+        },
+        closeAdminModal: () => setAdminModalOpen(false),
+      }}
+    >
+      {children}
+    </StorageContext.Provider>
+  );
+};
+
+export function useStorage(): StorageContextValue {
+  const ctx = useContext(StorageContext);
+  if (!ctx) throw new Error('useStorage phải được sử dụng bên trong StorageProvider');
+  return ctx;
+}

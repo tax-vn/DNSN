@@ -1,13 +1,15 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   FileSpreadsheet,
   Lock,
   Package,
+  Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useStorage } from '../contexts/StorageContext';
 import {
   buildAgedAndLowStockReport,
   buildGrossMarginReport,
@@ -19,6 +21,8 @@ import { formatDisplayDate, formatPeriodLabel, getMonthDateRange, todayIso } fro
 
 export const DashboardView: React.FC = () => {
   const { dataset, ledger, navigate } = useApp();
+  const { seedSampleDemoData } = useStorage();
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   const activePeriod = useMemo(() => {
     if (ledger.availablePeriods.length > 0) {
@@ -133,7 +137,23 @@ export const DashboardView: React.FC = () => {
               phân loại và tính giá vốn.
             </p>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={async () => {
+                setSeedingDemo(true);
+                try {
+                  await seedSampleDemoData();
+                } finally {
+                  setSeedingDemo(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap disabled:opacity-60"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {seedingDemo ? 'Đang tạo dữ liệu mẫu...' : 'Tạo dữ liệu mẫu dùng thử'}
+            </button>
             <button
               type="button"
               onClick={() => navigate({ view: 'operations', tab: 'opening' })}

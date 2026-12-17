@@ -196,11 +196,38 @@ interface SoKhoDBSchema extends DBSchema {
   };
 }
 
+let activeOwnerNamespace = 'LOCAL_GUEST';
 let dbPromise: Promise<IDBPDatabase<SoKhoDBSchema>> | null = null;
+
+function resolveDbNameForOwner(ownerUid: string): string {
+  if (!ownerUid || ownerUid === 'LOCAL_GUEST') return DB_NAME;
+  const safe = ownerUid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  return `${DB_NAME}_${safe}`;
+}
+
+export function getActiveOwnerNamespace(): string {
+  return activeOwnerNamespace;
+}
+
+export async function setActiveOwnerNamespace(ownerUid: string): Promise<void> {
+  const nextOwner = ownerUid && ownerUid.trim() ? ownerUid.trim() : 'LOCAL_GUEST';
+  if (nextOwner === activeOwnerNamespace) return;
+  if (dbPromise) {
+    try {
+      const currentDb = await dbPromise;
+      currentDb.close();
+    } catch {
+      // ignore close errors
+    }
+    dbPromise = null;
+  }
+  activeOwnerNamespace = nextOwner;
+}
 
 export function getDb(): Promise<IDBPDatabase<SoKhoDBSchema>> {
   if (!dbPromise) {
-    dbPromise = openDB<SoKhoDBSchema>(DB_NAME, DB_VERSION, {
+    const targetDbName = resolveDbNameForOwner(activeOwnerNamespace);
+    dbPromise = openDB<SoKhoDBSchema>(targetDbName, DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('companies')) {
           db.createObjectStore('companies', { keyPath: 'id' });

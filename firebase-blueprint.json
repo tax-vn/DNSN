@@ -1,0 +1,385 @@
+{
+  "entities": {
+    "AllowedUser": {
+      "title": "AllowedUser",
+      "description": "Allowlist document keyed strictly by lowercase email address controlling Stream 2 (CLOUD_HYBRID) access, role, and soft storage quota.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase email address matching the document ID.",
+          "minLength": 3,
+          "maxLength": 320
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID once the user has signed in at least once (null before first login).",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name synced on login.",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL.",
+          "maxLength": 1000
+        },
+        "role": {
+          "type": "string",
+          "description": "Access role for Stream 2.",
+          "enum": ["admin", "member"]
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this email is currently permitted to sign in to Stream 2."
+        },
+        "note": {
+          "type": "string",
+          "description": "Admin note identifying department, person, or customer.",
+          "maxLength": 300
+        },
+        "quotaLimitMB": {
+          "type": "number",
+          "description": "Soft cloud usage alert threshold in MB configured by Admin (default 50)."
+        },
+        "addedBy": {
+          "type": "string",
+          "description": "Admin email that added or approved this entry.",
+          "maxLength": 320
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when allowlist entry was created."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's latest successful login."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when allowlist entry was last updated."
+        }
+      },
+      "required": [
+        "email",
+        "role",
+        "active",
+        "note",
+        "quotaLimitMB",
+        "addedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private Stream 2 user profile, lightweight settings, usage snapshot, and local storage summary (numbers-only, no files).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email (private PII).",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name.",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "description": "Optional phone number.",
+          "maxLength": 40
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL.",
+          "maxLength": 1000
+        },
+        "defaultSettings": {
+          "type": "object",
+          "description": "Lightweight workspace preference map (activeEntityId, UI theme, GDT proxy mode)."
+        },
+        "localStorageSummary": {
+          "type": "object",
+          "description": "Three lightweight fields reported by client: { fileCount, totalBytes, lastReportedAt } (zero file contents or filenames)."
+        },
+        "usageSnapshot": {
+          "type": "object",
+          "description": "Lightweight cloud usage counts: { entityCount, summaryCount, invoiceIndexCount, estimatedBytes, updatedAt }."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user document was created."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest login."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "phone",
+        "defaultSettings",
+        "localStorageSummary",
+        "usageSnapshot",
+        "createdAt",
+        "lastLoginAt",
+        "updatedAt"
+      ]
+    },
+    "CloudEntity": {
+      "title": "CloudEntity",
+      "description": "Lightweight company/entity master profile stored under users/{uid}/entities/{entityId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mst": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "tenDonVi": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "diaChi": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "cheDoKeToan": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "nganhNghe": {
+          "type": "string",
+          "enum": ["AUTO", "TRADE", "CONSTRUCTION", "MANUFACTURING", "SERVICE", "CUSTOM"]
+        },
+        "vatMethod": {
+          "type": "string",
+          "enum": ["DEDUCTION", "DIRECT"]
+        },
+        "vatFilingCycle": {
+          "type": "string",
+          "enum": ["MONTHLY", "QUARTERLY"]
+        },
+        "costingMethod": {
+          "type": "string",
+          "enum": ["WEIGHTED_END", "WEIGHTED_MOVING", "FIFO"]
+        },
+        "codePrefix": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "referenceLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "referencePatterns": {
+          "type": "array",
+          "description": "Bounded regex string list (max 30)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "mst",
+        "tenDonVi",
+        "diaChi",
+        "cheDoKeToan",
+        "nganhNghe",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SummaryMetric": {
+      "title": "SummaryMetric",
+      "description": "Lightweight per-entity period financial/tax KPI summary stored under users/{uid}/summaryMetrics/{periodDocId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "periodKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "tongDoanhThu": { "type": "number" },
+        "tongChiPhi": { "type": "number" },
+        "tongThueGTGT_DauVao": { "type": "number" },
+        "tongThueGTGT_DauRa": { "type": "number" },
+        "soLuongHDMua": { "type": "integer" },
+        "soLuongHDBan": { "type": "integer" },
+        "congNoPhaiThu": { "type": "number" },
+        "congNoPhaiTra": { "type": "number" },
+        "trangThaiKhoaKy": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "entityId",
+        "periodKey",
+        "tongDoanhThu",
+        "tongChiPhi",
+        "tongThueGTGT_DauVao",
+        "tongThueGTGT_DauRa",
+        "soLuongHDMua",
+        "soLuongHDBan",
+        "congNoPhaiThu",
+        "congNoPhaiTra",
+        "trangThaiKhoaKy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InvoiceIndex": {
+      "title": "InvoiceIndex",
+      "description": "Lightweight invoice metadata index & localFileRef pointer (NO raw XML/PDF/binary blobs) stored under users/{uid}/invoiceIndexes/{invoiceKeyId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invoiceKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "loai": {
+          "type": "string",
+          "enum": ["PURCHASE", "SALE"]
+        },
+        "kyHieu": { "type": "string", "maxLength": 40 },
+        "soHoaDon": { "type": "string", "maxLength": 40 },
+        "ngayLap": { "type": "string", "maxLength": 32 },
+        "mstDoiTac": { "type": "string", "maxLength": 32 },
+        "tenDoiTac": { "type": "string", "maxLength": 300 },
+        "tienChuaThue": { "type": "number" },
+        "tienThue": { "type": "number" },
+        "tongTienThanhToan": { "type": "number" },
+        "trangThai": { "type": "string", "maxLength": 40 },
+        "localFileRef": {
+          "type": "object",
+          "description": "Optional lightweight pointer { fileName, fileSize, fileType, sha256Hash } to local IndexedDB file."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "entityId",
+        "invoiceKey",
+        "loai",
+        "kyHieu",
+        "soHoaDon",
+        "ngayLap",
+        "mstDoiTac",
+        "tenDoiTac",
+        "tienChuaThue",
+        "tienThue",
+        "tongTienThanhToan",
+        "trangThai",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/allowedUsers/{emailLower}": {
+      "schema": { "$ref": "#/entities/AllowedUser" },
+      "description": "Email allowlist & RBAC control for Stream 2 online access."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private Stream 2 user profile, lightweight settings, usage snapshot, and local storage summary."
+    },
+    "/users/{userId}/entities/{entityId}": {
+      "schema": { "$ref": "#/entities/CloudEntity" },
+      "description": "Lightweight company profiles owned by the user."
+    },
+    "/users/{userId}/summaryMetrics/{periodKey}": {
+      "schema": { "$ref": "#/entities/SummaryMetric" },
+      "description": "Lightweight period KPI summaries owned by the user."
+    },
+    "/users/{userId}/invoiceIndexes/{invoiceKey}": {
+      "schema": { "$ref": "#/entities/InvoiceIndex" },
+      "description": "Lightweight invoice index records & localFileRef pointers (strictly numbers & metadata, no raw files)."
+    }
+  }
+}

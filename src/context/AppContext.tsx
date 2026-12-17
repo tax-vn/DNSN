@@ -218,6 +218,9 @@ interface AppContextValue {
   setGdtDownloadLock: React.Dispatch<React.SetStateAction<GdtDownloadLockState | null>>;
   registerGdtAbortHandler: (fn: (() => void) | null) => void;
   triggerGdtAbort: () => void;
+  // Local revision counter & reload hook for Firebase cloud sync
+  dataVersion: number;
+  reloadAfterCloudSync: (preferredCompanyId?: string) => Promise<void>;
 }
 
 const EMPTY_LEDGER: LedgerCalculationResult = {
@@ -260,7 +263,11 @@ const DEFAULT_GDT_PROXY_CONFIG: GdtProxyConfig = {
   customProxyUrl: '',
 };
 
-export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?: string }> = ({
+  children,
+  ownerNamespace = 'LOCAL_GUEST',
+}) => {
+  const activeCompanyStorageKey = `${ACTIVE_COMPANY_STORAGE_KEY}_${ownerNamespace}`;
   const [loading, setLoading] = useState(true);
   const [companies, setCompanies] = useState<CompanyProfile[]>([]);
   const [activeCompanyId, setActiveCompanyId] = useState<string>('');
@@ -271,6 +278,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [uiAppearance, setUiAppearance] = useState<UiAppearanceSettings>(() => loadCachedUiAppearance());
   const [pendingImportPreview, setPendingImportPreview] = useState<ImportPreviewResult | null>(null);
   const [gdtDownloadLock, setGdtDownloadLock] = useState<GdtDownloadLockState | null>(null);
+  const [dataVersion, setDataVersion] = useState<number>(0);
   const gdtDownloadLockRef = useRef<GdtDownloadLockState | null>(null);
   const gdtAbortHandlerRef = useRef<(() => void) | null>(null);
 
@@ -362,14 +370,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const initApp = useCallback(async () => {
+    // Immediately wipe all in-memory business state before switching owner namespace (RAM isolation)
     setLoading(true);
+    setCompanies([]);
+    setActiveCompanyId('');
+    setDataset(null);
+    setPendingImportPreview(null);
+    setBackupHistory([]);
+    setHasUnsavedSessionChanges(false);
+    setLastSessionBackupAt(null);
+    setShowFirstRunModal(false);
+
     try {
+      await db.setActiveOwnerNamespace(ownerNamespace);
       const list = await db.ensureCompaniesInitialized();
       setCompanies(list);
-      const savedId = safeGetStorage(ACTIVE_COMPANY_STORAGE_KEY);
+      const savedId =
+        safeGetStorage(activeCompanyStorageKey) ??
+        (ownerNamespace === 'LOCAL_GUEST' ? safeGetStorage(ACTIVE_COMPANY_STORAGE_KEY) : null);
       const targetId = list.some((c) => c.id === savedId) ? savedId! : list[0].id;
       setActiveCompanyId(targetId);
-      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, targetId);
+      safeSetStorage(activeCompanyStorageKey, targetId);
       await loadForCompany(targetId);
 
       // Load local backup configuration, saved directory handle, proxy config, UI appearance, and history
@@ -410,7 +431,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setBackupPermissionState(directoryPickerSupported ? 'unset' : 'unsupported');
       }
 
-      if (!firstRunDone && !hasBizData) {
+      if (!firstRunDone && !hasBizData && ownerNamespace === 'LOCAL_GUEST') {
         setShowFirstRunModal(true);
       } else if (!firstRunDone && hasBizData) {
         await db.setAppMeta(META_FIRST_RUN, true);
@@ -420,7 +441,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setLoading(false);
     }
-  }, [directoryPickerSupported, loadForCompany, notify]);
+  }, [activeCompanyStorageKey, directoryPickerSupported, loadForCompany, notify, ownerNamespace]);
 
   useEffect(() => {
     void initApp();
@@ -617,6 +638,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const markSessionDirty = useCallback(() => {
     setHasUnsavedSessionChanges(true);
     hasUnsavedRef.current = true;
+    setDataVersion((v) => v + 1);
 
     if (
       autoBackupEnabledRef.current &&
@@ -899,11 +921,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       setActiveCompanyId(companyId);
-      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, companyId);
+      safeSetStorage(activeCompanyStorageKey, companyId);
       await loadForCompany(companyId);
       notify('Đã chuyển hồ sơ doanh nghiệp.', 'info');
     },
-    [loadForCompany, notify]
+    [activeCompanyStorageKey, loadForCompany, notify]
   );
 
   const ledger = useMemo<LedgerCalculationResult>(() => {
@@ -938,12 +960,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const list = await db.ensureCompaniesInitialized();
       setCompanies(list);
       setActiveCompanyId(company.id);
-      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, company.id);
+      safeSetStorage(activeCompanyStorageKey, company.id);
       await loadForCompany(company.id);
       markSessionDirty();
       notify(`Đã tạo hồ sơ doanh nghiệp "${company.name}".`);
     },
-    [loadForCompany, markSessionDirty, notify]
+    [activeCompanyStorageKey, loadForCompany, markSessionDirty, notify]
   );
 
   const updateCompany = useCallback(
@@ -966,12 +988,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCompanies(list);
       const nextId = list[0].id;
       setActiveCompanyId(nextId);
-      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, nextId);
+      safeSetStorage(activeCompanyStorageKey, nextId);
       await loadForCompany(nextId);
       markSessionDirty();
       notify('Đã xóa hồ sơ doanh nghiệp và toàn bộ dữ liệu liên quan.', 'info');
     },
-    [companies.length, loadForCompany, markSessionDirty, notify]
+    [activeCompanyStorageKey, companies.length, loadForCompany, markSessionDirty, notify]
   );
 
   const importCompaniesBatch = useCallback(
@@ -1541,7 +1563,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCompanies(list);
       const nextId = restoredIds[0] && list.some((c) => c.id === restoredIds[0]) ? restoredIds[0] : list[0].id;
       setActiveCompanyId(nextId);
-      safeSetStorage(ACTIVE_COMPANY_STORAGE_KEY, nextId);
+      safeSetStorage(activeCompanyStorageKey, nextId);
       await loadForCompany(nextId);
 
       const invoiceCount = Array.isArray(parsed?.datasets)
@@ -1564,7 +1586,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       notify(`Đã phục hồi dữ liệu thành công (${restoredIds.length} hồ sơ doanh nghiệp).`);
     },
-    [loadForCompany, notify, refreshBackupHistory]
+    [activeCompanyStorageKey, loadForCompany, notify, refreshBackupHistory]
+  );
+
+  const reloadAfterCloudSync = useCallback(
+    async (preferredCompanyId?: string) => {
+      await db.setAppMeta(META_FIRST_RUN, true);
+      setShowFirstRunModal(false);
+
+      const [restoredProxy, restoredUi] = await Promise.all([
+        db.getAppMeta<GdtProxyConfig>(META_GDT_PROXY_CONFIG),
+        db.getAppMeta<UiAppearanceSettings>(META_UI_APPEARANCE),
+      ]);
+      if (restoredProxy && (restoredProxy.mode === 'BUILTIN_PROXY' || restoredProxy.mode === 'CUSTOM_PROXY')) {
+        setGdtProxyConfig({
+          mode: restoredProxy.mode,
+          customProxyUrl: restoredProxy.customProxyUrl || '',
+        });
+      }
+      if (restoredUi) {
+        const cleanUi = sanitizeUiAppearance(restoredUi);
+        setUiAppearance(cleanUi);
+        saveCachedUiAppearance(cleanUi);
+      }
+
+      const list = await db.ensureCompaniesInitialized();
+      setCompanies(list);
+      const nextId =
+        preferredCompanyId && list.some((c) => c.id === preferredCompanyId)
+          ? preferredCompanyId
+          : list.some((c) => c.id === activeCompanyId)
+          ? activeCompanyId
+          : list[0].id;
+      setActiveCompanyId(nextId);
+      safeSetStorage(activeCompanyStorageKey, nextId);
+      await loadForCompany(nextId);
+      setHasUnsavedSessionChanges(false);
+    },
+    [activeCompanyId, activeCompanyStorageKey, loadForCompany]
   );
 
   return (
@@ -1654,6 +1713,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setGdtDownloadLock,
         registerGdtAbortHandler,
         triggerGdtAbort,
+        dataVersion,
+        reloadAfterCloudSync,
       }}
     >
       {children}
