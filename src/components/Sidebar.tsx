@@ -59,9 +59,9 @@ export const Sidebar: React.FC = () => {
 
   return (
     <>
-      <aside className="w-[276px] shrink-0 bg-white border-r border-slate-200/90 flex flex-col h-screen sticky top-0 select-none">
+      <aside className="w-fit min-w-[210px] max-w-[320px] shrink-0 bg-white border-r border-slate-200/90 flex flex-col h-screen sticky top-0 select-none">
         {/* Brand mark */}
-        <div className="min-h-14 px-4 py-2 flex items-center gap-2.5 border-b border-slate-200/80 shrink-0">
+        <div className="min-h-14 px-3.5 py-2 flex items-center gap-2 border-b border-slate-200/80 shrink-0">
           {uiAppearance.logoDataUrl ? (
             <img
               src={uiAppearance.logoDataUrl}
@@ -75,16 +75,16 @@ export const Sidebar: React.FC = () => {
                 alt={`Biểu tượng ${brandTitle}`}
                 className="w-7 h-7 rounded-lg shrink-0 object-cover ring-1 ring-slate-900/5"
               />
-              <span className="text-[15px] font-bold tracking-tight text-slate-900 leading-snug">
+              <span className="text-[15px] font-bold tracking-tight text-slate-900 leading-snug whitespace-nowrap max-w-[250px] truncate">
                 {brandTitle}
               </span>
             </>
           )}
         </div>
 
-        {/* Multi-company & industry selector */}
-        <div className="px-4 py-3 border-b border-slate-200/80 bg-slate-50/60 shrink-0">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 mb-1.5">
+        {/* Multi-company & industry selector (w-0 min-w-full keeps long <option> names from inflating w-fit) */}
+        <div className="w-0 min-w-full px-3.5 py-3 border-b border-slate-200/80 bg-slate-50/60 shrink-0">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 mb-1.5 whitespace-nowrap">
             <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <span>Hồ sơ doanh nghiệp</span>
           </div>
@@ -93,7 +93,7 @@ export const Sidebar: React.FC = () => {
             value={activeCompanyId}
             disabled={isLocked}
             onChange={(e) => void switchCompany(e.target.value)}
-            className="w-full h-8 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-md px-2.5 focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 truncate disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            className="w-full h-8 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-md px-2 focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 truncate disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {companies.map((c) => (
               <option key={c.id} value={c.id}>
@@ -104,7 +104,7 @@ export const Sidebar: React.FC = () => {
           {activeCompany && industryPreset && (
             <div className="mt-1.5 text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
               <span className="truncate">{industryPreset.shortLabel}</span>
-              <span aria-hidden="true" className="text-slate-300">
+              <span aria-hidden="true" className="text-slate-300 shrink-0">
                 ·
               </span>
               <span className="num shrink-0 text-slate-600">{activeCompany.mst || 'Chưa có MST'}</span>
@@ -112,8 +112,8 @@ export const Sidebar: React.FC = () => {
           )}
         </div>
 
-        {/* Navigation */}
-        <nav className="flex-1 px-3 py-3 overflow-y-auto flex flex-col justify-between gap-4">
+        {/* Navigation (drives intrinsic sidebar width to fit menu labels cleanly on 1 line) */}
+        <nav className="flex-1 px-2.5 py-3 overflow-y-auto overflow-x-hidden flex flex-col justify-between gap-4">
           <div className="space-y-0.5">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
@@ -127,7 +127,7 @@ export const Sidebar: React.FC = () => {
                   disabled={disabledTab}
                   title={disabledTab ? 'Đang tải hóa đơn từ Tổng cục Thuế — không thể chuyển tab' : undefined}
                   onClick={() => navigate({ view: item.id })}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors text-left leading-snug ${
+                  className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors text-left leading-snug whitespace-nowrap ${
                     isActive
                       ? 'bg-slate-900 text-white shadow-xs'
                       : disabledTab
@@ -135,9 +135,9 @@ export const Sidebar: React.FC = () => {
                       : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
+                  <span className="flex items-center gap-2.5">
                     <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                    <span>{item.label}</span>
+                    <span className="whitespace-nowrap">{item.label}</span>
                   </span>
                   {disabledTab ? (
                     <Lock className="w-3.5 h-3.5 text-slate-300 shrink-0" />
@@ -159,7 +159,7 @@ export const Sidebar: React.FC = () => {
 
           {/* System & Utilities group */}
           <div className="pt-3 border-t border-slate-100 space-y-0.5">
-            <div className="px-3 pb-1 text-[11px] font-medium text-slate-400">
+            <div className="px-2.5 pb-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
               Hệ thống &amp; Tài liệu
             </div>
             <button
@@ -167,15 +167,15 @@ export const Sidebar: React.FC = () => {
               disabled={isLocked}
               onClick={openLocalStorageModal}
               title="Quản lý kho lưu trữ cục bộ IndexedDB, file hóa đơn gốc & dữ liệu mẫu"
-              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors text-left leading-snug disabled:opacity-40 disabled:cursor-not-allowed"
+              className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors text-left leading-snug whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
+              <span className="flex items-center gap-2.5">
                 {appMode === 'LOCAL_ALL' ? (
                   <Database className="w-4 h-4 shrink-0 text-emerald-600" />
                 ) : (
                   <HardDrive className="w-4 h-4 shrink-0 text-slate-400" />
                 )}
-                <span>
+                <span className="whitespace-nowrap">
                   {appMode === 'LOCAL_ALL' ? 'Kho lưu tại máy' : 'Kho file gốc máy'}
                 </span>
               </span>
@@ -192,11 +192,11 @@ export const Sidebar: React.FC = () => {
                 disabled={isLocked}
                 onClick={openAdminModal}
                 title="Quản trị Hệ thống Luồng 2: Cấp quyền email, đo dung lượng và quản lý dữ liệu Cloud"
-                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-700 hover:bg-amber-50/80 hover:text-amber-900 transition-colors text-left leading-snug disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-slate-700 hover:bg-amber-50/80 hover:text-amber-900 transition-colors text-left leading-snug whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <span className="flex items-center gap-2.5 min-w-0">
+                <span className="flex items-center gap-2.5">
                   <Shield className="w-4 h-4 shrink-0 text-amber-600" />
-                  <span>Quản trị Hệ thống</span>
+                  <span className="whitespace-nowrap">Quản trị Hệ thống</span>
                 </span>
               </button>
             )}
@@ -206,25 +206,25 @@ export const Sidebar: React.FC = () => {
               disabled={isLocked}
               onClick={() => setShowGuide(true)}
               title="Xem tài liệu hướng dẫn sử dụng, tải file hướng dẫn hoặc in PDF A4"
-              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors text-left leading-snug disabled:opacity-40 disabled:cursor-not-allowed"
+              className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 transition-colors text-left leading-snug whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
+              <span className="flex items-center gap-2.5">
                 <BookOpen className="w-4 h-4 shrink-0 text-slate-400" />
-                <span>Hướng dẫn sử dụng</span>
+                <span className="whitespace-nowrap">Hướng dẫn sử dụng</span>
               </span>
             </button>
           </div>
         </nav>
 
         {/* Quiet footer summary */}
-        <div className="px-4 py-3 border-t border-slate-200/80 bg-slate-50/40 text-xs text-slate-500 shrink-0">
-          <div className="flex items-center justify-between">
+        <div className="w-0 min-w-full px-3.5 py-3 border-t border-slate-200/80 bg-slate-50/40 text-xs text-slate-500 shrink-0">
+          <div className="flex items-center justify-between gap-2 whitespace-nowrap">
             <span>Thuế GTGT</span>
             <span className="font-medium text-slate-700">
               {activeCompany?.vatMethod === 'DIRECT' ? 'Trực tiếp' : 'Khấu trừ'}
             </span>
           </div>
-          <div className="flex items-center justify-between mt-1">
+          <div className="flex items-center justify-between gap-2 mt-1 whitespace-nowrap">
             <span>Giá vốn</span>
             <span className="font-medium text-slate-700">
               {activeCompany?.costingMethod === 'FIFO'
