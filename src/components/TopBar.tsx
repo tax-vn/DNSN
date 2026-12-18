@@ -20,6 +20,7 @@ import {
 import { AppView, useApp } from '../context/AppContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useStorage } from '../contexts/StorageContext';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const VIEW_TITLES: Record<AppView, string> = {
   dashboard: 'Tổng quan kho',
@@ -120,6 +121,8 @@ export const TopBar: React.FC = () => {
             Bật Auto sao lưu ({backupFolderName})
           </button>
         )}
+
+        <PWAInstallButton variant="topbar" disabled={isLocked} />
 
         <button
           type="button"

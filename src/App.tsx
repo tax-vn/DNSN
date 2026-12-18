@@ -6,6 +6,7 @@ import { StorageProvider, useStorage } from './contexts/StorageContext';
 import { LOCAL_GUEST_UID } from './services/storage/types';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { DashboardView } from './views/DashboardView';
 import { ExitBackupModal, FirstRunModal } from './components/BackupModals';
 
@@ -304,6 +305,9 @@ const WorkspaceShell: React.FC = () => {
         {localStorageModalOpen && <LocalStorageModal />}
         {userRole === 'admin' && adminModalOpen && <AdminDashboardModal />}
       </Suspense>
+
+      {/* Non-intrusive PWA Offline Connectivity Banner */}
+      <OfflineIndicator />
 
       {/* Toast stack */}
       {toasts.length > 0 && (

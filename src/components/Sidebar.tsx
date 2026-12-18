@@ -19,6 +19,7 @@ import { AppView, useApp } from '../context/AppContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useStorage } from '../contexts/StorageContext';
 import { INDUSTRY_PRESETS } from '../utils/industryPresets';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const UserGuideModal = lazy(() =>
   import('./UserGuideModal').then((m) => ({ default: m.UserGuideModal }))
@@ -213,6 +214,8 @@ export const Sidebar: React.FC = () => {
                 <span className="whitespace-nowrap">Hướng dẫn sử dụng</span>
               </span>
             </button>
+
+            <PWAInstallButton variant="sidebar" disabled={isLocked} />
           </div>
         </nav>
 
