@@ -71,8 +71,9 @@ export interface BatchCompanyRunResult {
   notice04Count: number;
   pdfCount: number;
   filesWritten: number;
-  savedVia: 'FOLDER' | 'ZIP' | 'EMPTY';
+  savedVia: 'FOLDER' | 'ZIP' | 'APP_PENDING_EXPORT' | 'EMPTY';
   folderDisplay: string;
+  invoiceKeys: string[];
   aborted: boolean;
   durationMs: number;
 }
@@ -85,6 +86,20 @@ export class BatchGdtAuthError extends Error {
     this.category = category;
   }
 }
+
+export class BatchGdtStallError extends Error {
+  category: 'TIMEOUT' = 'TIMEOUT';
+  timeoutSeconds: number;
+  constructor(timeoutSeconds: number) {
+    super(
+      `Kết nối đứng yên không có tiến triển trong ${timeoutSeconds} giây — đã tự ngắt an toàn để không làm treo hàng đợi.`
+    );
+    this.name = 'BatchGdtStallError';
+    this.timeoutSeconds = timeoutSeconds;
+  }
+}
+
+const CAPTCHA_RETRY_BACKOFF_MS = [1500, 3000, 5000];
 
 export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
@@ -155,7 +170,13 @@ async function authenticateCompanyAutoCaptcha(params: {
       lastError = new Error(`Không nhận diện được mã Captcha ở lần ${attempt}/${maxAttempts}.`);
       lastCategory = 'CAPTCHA';
       if (attempt < maxAttempts) {
-        await sleepAbortable(600, signal);
+        const waitMs = CAPTCHA_RETRY_BACKOFF_MS[attempt - 1] ?? 5000;
+        onAttempt?.(
+          attempt,
+          maxAttempts,
+          `Giải Captcha chưa khớp (lần ${attempt}/${maxAttempts}) — nghỉ ${Math.round(waitMs / 100) / 10}s trước khi thử lại...`
+        );
+        await sleepAbortable(waitMs, signal);
         continue;
       }
       break;
@@ -182,16 +203,23 @@ async function authenticateCompanyAutoCaptcha(params: {
       const errObj = err as Error;
       lastError = errObj;
       lastCategory = classifyGdtAuthError(errObj.message);
+      // Fail fast on wrong password / account lockout so we never risk locking the taxpayer account
       if (signal?.aborted || lastCategory !== 'CAPTCHA' || attempt >= maxAttempts) {
         break;
       }
-      await sleepAbortable(650, signal);
+      const waitMs = CAPTCHA_RETRY_BACKOFF_MS[attempt - 1] ?? 5000;
+      onAttempt?.(
+        attempt,
+        maxAttempts,
+        `Mã Captcha chưa đúng (lần ${attempt}/${maxAttempts}) — nghỉ ${Math.round(waitMs / 100) / 10}s để lấy ảnh mới...`
+      );
+      await sleepAbortable(waitMs, signal);
     }
   }
 
   const finalMsg =
     lastCategory === 'CAPTCHA'
-      ? `Tự giải Captcha thất bại sau ${maxAttempts} lần thử. Có thể bấm Chạy lại riêng hồ sơ này.`
+      ? `Tự giải Captcha thất bại sau ${maxAttempts} lần thử. Hệ thống sẽ bỏ qua để chạy tiếp.`
       : lastError?.message || 'Đăng nhập cổng Tổng cục Thuế thất bại.';
   throw new BatchGdtAuthError(finalMsg, lastCategory);
 }
@@ -211,6 +239,10 @@ export async function runFullCompanyGdtPipeline(params: {
   includeSco: boolean;
   saveIndexToAppDb: boolean;
   folderReady: boolean;
+  /** When true (scheduled unattended runs) and !folderReady, persist XML/details in app DB without triggering browser .zip downloads. */
+  deferFilesWhenNoFolder?: boolean;
+  /** Optional watchdog timeout in seconds; aborts only this company if no progress arrives within the window. */
+  stallTimeoutSeconds?: number;
   writeFolderBatch: (
     company: CompanyProfile,
     files: CompanyBackupFileInput[]
@@ -230,6 +262,114 @@ export async function runFullCompanyGdtPipeline(params: {
     includeSco,
     saveIndexToAppDb,
     folderReady,
+    deferFilesWhenNoFolder = false,
+    stallTimeoutSeconds,
+    writeFolderBatch,
+    saveRecordsForCompany,
+    onProgress,
+    signal: outerSignal,
+  } = params;
+
+  // Watchdog AbortController: resets whenever progress advances; aborts only this company on stall
+  const watchdogController = new AbortController();
+  let stalled = false;
+  let watchdogTimer: number | null = null;
+  const timeoutSec = stallTimeoutSeconds && stallTimeoutSeconds > 0 ? Math.round(stallTimeoutSeconds) : 0;
+
+  const clearWatchdog = () => {
+    if (watchdogTimer !== null) {
+      window.clearTimeout(watchdogTimer);
+      watchdogTimer = null;
+    }
+  };
+
+  const bumpWatchdog = () => {
+    if (timeoutSec <= 0 || outerSignal?.aborted) return;
+    clearWatchdog();
+    watchdogTimer = window.setTimeout(() => {
+      stalled = true;
+      watchdogController.abort();
+    }, timeoutSec * 1000);
+  };
+
+  const onOuterAbort = () => {
+    clearWatchdog();
+    watchdogController.abort();
+  };
+  if (outerSignal?.aborted) {
+    watchdogController.abort();
+  } else {
+    outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
+  }
+
+  const signal = watchdogController.signal;
+  const emitProgress = (p: BatchCompanyProgress) => {
+    bumpWatchdog();
+    onProgress?.(p);
+  };
+
+  bumpWatchdog();
+  try {
+    return await executeCompanyPipelineInner({
+      company,
+      credentials,
+      proxyConfig,
+      fromDate,
+      toDate,
+      fetchScope,
+      includeStandard,
+      includeSco,
+      saveIndexToAppDb,
+      folderReady,
+      deferFilesWhenNoFolder,
+      writeFolderBatch,
+      saveRecordsForCompany,
+      onProgress: emitProgress,
+      signal,
+    });
+  } catch (err) {
+    if (stalled && !outerSignal?.aborted) {
+      throw new BatchGdtStallError(timeoutSec);
+    }
+    throw err;
+  } finally {
+    clearWatchdog();
+    outerSignal?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+async function executeCompanyPipelineInner(params: {
+  company: CompanyProfile;
+  credentials: { username: string; password: string };
+  proxyConfig: GdtProxyConfig;
+  fromDate: string;
+  toDate: string;
+  fetchScope: BatchFetchScope;
+  includeStandard: boolean;
+  includeSco: boolean;
+  saveIndexToAppDb: boolean;
+  folderReady: boolean;
+  deferFilesWhenNoFolder: boolean;
+  writeFolderBatch: (
+    company: CompanyProfile,
+    files: CompanyBackupFileInput[]
+  ) => Promise<{ ok: boolean; savedCount: number; folderDisplay: string }>;
+  saveRecordsForCompany: (companyId: string, records: TaxInvoiceRecord[]) => Promise<void>;
+  onProgress?: (progress: BatchCompanyProgress) => void;
+  signal?: AbortSignal;
+}): Promise<BatchCompanyRunResult> {
+  const {
+    company,
+    credentials,
+    proxyConfig,
+    fromDate,
+    toDate,
+    fetchScope,
+    includeStandard,
+    includeSco,
+    saveIndexToAppDb,
+    folderReady,
+    deferFilesWhenNoFolder,
     writeFolderBatch,
     saveRecordsForCompany,
     onProgress,
@@ -288,7 +428,7 @@ export async function runFullCompanyGdtPipeline(params: {
         filesWrittenToFolder += res.savedCount;
         if (res.folderDisplay) folderDisplay = res.folderDisplay;
       }
-    } else {
+    } else if (!deferFilesWhenNoFolder) {
       allZipFallbackFiles.push(...files);
     }
   };
@@ -379,6 +519,7 @@ export async function runFullCompanyGdtPipeline(params: {
       filesWritten: 0,
       savedVia: 'EMPTY',
       folderDisplay,
+      invoiceKeys: [],
       aborted,
       durationMs: Date.now() - startedAt,
     };
@@ -587,8 +728,11 @@ export async function runFullCompanyGdtPipeline(params: {
 
   // ============================================================
   // STAGE 5: Auto-Generate A4 PDFs (Digital Signature) + Finalize Disk / ZIP Flush
+  // (When deferFilesWhenNoFolder is active and folder is locked, skip heavy PDF synthesis now
+  //  and export cleanly later from IndexedDB once the user grants folder permission.)
   // ============================================================
-  if (!aborted && !signal?.aborted) {
+  const shouldDeferExport = !folderReady && deferFilesWhenNoFolder;
+  if (!aborted && !signal?.aborted && !shouldDeferExport) {
     const pdfFiles: { subFolder: string; fileName: string; data: Blob }[] = [];
     for (let pIdx = 0; pIdx < allFetched.length; pIdx++) {
       if (signal?.aborted) {
@@ -640,11 +784,14 @@ export async function runFullCompanyGdtPipeline(params: {
     await flushToDisk(pdfFiles);
   }
 
-  let savedVia: 'FOLDER' | 'ZIP' | 'EMPTY' = 'EMPTY';
+  let savedVia: 'FOLDER' | 'ZIP' | 'APP_PENDING_EXPORT' | 'EMPTY' = 'EMPTY';
   let totalFilesWritten = filesWrittenToFolder;
 
   if (folderReady) {
     savedVia = totalFilesWritten > 0 ? 'FOLDER' : 'EMPTY';
+  } else if (deferFilesWhenNoFolder) {
+    savedVia = allFetched.length > 0 ? 'APP_PENDING_EXPORT' : 'EMPTY';
+    folderDisplay = 'Chờ cấp quyền thư mục để xuất XML / Excel / PDF';
   } else if (allZipFallbackFiles.length > 0) {
     const zipCount = await downloadFullGdtArchiveZip({
       companyMst: company.mst || company.name,
@@ -674,7 +821,119 @@ export async function runFullCompanyGdtPipeline(params: {
     filesWritten: totalFilesWritten,
     savedVia,
     folderDisplay,
+    invoiceKeys: allFetched.map((r) => r.uniqueKey),
     aborted,
     durationMs: Date.now() - startedAt,
+  };
+}
+
+/**
+ * Generates and writes the complete structured invoice archive (Raw XML, Form 04/SS,
+ * Detailed Bangke Excel, and Digital Signature A4 PDFs) directly from already-saved
+ * IndexedDB `taxInvoices` records — zero GDT network calls required.
+ */
+export async function exportSavedInvoicesToFolder(params: {
+  companyMst: string;
+  companyName: string;
+  fromDate: string;
+  toDate: string;
+  records: TaxInvoiceRecord[];
+  writeFolderBatch: (
+    files: CompanyBackupFileInput[]
+  ) => Promise<{ ok: boolean; savedCount: number; folderDisplay: string }>;
+  onProgress?: (detailText: string, percent: number) => void;
+}): Promise<{ savedCount: number; folderDisplay: string }> {
+  const { companyMst, companyName, fromDate, toDate, records, writeFolderBatch, onProgress } = params;
+  if (records.length === 0) {
+    return { savedCount: 0, folderDisplay: '' };
+  }
+
+  const safeCompanyFolder = sanitizeCompanyFolderName(companyMst, companyName);
+  const files: CompanyBackupFileInput[] = [];
+
+  // 1) Raw XMLs
+  onProgress?.(`Đang chuẩn bị XML gốc (${records.length} HĐ)...`, 15);
+  for (const inv of records) {
+    if (inv.rawXml) {
+      files.push({
+        subFolder: getTaxInvoiceXmlSubFolder(inv.type),
+        fileName: buildTaxInvoiceXmlFileName(inv),
+        data: new Blob([inv.rawXml], { type: 'application/xml;charset=utf-8' }),
+      });
+    }
+  }
+
+  // 2) Detailed Bangke Excel (Mua vào & Bán ra)
+  onProgress?.('Đang lập bảng kê Excel chi tiết...', 30);
+  const validRecords = records.filter((r) => r.gdtStatus !== 'CANCELLED');
+  const periodLabel = `${formatDisplayDate(fromDate)} – ${formatDisplayDate(toDate)}`;
+  const filePrefix = `BangKe_ChiTiet_GDT_${safeCompanyFolder}_${fromDate}_den_${toDate}`;
+  const exportOpts = {
+    companyName,
+    companyMst,
+    periodLabel,
+    skipBrowserDownload: true,
+  };
+  const buyValid = validRecords.filter((r) => r.type === 'PURCHASE');
+  const sellValid = validRecords.filter((r) => r.type === 'SALE');
+  if (buyValid.length > 0) {
+    const buyXlsx = exportTaxInvoicesToBangkeExcel(buyValid, 'PURCHASE', filePrefix, exportOpts);
+    files.push({ subFolder: 'BangKe_Excel', fileName: buyXlsx.fileName, data: buyXlsx.blob });
+  }
+  if (sellValid.length > 0) {
+    const sellXlsx = exportTaxInvoicesToBangkeExcel(sellValid, 'SALE', filePrefix, exportOpts);
+    files.push({ subFolder: 'BangKe_Excel', fileName: sellXlsx.fileName, data: sellXlsx.blob });
+  }
+
+  // 3) Form 04/SS notices (if fetched and saved)
+  for (const inv of records) {
+    if (inv.notice04?.hasNotice) {
+      if (inv.notice04.rawNoticeXml) {
+        files.push({
+          subFolder: 'Mau04_TBSS',
+          fileName: buildNotice04FileName(inv, 'xml'),
+          data: new Blob([inv.notice04.rawNoticeXml], { type: 'application/xml;charset=utf-8' }),
+        });
+      }
+      files.push({
+        subFolder: 'Mau04_TBSS',
+        fileName: buildNotice04FileName(inv, 'pdf'),
+        data: generateNotice04PdfBlob({
+          invoices: [inv],
+          taxpayerName: inv.sellerName || companyName,
+          taxpayerMst: inv.sellerMst || companyMst,
+        }),
+      });
+    }
+  }
+
+  // 4) A4 PDFs with Digital Signature
+  for (let i = 0; i < records.length; i++) {
+    const inv = records[i];
+    const pdfName = buildTaxInvoicePdfFileName(inv);
+    onProgress?.(
+      `Đang xuất PDF A4 (${i + 1}/${records.length}) · ${pdfName}`,
+      35 + Math.round(((i + 1) / Math.max(1, records.length)) * 55)
+    );
+    const pdfBlob = generateInvoicePresentationPdfBlob(inv, {
+      showDigitalSignature: true,
+      showCqtStamp: true,
+      showAmountInWords: true,
+    });
+    files.push({
+      subFolder: getTaxInvoicePdfSubFolder(inv.type),
+      fileName: pdfName,
+      data: pdfBlob,
+    });
+    if (i < records.length - 1) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+  }
+
+  onProgress?.(`Đang ghi ${files.length} tệp vào thư mục ${safeCompanyFolder}...`, 95);
+  const res = await writeFolderBatch(files);
+  return {
+    savedCount: res.ok ? res.savedCount : 0,
+    folderDisplay: res.folderDisplay,
   };
 }

@@ -7,6 +7,8 @@ import { LOCAL_GUEST_UID } from './services/storage/types';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { GdtAutoRunWidget, GdtPendingExportBanner } from './components/GdtAutoScheduleBanners';
+import { GdtAutoScheduleProvider } from './contexts/GdtAutoScheduleContext';
 import { DashboardView } from './views/DashboardView';
 import { ExitBackupModal, FirstRunModal } from './components/BackupModals';
 
@@ -239,6 +241,7 @@ const WorkspaceShell: React.FC = () => {
         <TopBar />
 
         <main className="flex-1 p-3.5 lg:p-4 w-full">
+          <GdtPendingExportBanner />
           {showBackupReminder && (
             <div className="mb-3 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-900">
               <div className="flex items-start gap-2.5">
@@ -308,6 +311,9 @@ const WorkspaceShell: React.FC = () => {
 
       {/* Non-intrusive PWA Offline Connectivity Banner */}
       <OfflineIndicator />
+
+      {/* Non-blocking scheduled GDT auto-run progress & startup catch-up countdown */}
+      <GdtAutoRunWidget />
 
       {/* Toast stack */}
       {toasts.length > 0 && (
@@ -405,9 +411,11 @@ const OwnerScopedApp: React.FC = () => {
 
   return (
     <AppProvider ownerNamespace={ownerNamespace}>
-      <StorageProvider>
-        <WorkspaceShell />
-      </StorageProvider>
+      <GdtAutoScheduleProvider>
+        <StorageProvider>
+          <WorkspaceShell />
+        </StorageProvider>
+      </GdtAutoScheduleProvider>
     </AppProvider>
   );
 };

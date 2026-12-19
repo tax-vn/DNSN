@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Building2,
   Calendar,
+  CalendarClock,
   CheckCircle2,
   FolderCheck,
   FolderOpen,
@@ -20,6 +21,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { GdtDownloadLockState, GdtPipelineStage, useApp } from '../context/AppContext';
+import { useGdtAutoSchedule } from '../contexts/GdtAutoScheduleContext';
+import { BatchGdtSchedulePanel } from './BatchGdtSchedulePanel';
 import * as db from '../db/indexedDb';
 import {
   BatchCompanyProgress,
@@ -111,6 +114,8 @@ export const BatchGdtDownloadPanel: React.FC<BatchGdtDownloadPanelProps> = ({
     registerGdtAbortHandler,
     notify,
   } = useApp();
+  const { config: autoScheduleConfig, retryQueue, pendingExports } = useGdtAutoSchedule();
+  const [panelMode, setPanelMode] = useState<'MANUAL' | 'SCHEDULE'>('MANUAL');
 
   // Period & scope settings (default: current month, full 5-step bundle)
   const now = useMemo(() => new Date(), []);
@@ -929,6 +934,62 @@ export const BatchGdtDownloadPanel: React.FC<BatchGdtDownloadPanelProps> = ({
 
   return (
     <div className="p-4 space-y-3.5">
+      {/* Sub-mode switch: Manual Batch vs Daily Auto-Schedule */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200/80">
+        <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-md">
+          <button
+            type="button"
+            onClick={() => setPanelMode('MANUAL')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              panelMode === 'MANUAL'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Chạy thủ công ngay
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelMode('SCHEDULE')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              panelMode === 'SCHEDULE'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CalendarClock className="w-3.5 h-3.5" />
+            Lịch tự động &amp; Nhật ký
+            {autoScheduleConfig.enabled && (
+              <span className="text-[11px] font-mono tabular-nums text-emerald-700">
+                · {autoScheduleConfig.runTime}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 text-[11px] text-slate-500">
+          {pendingExports.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPanelMode('SCHEDULE')}
+              className="text-amber-700 font-medium hover:underline font-mono tabular-nums"
+            >
+              {pendingExports.length} gói chờ xuất tệp
+            </button>
+          )}
+          {retryQueue.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPanelMode('SCHEDULE')}
+              className="text-amber-700 font-medium hover:underline font-mono tabular-nums"
+            >
+              {retryQueue.length} chờ tự thử lại
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Proxy alert if unreachable */}
       {proxyStatus.checked && !proxyStatus.ok && (
         <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -946,8 +1007,12 @@ export const BatchGdtDownloadPanel: React.FC<BatchGdtDownloadPanelProps> = ({
         </div>
       )}
 
-      {/* BLOCK 1: Target Folder & Shared Period Config */}
-      <div className="border border-slate-200/90 rounded-lg divide-y divide-slate-200/80 bg-white">
+      {panelMode === 'SCHEDULE' ? (
+        <BatchGdtSchedulePanel />
+      ) : (
+        <>
+          {/* BLOCK 1: Target Folder & Shared Period Config */}
+          <div className="border border-slate-200/90 rounded-lg divide-y divide-slate-200/80 bg-white">
         {/* 1a. Target Directory Selection */}
         <div className="px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-50/50">
           <div className="flex items-start gap-2.5 min-w-0">
@@ -1807,6 +1872,8 @@ export const BatchGdtDownloadPanel: React.FC<BatchGdtDownloadPanelProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

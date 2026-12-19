@@ -962,6 +962,22 @@ export async function getTaxInvoiceCountsByCompany(): Promise<Record<string, num
   return counts;
 }
 
+export async function getTaxInvoicesForCompany(companyId: string): Promise<TaxInvoiceRecord[]> {
+  if (!companyId) return [];
+  const db = await getDb();
+  return db.getAllFromIndex('taxInvoices', 'by-company', companyId);
+}
+
+export async function getTaxInvoicesByCompanyAndKeys(
+  companyId: string,
+  uniqueKeys: string[]
+): Promise<TaxInvoiceRecord[]> {
+  if (!companyId || uniqueKeys.length === 0) return [];
+  const keySet = new Set(uniqueKeys);
+  const all = await getTaxInvoicesForCompany(companyId);
+  return all.filter((rec) => keySet.has(rec.uniqueKey));
+}
+
 /**
  * Strips heavy embedded `rawXml` payloads from all `taxInvoices` records in the active owner's DB
  * while preserving 100% of invoice metadata, amounts, partner info, and parsed line items.

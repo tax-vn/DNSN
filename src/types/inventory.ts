@@ -709,3 +709,126 @@ export interface IncomeStatementResult {
   expenseDetails: ExpenseDetailRow[];
   expenseByPartner: ExpensePartnerSummaryRow[];
 }
+
+// ============================================================
+// Daily Scheduled Batch GDT Auto-Download Types (Device-Local)
+// ============================================================
+
+export type GdtAutoTriggerType =
+  | 'SCHEDULED'
+  | 'CATCH_UP'
+  | 'AUTO_RETRY'
+  | 'RESUME_INTERRUPTED'
+  | 'MANUAL_TEST';
+
+export type GdtAutoRetryErrorCategory = 'CAPTCHA' | 'TIMEOUT' | 'NETWORK';
+
+export type GdtAutoCompanyRunStatus = 'DONE' | 'ERROR' | 'SKIPPED' | 'MISSING_CREDS';
+
+export interface GdtAutoScheduleConfig {
+  enabled: boolean;
+  runTime: string; // HH:mm (24h local Windows clock)
+  daysOfWeek: number[]; // 0=Sun .. 6=Sat
+  companyIds: string[]; // Fixed selected company IDs
+  fetchScope: 'PURCHASE' | 'SALE' | 'BOTH';
+  includeStandard: boolean;
+  includeSco: boolean;
+  initialLookbackDays: number; // Default fallback for companies with no checkpoint yet (e.g. 7)
+  catchUpOnStartup: boolean; // Auto-run missed today's schedule when app opens late
+  autoRetryEnabled: boolean; // Auto-retry transient failures (CAPTCHA/TIMEOUT/NETWORK)
+  maxRetryRounds: number; // Max backoff rounds same day (default 3: 15m -> 45m -> 120m)
+  stallTimeoutSeconds: number; // Watchdog timeout per company when progress stalls (default 90s)
+  desktopNotifications: boolean; // Optional Windows browser Notification API alerts
+}
+
+export interface GdtCompanyCheckpoint {
+  lastSuccessDate: string; // YYYY-MM-DD (used as inclusive fromDate on next run)
+  lastAttemptAt: string; // ISO string
+  lastStatus: 'DONE' | 'ERROR' | 'SKIPPED';
+  lastError?: string;
+  lastErrorCategory?: GdtAutoRetryErrorCategory | 'CREDENTIALS';
+  lastInvoiceCount?: number;
+}
+
+export interface GdtInProgressAutoRun {
+  runId: string;
+  trigger: GdtAutoTriggerType;
+  startedAt: string;
+  dateKey: string; // YYYY-MM-DD
+  targetCompanyIds: string[];
+  completedCompanyIds: string[];
+  remainingCompanyIds: string[];
+}
+
+export interface GdtAutoScheduleState {
+  lastTriggeredDate?: string; // YYYY-MM-DD when scheduled/catch-up run was executed or snoozed
+  snoozedDate?: string; // YYYY-MM-DD when user clicked "Hoãn hôm nay"
+  companyCheckpoints: Record<string, GdtCompanyCheckpoint>;
+  inProgressRun?: GdtInProgressAutoRun | null;
+}
+
+export interface GdtRetryQueueItem {
+  companyId: string;
+  companyName: string;
+  companyMst: string;
+  errorCategory: GdtAutoRetryErrorCategory;
+  errorMessage: string;
+  attemptRound: number; // 1..maxRounds (next round to execute)
+  maxRounds: number;
+  nextRetryAt: number; // Epoch ms
+  dateKey: string; // YYYY-MM-DD
+  fromDate: string;
+  toDate: string;
+  updatedAt: string;
+}
+
+export interface GdtPendingExportItem {
+  id: string;
+  companyId: string;
+  companyMst: string;
+  companyName: string;
+  fromDate: string;
+  toDate: string;
+  createdAt: string;
+  invoiceKeys: string[];
+  totalInvoices: number;
+  xmlCount: number;
+  notice04Count: number;
+}
+
+export interface GdtAutoRunCompanyDetail {
+  companyId: string;
+  companyName: string;
+  companyMst: string;
+  fromDate: string;
+  toDate: string;
+  status: GdtAutoCompanyRunStatus;
+  errorCategory?: GdtAutoRetryErrorCategory | 'CREDENTIALS';
+  errorMessage?: string;
+  retryRound?: number;
+  queuedForRetry?: boolean;
+  invoiceCount: number;
+  xmlCount: number;
+  excelCount: number;
+  pdfCount: number;
+  savedVia: 'FOLDER' | 'APP_PENDING_EXPORT' | 'EMPTY' | 'NONE';
+  durationMs: number;
+}
+
+export interface GdtAutoRunHistoryEntry {
+  id: string;
+  trigger: GdtAutoTriggerType;
+  startedAt: string;
+  completedAt: string;
+  dateKey: string;
+  aborted: boolean;
+  totalCompanies: number;
+  succeededCount: number;
+  failedCount: number;
+  skippedCount: number;
+  queuedRetryCount: number;
+  totalInvoices: number;
+  pendingExportCount: number;
+  details: GdtAutoRunCompanyDetail[];
+}
+

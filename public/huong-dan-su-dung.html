@@ -788,6 +788,35 @@
               hiển thị nút <strong>Chạy lại riêng các hồ sơ lỗi</strong> sau khi hoàn tất.
             </li>
           </ul>
+
+          <h3>4.6. Lịch tự động tải hóa đơn hằng ngày (dành cho PWA khởi động cùng Windows)</h3>
+          <ul>
+            <li>
+              <strong>Thiết lập lịch cố định:</strong> Trong tab <strong>Tải hàng loạt nhiều hồ sơ</strong>, chọn chế độ
+              <strong>Lịch tự động &amp; Nhật ký</strong> để bật lịch chạy hằng ngày vào giờ cố định, chọn các ngày trong
+              tuần và tích sẵn danh sách doanh nghiệp cố định (đã nhớ mật khẩu GDT trên thiết bị này).
+            </li>
+            <li>
+              <strong>Tự tính khoảng ngày &amp; chạy bù khi mở máy trễ:</strong> Mỗi doanh nghiệp giữ riêng mốc ngày thành
+              công gần nhất; lần tự chạy kế tiếp tự quét nối tiếp từ ngày đó đến hôm nay (chồng lấn 1 ngày để không sót hóa
+              đơn). Nếu mở ứng dụng trễ hơn giờ hẹn trong ngày, hệ thống hiện bộ đếm ngược 15 giây để tự chạy bù hoặc cho
+              phép bấm <strong>Hoãn hôm nay</strong>.
+            </li>
+            <li>
+              <strong>Bảo vệ 3 tầng khi lỗi Captcha hoặc bị treo:</strong> (1) Giải Captcha lỗi tự thử lại 3 lần giãn nhịp
+              (<code>1,5s → 3s → 5s</code>) và tự ngắt nếu một doanh nghiệp đứng yên quá <strong>90 giây</strong> để không
+              làm treo cả hàng đợi; (2) Bỏ qua ngay để chạy tiếp DN khác rồi tự xếp hàng đợi thử lại lỗi tạm thời theo nhịp
+              <strong>15 phút → 45 phút → 2 giờ</strong> (trước 21:00), loại trừ lỗi sai mật khẩu để tránh khóa tài khoản;
+              (3) Giữ nguyên mốc ngày cũ để sáng hôm sau tự quét bù nếu vẫn lỗi, và khôi phục phần còn dở nếu Windows bị tắt
+              ngang giữa chừng.
+            </li>
+            <li>
+              <strong>Nhắc xuất tệp khi mất quyền thư mục sau khi khởi động lại máy:</strong> Khi trình duyệt khóa quyền
+              ghi thư mục cũ lúc tự chạy, dữ liệu vẫn được tải và lưu an toàn vào kho ứng dụng (XML gốc, chi tiết dòng,
+              Mẫu 04/SS). Trên đầu giao diện sẽ hiện thanh nhắc kèm nút <strong>Cấp quyền &amp; Xuất tệp ngay</strong> để
+              ghi trọn bộ XML, Excel, Mẫu 04/SS và PDF A4 ra thư mục chỉ định mà không phải tải lại từ Cổng Thuế.
+            </li>
+          </ul>
         </section>
 
         <!-- 5. IMPORT EXCEL -->

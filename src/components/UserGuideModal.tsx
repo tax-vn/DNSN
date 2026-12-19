@@ -446,6 +446,18 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                     trợ ghi đĩa), tự bỏ qua hồ sơ lỗi để chạy tiếp và hỗ trợ nút{' '}
                     <strong>Chạy lại riêng các hồ sơ lỗi</strong>.
                   </li>
+                  <li>
+                    <strong>Lịch tự động tải hóa đơn hằng ngày (PWA khởi động cùng Windows):</strong> Trong tab{' '}
+                    <strong>Tải hàng loạt nhiều hồ sơ</strong>, chuyển sang chế độ{' '}
+                    <strong>Lịch tự động &amp; Nhật ký</strong> để hẹn giờ cố định hằng ngày, chọn các ngày trong tuần và
+                    danh sách doanh nghiệp cố định đã nhớ mật khẩu trên máy. Hệ thống tự quét nối tiếp từ{' '}
+                    <strong>ngày thành công gần nhất</strong> của từng doanh nghiệp đến hôm nay, tự chạy bù khi mở máy trễ
+                    giờ hẹn (đếm ngược 15 giây kèm nút Hoãn), tự ngắt an toàn nếu đứng yên quá <strong>90 giây</strong>,
+                    và tự thử lại lỗi tạm thời (Captcha/quá giờ/mạng) theo nhịp{' '}
+                    <strong>15 phút → 45 phút → 2 giờ</strong> (dừng trước 21:00; lỗi sai mật khẩu không tự thử lại). Nếu
+                    trình duyệt khóa quyền thư mục sau khi khởi động lại Windows, dữ liệu vẫn được lưu an toàn vào kho ứng
+                    dụng kèm thanh nhắc <strong>Cấp quyền &amp; Xuất tệp ngay</strong> khi bạn mở máy.
+                  </li>
                 </ul>
               </>
             )}
