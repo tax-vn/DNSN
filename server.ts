@@ -162,6 +162,9 @@ async function startServer() {
 
   // 2. Fetch live captcha from GDT
   app.get('/api/gdt/captcha', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     try {
       const upstream = await fetchGdt('/captcha', {
         method: 'GET',
@@ -176,6 +179,7 @@ async function startServer() {
 
   // 3. Authenticate taxpayer account (never logs password/token)
   app.post('/api/gdt/authenticate', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     try {
       const { username, password, ckey, cvalue } = (req.body ?? {}) as Record<string, unknown>;
       if (
@@ -199,7 +203,7 @@ async function startServer() {
           username: username.trim(),
           password,
           ckey: ckey.trim(),
-          cvalue: cvalue.trim(),
+          cvalue: cvalue.trim().toUpperCase(),
         }),
       });
 

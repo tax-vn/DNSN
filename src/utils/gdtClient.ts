@@ -28,6 +28,7 @@ export interface GdtCaptchaResponse {
   key: string;
   imageDataUrl: string;
   rawSvg?: string;
+  fetchedAt?: number;
 }
 
 export interface GdtDateChunk {
@@ -120,7 +121,11 @@ export default {
         const r = await fetch(GDT_BASE + '/captcha', { headers: gdtHeaders() });
         return new Response(await r.text(), {
           status: r.status,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            ...corsHeaders(origin),
+          },
         });
       }
 
@@ -517,6 +522,7 @@ export function classifyGdtAuthError(message: string): GdtAuthErrorCategory {
   if (
     lower.includes('captcha') ||
     lower.includes('mã xác thực') ||
+    lower.includes('mã xác nhận') ||
     lower.includes('mã bảo mật') ||
     lower.includes('cvalue')
   ) {
@@ -641,7 +647,13 @@ export async function fetchGdtCaptcha(
   signal?: AbortSignal
 ): Promise<GdtCaptchaResponse> {
   const base = getProxyBaseUrl(config);
-  const res = await fetchWithTimeout(`${base}/captcha`, { method: 'GET' }, 20000, signal);
+  const cacheBust = `_t=${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const res = await fetchWithTimeout(
+    `${base}/captcha?${cacheBust}`,
+    { method: 'GET', cache: 'no-store' },
+    20000,
+    signal
+  );
   const rawText = await res.text();
   let data: {
     key?: string;
@@ -673,19 +685,33 @@ export async function fetchGdtCaptcha(
   }
 
   // Safely wrap SVG or base64 content into a data URL rendered inside <img> (XSS-safe)
-  const content = data.content.trim();
+  const content = data.content.replace(/^\uFEFF/, '').trim();
   let imageDataUrl: string;
   let rawSvg: string | undefined;
-  if (content.startsWith('<svg') || content.startsWith('<?xml')) {
+  if (/^<(?:svg|\?xml)/i.test(content)) {
     imageDataUrl = `data:image/svg+xml;base64,${encodeBase64Utf8(content)}`;
     rawSvg = content;
+  } else if (/^data:image\/svg\+xml/i.test(content)) {
+    imageDataUrl = content;
+    const commaIdx = content.indexOf(',');
+    if (commaIdx !== -1) {
+      const meta = content.slice(0, commaIdx).toLowerCase();
+      const payload = content.slice(commaIdx + 1);
+      try {
+        rawSvg = meta.includes(';base64')
+          ? atob(payload)
+          : decodeURIComponent(payload);
+      } catch {
+        // Leave rawSvg undefined if malformed
+      }
+    }
   } else if (content.startsWith('data:image/')) {
     imageDataUrl = content;
   } else {
     imageDataUrl = `data:image/png;base64,${content}`;
   }
 
-  return { key: data.key, imageDataUrl, rawSvg };
+  return { key: data.key, imageDataUrl, rawSvg, fetchedAt: Date.now() };
 }
 
 export async function authenticateGdt(
@@ -698,8 +724,14 @@ export async function authenticateGdt(
     `${base}/authenticate`,
     {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        ...params,
+        username: params.username.trim(),
+        ckey: params.ckey.trim(),
+        cvalue: params.cvalue.trim().toUpperCase(),
+      }),
     },
     28000,
     signal

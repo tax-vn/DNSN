@@ -99,7 +99,7 @@ export class BatchGdtStallError extends Error {
   }
 }
 
-const CAPTCHA_RETRY_BACKOFF_MS = [1500, 3000, 5000];
+const CAPTCHA_RETRY_BACKOFF_MS = [800, 1500, 2500, 4000];
 
 export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
@@ -128,7 +128,7 @@ async function authenticateCompanyAutoCaptcha(params: {
   signal?: AbortSignal;
   onAttempt?: (attempt: number, maxAttempts: number, note: string) => void;
 }): Promise<string> {
-  const { proxyConfig, username, password, maxAttempts = 3, signal, onAttempt } = params;
+  const { proxyConfig, username, password, maxAttempts = 5, signal, onAttempt } = params;
   const cleanUser = username.trim();
   if (!cleanUser || !password) {
     throw new BatchGdtAuthError('Thiếu MST hoặc mật khẩu cổng Thuế.', 'CREDENTIALS');
@@ -161,20 +161,20 @@ async function authenticateCompanyAutoCaptcha(params: {
         rawSvg: captchaRes.rawSvg,
         imageDataUrl: captchaRes.imageDataUrl,
       });
-      solvedCode = solved.code.trim();
+      solvedCode = solved.code.trim().toUpperCase();
     } catch {
       solvedCode = '';
     }
 
-    if (!solvedCode) {
-      lastError = new Error(`Không nhận diện được mã Captcha ở lần ${attempt}/${maxAttempts}.`);
+    if (!solvedCode || solvedCode.length !== 6) {
+      lastError = new Error(`Không nhận diện đủ 6 ký tự Captcha ở lần ${attempt}/${maxAttempts}.`);
       lastCategory = 'CAPTCHA';
       if (attempt < maxAttempts) {
-        const waitMs = CAPTCHA_RETRY_BACKOFF_MS[attempt - 1] ?? 5000;
+        const waitMs = CAPTCHA_RETRY_BACKOFF_MS[attempt - 1] ?? 4000;
         onAttempt?.(
           attempt,
           maxAttempts,
-          `Giải Captcha chưa khớp (lần ${attempt}/${maxAttempts}) — nghỉ ${Math.round(waitMs / 100) / 10}s trước khi thử lại...`
+          `Giải Captcha chưa đủ 6 ký tự (lần ${attempt}/${maxAttempts}) — nghỉ ${Math.round(waitMs / 100) / 10}s để lấy ảnh mới...`
         );
         await sleepAbortable(waitMs, signal);
         continue;
@@ -388,21 +388,21 @@ async function executeCompanyPipelineInner(params: {
     percent: 2,
     fetchedInvoices: 0,
     currentCount: 0,
-    totalCount: 3,
+    totalCount: 5,
   });
 
   const token = await authenticateCompanyAutoCaptcha({
     proxyConfig,
     username: credentials.username,
     password: credentials.password,
-    maxAttempts: 3,
+    maxAttempts: 5,
     signal,
     onAttempt: (attempt, maxAttempts, note) => {
       onProgress?.({
         stage: 'AUTH',
         stageLabel: 'Đăng nhập GDT & giải Captcha tự động',
         detailText: note,
-        percent: 2 + attempt * 2,
+        percent: 2 + Math.min(8, attempt * 2),
         fetchedInvoices: 0,
         currentCount: attempt,
         totalCount: maxAttempts,

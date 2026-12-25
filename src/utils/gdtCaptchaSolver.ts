@@ -28,8 +28,8 @@ interface ExtractedSolidGlyph {
 const GRID_W = 24;
 const GRID_H = 32;
 const GRID_BITS = GRID_W * GRID_H; // 768 bits = 96 bytes
-const TEMPLATE_ACCEPT_SCORE = 0.78;
-const TEMPLATE_MIN_MARGIN = 0.05;
+const TEMPLATE_ACCEPT_SCORE = 0.72;
+const TEMPLATE_MIN_MARGIN = 0.04;
 
 /**
  * Consensus 24x32 solid front-face bitmaps for GDT's fixed 30-character svg-captcha font
@@ -306,36 +306,90 @@ function extractSolidFrontFace(polys: Polygon[]): { solidPolys: Polygon[]; bound
   return { solidPolys: keep, bounds: face.bounds };
 }
 
-function parseSvgPaths(rawSvg: string): { fill: string; d: string }[] {
+interface ParsedSvgPath {
+  fill: string;
+  stroke: string;
+  d: string;
+}
+
+function extractFillFromStyle(styleAttr: string): string {
+  const m = /\bfill\s*:\s*([^;]+)/i.exec(styleAttr);
+  return m ? m[1].trim().toLowerCase() : '';
+}
+
+function extractStrokeFromStyle(styleAttr: string): string {
+  const m = /\bstroke\s*:\s*([^;]+)/i.exec(styleAttr);
+  return m ? m[1].trim().toLowerCase() : '';
+}
+
+function parseSvgPathsViaRegex(rawSvg: string): ParsedSvgPath[] {
+  const results: ParsedSvgPath[] = [];
+  const pathRe = /<path\s+([^>]+?)\/?\s*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = pathRe.exec(rawSvg)) !== null) {
+    const attrs = m[1];
+    const fillMatch = /\bfill\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const strokeMatch = /\bstroke\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const styleMatch = /\bstyle\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const dMatch = /\bd\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const styleStr = styleMatch?.[1] || '';
+    results.push({
+      fill: (fillMatch?.[1] || extractFillFromStyle(styleStr)).trim().toLowerCase(),
+      stroke: (strokeMatch?.[1] || extractStrokeFromStyle(styleStr)).trim().toLowerCase(),
+      d: (dMatch?.[1] || '').trim(),
+    });
+  }
+  return results;
+}
+
+function parseSvgPaths(rawSvg: string): ParsedSvgPath[] {
   if (typeof DOMParser !== 'undefined') {
     try {
       const parser = new DOMParser();
       const doc = parser.parseFromString(rawSvg, 'image/svg+xml');
-      const nodes = Array.from(doc.getElementsByTagName('path'));
-      if (nodes.length > 0) {
-        return nodes.map((el) => ({
-          fill: (el.getAttribute('fill') || '').trim().toLowerCase(),
-          d: (el.getAttribute('d') || '').trim(),
-        }));
+      const hasError = doc.getElementsByTagName('parsererror').length > 0;
+      if (!hasError) {
+        const nodes = Array.from(doc.getElementsByTagName('path'));
+        if (nodes.length > 0) {
+          const parsed = nodes.map((el) => {
+            const styleStr = el.getAttribute('style') || '';
+            return {
+              fill: (el.getAttribute('fill') || extractFillFromStyle(styleStr)).trim().toLowerCase(),
+              stroke: (el.getAttribute('stroke') || extractStrokeFromStyle(styleStr)).trim().toLowerCase(),
+              d: (el.getAttribute('d') || '').trim(),
+            };
+          });
+          if (parsed.some((p) => p.d.length >= 30)) {
+            return parsed;
+          }
+        }
       }
     } catch {
       // Fall through to regex parser
     }
   }
 
-  const results: { fill: string; d: string }[] = [];
-  const pathRe = /<path\s+([^>]+?)\/?\s*>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = pathRe.exec(rawSvg)) !== null) {
-    const attrs = m[1];
-    const fillMatch = /\bfill\s*=\s*["']([^"']+)["']/i.exec(attrs);
-    const dMatch = /\bd\s*=\s*["']([^"']+)["']/i.exec(attrs);
-    results.push({
-      fill: (fillMatch?.[1] || '').trim().toLowerCase(),
-      d: (dMatch?.[1] || '').trim(),
-    });
+  return parseSvgPathsViaRegex(rawSvg);
+}
+
+function decodeSvgFromDataUrl(imageDataUrl: string): string | undefined {
+  if (!/^data:image\/svg\+xml/i.test(imageDataUrl)) return undefined;
+  const commaIdx = imageDataUrl.indexOf(',');
+  if (commaIdx === -1) return undefined;
+  const meta = imageDataUrl.slice(0, commaIdx).toLowerCase();
+  const payload = imageDataUrl.slice(commaIdx + 1);
+  try {
+    if (meta.includes(';base64')) {
+      const bytes = decodeBase64Bytes(payload);
+      if (typeof TextDecoder !== 'undefined') {
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+      return Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+    }
+    return decodeURIComponent(payload);
+  } catch {
+    return undefined;
   }
-  return results;
 }
 
 /**
@@ -347,8 +401,10 @@ function extractSolidGlyphsFromSvg(rawSvg: string): ExtractedSolidGlyph[] {
   const glyphs: ExtractedSolidGlyph[] = [];
 
   for (const p of paths) {
-    if (!p.d || p.d.length < 60) continue;
+    if (!p.d || p.d.length < 30) continue;
     if (p.fill === 'none' || p.fill === 'transparent') continue;
+    // Skip stroke-only noise paths that omit fill or have transparent fill
+    if (!p.fill && p.stroke && p.stroke !== 'none') continue;
 
     const subpaths = sampleSvgSubpaths(p.d);
     const solid = extractSolidFrontFace(subpaths);
@@ -356,7 +412,7 @@ function extractSolidGlyphsFromSvg(rawSvg: string): ExtractedSolidGlyph[] {
 
     const width = solid.bounds.maxX - solid.bounds.minX;
     const height = solid.bounds.maxY - solid.bounds.minY;
-    if (width < 3 || height < 8 || width > 65) continue;
+    if (width < 3 || height < 8 || width > 80) continue;
 
     glyphs.push({
       solidPolys: solid.solidPolys,
@@ -423,6 +479,29 @@ function rasterizeSolidGlyphToGrid(glyph: ExtractedSolidGlyph): Uint8Array {
   return bits;
 }
 
+function computeShiftedIoU(bits: Uint8Array, tplBits: Uint8Array, dx: number, dy: number): number {
+  let inter = 0;
+  let union = 0;
+  for (let y = 0; y < GRID_H; y++) {
+    const sy = y + dy;
+    const rowOff = y * GRID_W;
+    const srcOff = sy * GRID_W;
+    const inY = sy >= 0 && sy < GRID_H;
+    for (let x = 0; x < GRID_W; x++) {
+      const sx = x + dx;
+      const a = inY && sx >= 0 && sx < GRID_W ? bits[srcOff + sx] : 0;
+      const b = tplBits[rowOff + x];
+      if (a & b) {
+        inter++;
+        union++;
+      } else if (a | b) {
+        union++;
+      }
+    }
+  }
+  return union > 0 ? inter / union : 0;
+}
+
 function matchGlyphToTemplates(glyph: ExtractedSolidGlyph): {
   char: string;
   score: number;
@@ -431,44 +510,50 @@ function matchGlyphToTemplates(glyph: ExtractedSolidGlyph): {
   const bits = rasterizeSolidGlyphToGrid(glyph);
   const templates = getDecodedTemplates();
 
-  let bestChar = '';
-  let bestScore = -1;
-  let secondScore = -1;
+  const evaluate = (allowShift: boolean) => {
+    let bestChar = '';
+    let bestScore = -1;
+    let secondScore = -1;
 
-  for (let t = 0; t < templates.length; t++) {
-    const tpl = templates[t];
-    const tb = tpl.bits;
-    let inter = 0;
-    let union = 0;
-    for (let k = 0; k < GRID_BITS; k++) {
-      const a = bits[k];
-      const b = tb[k];
-      if (a & b) {
-        inter++;
-        union++;
-      } else if (a | b) {
-        union++;
+    for (let t = 0; t < templates.length; t++) {
+      const tpl = templates[t];
+      const tb = tpl.bits;
+      let bestIou = computeShiftedIoU(bits, tb, 0, 0);
+      if (allowShift) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const shifted = computeShiftedIoU(bits, tb, dx, dy);
+            if (shifted > bestIou) bestIou = shifted;
+          }
+        }
+      }
+      const arDiff = Math.abs(glyph.aspectRatio - tpl.aspectRatio);
+      const arPenalty = arDiff > 0.12 ? (arDiff - 0.12) * 0.25 : 0;
+      const score = bestIou - arPenalty;
+
+      if (score > bestScore) {
+        secondScore = bestScore;
+        bestScore = score;
+        bestChar = tpl.char;
+      } else if (score > secondScore) {
+        secondScore = score;
       }
     }
-    const iou = union > 0 ? inter / union : 0;
-    const arDiff = Math.abs(glyph.aspectRatio - tpl.aspectRatio);
-    const arPenalty = arDiff > 0.12 ? (arDiff - 0.12) * 0.25 : 0;
-    const score = iou - arPenalty;
 
-    if (score > bestScore) {
-      secondScore = bestScore;
-      bestScore = score;
-      bestChar = tpl.char;
-    } else if (score > secondScore) {
-      secondScore = score;
-    }
-  }
-
-  return {
-    char: bestChar,
-    score: Math.max(0, bestScore),
-    margin: Math.max(0, bestScore - Math.max(0, secondScore)),
+    return {
+      char: bestChar,
+      score: Math.max(0, bestScore),
+      margin: Math.max(0, bestScore - Math.max(0, secondScore)),
+    };
   };
+
+  const direct = evaluate(false);
+  if (direct.score >= 0.85 && direct.margin >= 0.1) {
+    return direct;
+  }
+  const shifted = evaluate(true);
+  return shifted.score > direct.score ? shifted : direct;
 }
 
 /**
@@ -545,8 +630,9 @@ export async function solveGdtCaptcha(params: {
   rawSvg?: string;
   imageDataUrl: string;
 }): Promise<CaptchaSolveResult> {
-  if (params.rawSvg) {
-    const glyphs = extractSolidGlyphsFromSvg(params.rawSvg);
+  const effectiveSvg = params.rawSvg?.trim() || decodeSvgFromDataUrl(params.imageDataUrl);
+  if (effectiveSvg) {
+    const glyphs = extractSolidGlyphsFromSvg(effectiveSvg);
     if (glyphs.length > 0) {
       const matches = glyphs.map((g) => matchGlyphToTemplates(g));
       const allHighConfidence = matches.every(

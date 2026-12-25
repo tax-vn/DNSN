@@ -752,8 +752,14 @@ export const TaxInvoicesView: React.FC = () => {
           });
           if (solved.code) {
             setCaptchaInput(solved.code);
+            const methodTag =
+              solved.method === 'GDT_TEMPLATE'
+                ? 'vector'
+                : solved.method === 'HYBRID_OCR'
+                  ? 'vector+OCR'
+                  : 'OCR';
             setAutoSolveStatus(
-              `Đã tự điền: ${solved.code}${solved.confidence > 0 ? ` (${solved.confidence}%)` : ''}`
+              `Đã tự điền: ${solved.code}${solved.confidence > 0 ? ` (${solved.confidence}% • ${methodTag})` : ''}`
             );
             return { captcha: res, solvedCode: solved.code };
           }
@@ -885,9 +891,10 @@ export const TaxInvoicesView: React.FC = () => {
     const cleanUser = username.trim();
 
     try {
-      const maxAttempts = autoSolveCaptcha ? 3 : 1;
+      const maxAttempts = autoSolveCaptcha ? 5 : 1;
+      const CAPTCHA_MAX_AGE_MS = 40_000;
       let activeCaptcha = captcha;
-      let activeCode = captchaInput.trim();
+      let activeCode = captchaInput.trim().toUpperCase();
       let token = '';
       let lastError: Error | null = null;
 
@@ -896,12 +903,20 @@ export const TaxInvoicesView: React.FC = () => {
           throw new Error('Đã hủy thao tác kết nối cổng Thuế theo yêu cầu.');
         }
 
-        // Fetch & auto-solve a fresh captcha if missing or on retry attempt
-        if (!activeCaptcha || !activeCode || attempt > 1) {
+        const isStaleCaptcha =
+          autoSolveCaptcha &&
+          (!activeCaptcha ||
+            !activeCode ||
+            activeCode.length !== 6 ||
+            !activeCaptcha.fetchedAt ||
+            Date.now() - activeCaptcha.fetchedAt > CAPTCHA_MAX_AGE_MS);
+
+        // Fetch & auto-solve a fresh captcha if missing, expired (>40s), malformed, or on retry attempt
+        if (!activeCaptcha || !activeCode || attempt > 1 || isStaleCaptcha) {
           const stepLabel =
             attempt === 1
-              ? 'Đang lấy & tự nhận diện mã Captcha từ cổng Thuế...'
-              : `Mã Captcha chưa khớp, đang tự thử lại lần ${attempt}/${maxAttempts}...`;
+              ? 'Đang lấy & tự nhận diện mã Captcha mới từ cổng Thuế...'
+              : `Mã Captcha chưa khớp, đang tự lấy mã mới lần ${attempt}/${maxAttempts}...`;
           setSessionConnectStep(stepLabel);
           setAutoSolveStatus(stepLabel);
           const fresh = await handleLoadCaptcha(true, {
@@ -916,14 +931,28 @@ export const TaxInvoicesView: React.FC = () => {
             );
           }
           activeCaptcha = fresh.captcha;
-          activeCode = fresh.solvedCode.trim();
-          if (!activeCode) {
+          activeCode = fresh.solvedCode.trim().toUpperCase();
+          if (!activeCode || (autoSolveCaptcha && activeCode.length !== 6)) {
+            lastError = new Error(
+              'Không tự nhận diện đủ 6 ký tự Captcha. Hệ thống đang thử đổi mã khác...'
+            );
+            activeCaptcha = null;
+            activeCode = '';
+            if (attempt < maxAttempts) {
+              continue;
+            }
             lastError = new Error(
               'Không tự nhận diện được mã Captcha. Vui lòng xem hình, nhập mã thủ công rồi nhấn Kết nối phiên.'
             );
             break;
           }
         }
+
+        const submitCaptcha = activeCaptcha;
+        const submitCode = activeCode;
+        // Mark current ckey consumed immediately so it is never submitted twice
+        activeCaptcha = null;
+        activeCode = '';
 
         setSessionConnectStep(
           attempt === 1
@@ -937,8 +966,8 @@ export const TaxInvoicesView: React.FC = () => {
             {
               username: cleanUser,
               password,
-              ckey: activeCaptcha.key,
-              cvalue: activeCode,
+              ckey: submitCaptcha.key,
+              cvalue: submitCode,
             },
             controller.signal
           );

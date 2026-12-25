@@ -6,6 +6,11 @@ import './index.css';
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   registerSW({
     immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (registration) {
+        void registration.update().catch(() => {});
+      }
+    },
     onRegisterError() {
       // Ignore registration errors in restricted preview/incognito frames
     },
