@@ -9,7 +9,19 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+function resolveServerPort(): number {
+  const portArgIdx = process.argv.indexOf('--port');
+  if (portArgIdx !== -1 && process.argv[portArgIdx + 1]) {
+    const parsed = Number(process.argv[portArgIdx + 1]);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
+      return parsed;
+    }
+  }
+  const envPort = Number(process.env.PORT || 3000);
+  return Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? envPort : 3000;
+}
+
+const PORT = resolveServerPort();
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
 const GDT_TIMEOUT_MS = 25000;
 const PROVIDER_PDF_TIMEOUT_MS = 18000;
@@ -581,9 +593,17 @@ async function startServer() {
   });
 
   const httpServer = http.createServer(app);
+  httpServer.on('clientError', (_err, socket) => {
+    if (socket.writable && !socket.destroyed) {
+      socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    } else {
+      socket.destroy();
+    }
+  });
 
   // Frontend serving: Vite middlewares in dev, static dist in production
   const isProd = process.env.NODE_ENV === 'production';
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -596,6 +616,7 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
@@ -607,9 +628,64 @@ async function startServer() {
     }
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  let bindRetries = 0;
+  const MAX_BIND_RETRIES = 6;
+  const startListening = () => {
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log(`Server running on http://0.0.0.0:${PORT}`);
+    });
+  };
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && bindRetries < MAX_BIND_RETRIES) {
+      bindRetries += 1;
+      console.warn(
+        `[server] Port ${PORT} busy during restart, retrying (${bindRetries}/${MAX_BIND_RETRIES})...`
+      );
+      setTimeout(startListening, 400);
+      return;
+    }
+    console.error('[server] HTTP server error:', err);
+    process.exit(1);
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[server] Received ${signal}, shutting down cleanly...`);
+    const forceExitTimer = setTimeout(() => process.exit(0), 2500);
+    forceExitTimer.unref();
+    void (async () => {
+      try {
+        if (viteServer) {
+          await viteServer.close();
+        }
+      } catch {
+        // Ignore close errors during shutdown
+      }
+      httpServer.close(() => {
+        process.exit(0);
+      });
+    })();
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => {
+    console.error('[server] Unhandled promise rejection:', reason);
+  });
+  process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EPIPE' || err.code === 'ECONNRESET' || err.code === 'ERR_STREAM_PREMATURE_CLOSE') {
+      return;
+    }
+    console.error('[server] Uncaught exception:', err);
+  });
+
+  startListening();
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('[server] Failed to start server:', err);
+  process.exit(1);
+});
