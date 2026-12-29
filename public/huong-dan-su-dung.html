@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Hướng Dẫn Sử Dụng — Quản Lý Doanh Nghiệp (Kho, Kế Toán &amp; Hóa Đơn Thuế)</title>
+    <title>Hướng Dẫn Sử Dụng — Quản Lý Doanh Nghiệp (Kho, Kế Toán, Hóa Đơn Thuế &amp; Bảng Lương)</title>
     <style>
       :root {
         --ink: #0f172a;
@@ -415,7 +415,7 @@
     <header class="top-toolbar">
       <div class="brand">
         Hướng Dẫn Sử Dụng — Quản Lý Doanh Nghiệp
-        <small>Tài liệu vận hành Kho, Kế toán, Hóa đơn thuế (GDT), Đồng bộ Cloud &amp; Quản trị</small>
+        <small>Tài liệu vận hành Kho, Kế toán, Hóa đơn thuế (GDT), Bảng lương – Chấm công – HTKK – MISA &amp; Cloud</small>
       </div>
       <div class="toolbar-actions">
         <button type="button" class="btn btn-primary" onclick="window.print()">In / Lưu thành PDF (A4)</button>
@@ -435,7 +435,8 @@
           <li><a href="#danh-muc">7. Danh mục &amp; Chuẩn hóa hàng hóa</a></li>
           <li><a href="#nghiep-vu">8. Tồn đầu kỳ, Kiểm kê &amp; Khóa sổ</a></li>
           <li><a href="#bao-cao">9. Báo cáo Kho, Thuế &amp; Lợi nhuận</a></li>
-          <li><a href="#faq">10. Câu hỏi thường gặp (FAQ)</a></li>
+          <li><a href="#bang-luong">10. Bảng lương, Chấm công, HTKK &amp; MISA</a></li>
+          <li><a href="#faq">11. Câu hỏi thường gặp (FAQ)</a></li>
         </ol>
       </nav>
 
@@ -445,12 +446,13 @@
           <h1>Phần Mềm Quản Lý Doanh Nghiệp</h1>
           <p>
             Hệ thống quản lý Kho hàng, Hóa đơn điện tử (Tổng cục Thuế), Chi phí, Doanh thu, Tính giá vốn thập phân
-            chính xác và Báo cáo tài chính – thuế với kiến trúc bảo mật 2 lớp (100% file &amp; sổ sách lưu tại máy, tự
-            động đồng bộ cấu hình &amp; tài khoản Thuế qua Cloud khi đăng nhập).
+            chính xác, <strong>Bảng lương – Bảng chấm công – Thuế TNCN (HTKK &amp; MISA)</strong> và Báo cáo tài chính –
+            thuế với kiến trúc bảo mật 2 lớp (100% file, hồ sơ nhân sự &amp; sổ sách lưu tại máy, tự động đồng bộ cấu
+            hình &amp; tài khoản Thuế qua Cloud khi đăng nhập).
           </p>
           <div class="meta-row">
             <span>Phạm vi: Đa công ty / Hộ kinh doanh · Đa ngành nghề</span>
-            <span>Lưu trữ: 100% sổ sách &amp; file hóa đơn tại máy (IndexedDB)</span>
+            <span>Lưu trữ: 100% sổ sách, nhân sự &amp; file hóa đơn tại máy (IndexedDB)</span>
             <span>Khổ in chuẩn: A4 tiếng Việt</span>
           </div>
         </div>
@@ -460,10 +462,11 @@
           <h2><span class="sec-num">1</span> Tổng quan &amp; Quy trình làm việc nhanh 5 bước</h2>
           <p>
             Phần mềm hoạt động trực tiếp trên trình duyệt máy tính với tốc độ tức thì. Toàn bộ <strong>file hóa đơn gốc
-            (XML, PDF, ZIP, Excel)</strong>, <strong>chỉ mục hóa đơn</strong> và <strong>số liệu hạch toán kho – kế toán</strong>
-            được lưu <strong>100% cục bộ tại máy tính của bạn</strong> (IndexedDB + Thư mục sao lưu), đảm bảo bảo mật
-            tuyệt đối. Khi đăng nhập tài khoản Online (Luồng 2), hệ thống chỉ tự động đồng bộ lên Cloud các thông tin gọn
-            nhẹ gồm <strong>cấu hình doanh nghiệp</strong> và <strong>tài khoản tải hóa đơn GDT (đã mã hóa AES-256)</strong>.
+            (XML, PDF, ZIP, Excel)</strong>, <strong>chỉ mục hóa đơn</strong>, <strong>hồ sơ nhân sự – bảng chấm công –
+            bảng lương 12 tháng</strong> và <strong>số liệu hạch toán kho – kế toán</strong> được lưu <strong>100% cục bộ
+            tại máy tính của bạn</strong> (IndexedDB + Thư mục sao lưu), đảm bảo bảo mật tuyệt đối. Khi đăng nhập tài
+            khoản Online (Luồng 2), hệ thống chỉ tự động đồng bộ lên Cloud các thông tin gọn nhẹ gồm <strong>cấu hình
+            doanh nghiệp</strong> và <strong>tài khoản tải hóa đơn GDT (đã mã hóa AES-256)</strong>.
           </p>
 
           <div class="flow-grid">
@@ -979,9 +982,193 @@
           </ul>
         </section>
 
-        <!-- 10. FAQ -->
+        <!-- 10. PAYROLL, TIMESHEET, HTKK & MISA -->
+        <section id="bang-luong">
+          <h2><span class="sec-num">10</span> Bảng lương, Bảng chấm công, Thuế TNCN (HTKK) &amp; Kết xuất MISA</h2>
+          <p>
+            Phân hệ <strong>Bảng lương &amp; Chấm công</strong> cho phép thiết lập tổng chi phí lương mục tiêu năm, tự
+            động phân bổ ra 12 tháng theo chức danh – phụ cấp – ngày công, sinh bảng chấm công chi tiết khớp lịch Lễ Tết
+            Việt Nam, chỉnh sửa lương/thưởng/BHXH linh hoạt từng tháng, tự động khấu trừ thuế TNCN theo đúng biểu thuế
+            từng năm, kết xuất <strong>05/KK-TNCN (HTKK)</strong>, <strong>05/QTT-TNCN</strong> và xuất chứng từ hạch toán
+            nhập thẳng vào <strong>MISA SME / MISA AMIS Kế toán</strong>. Toàn bộ dữ liệu lưu <strong>100% cục bộ tại
+            máy (IndexedDB)</strong> và tự động đi kèm trong file sao lưu <code>.json</code>.
+          </p>
+
+          <h3>10.1. Tab 1 — Quỹ lương &amp; Thông số (Phân bổ năm &amp; Biểu thuế TNCN tự động)</h3>
+          <ul>
+            <li>
+              <strong>Tổng chi phí lương mục tiêu cả năm &amp; Các thông số phân bổ:</strong> Nhập tổng quỹ lương năm theo
+              bản chất <em>Tổng thu nhập Gross</em> hoặc <em>Tổng chi phí DN (Gross + BHXH/KPCĐ công ty đóng)</em>, chọn
+              lịch làm việc (<code>Thứ 2 – Thứ 7</code> hoặc <code>Thứ 2 – Thứ 6</code>) tự nạp <strong>Lịch nghỉ Lễ, Tết
+              Việt Nam (2022–2030)</strong>. Các tùy chọn phân bổ áp dụng khi quỹ năm <code>&gt; 0</code>:
+              <ul>
+                <li>
+                  <strong>Cộng thêm trọng số tháng lương 13 / Thưởng Tết vào Tháng 12</strong> (VD <em>Hệ số cộng thêm
+                  T12 = 1</em>): Cộng thêm <code>1</code> vào trọng số riêng T12 (từ <code>1</code> thành <code>2</code>,
+                  gấp đôi tháng thường) để tự động dồn quỹ thưởng Tết / lương tháng 13 vào T12.
+                </li>
+                <li>
+                  <strong>Tính phụ cấp theo tỷ lệ ngày công thực tế:</strong> Bỏ tích (mặc định) thì nhân sự nhận đủ 100%
+                  phụ cấp tháng; tích chọn thì phụ cấp nhân theo <code>Công thực tế / Công chuẩn</code>.
+                </li>
+                <li>
+                  <strong>Làm tròn phân bổ (<code>1.000đ</code> / <code>10.000đ</code> / <code>1đ</code>):</strong> Làm
+                  tròn số tiền phân bổ chẵn nghìn hoặc chẵn chục nghìn cho đẹp sổ.
+                </li>
+                <li>
+                  <strong>Trọng số phân bổ theo mùa vụ 12 tháng (T1 → T12):</strong> Mặc định đều <code>1,0</code> (chia
+                  đều). Có thể tăng tháng cao điểm (VD <code>1,5</code> hoặc <code>2</code>) để dồn thêm quỹ KPI và giảm
+                  tháng thấp điểm (VD <code>0,5</code>).
+                </li>
+              </ul>
+            </li>
+            <li>
+              <strong>Tự động áp Biểu thuế TNCN theo năm tài chính:</strong>
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width: 22%">Năm tài chính</th>
+                    <th style="width: 44%">Biểu thuế lũy tiến áp dụng tự động</th>
+                    <th style="width: 34%">Mức giảm trừ gia cảnh / tháng</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Năm &le; 2025</strong></td>
+                    <td><strong>Biểu lũy tiến 7 bậc</strong> (5% – 10% – 15% – 20% – 25% – 30% – 35%)</td>
+                    <td>Bản thân: <strong>11.000.000 đ</strong><br />Mỗi NPT: <strong>4.400.000 đ</strong></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Năm &ge; 2026</strong></td>
+                    <td><strong>Biểu lũy tiến 5 bậc mới</strong> (&le;10tr: 5% · 10–30tr: 10% · 30–60tr: 20% · 60–100tr: 30% · &gt;100tr: 35%)</td>
+                    <td>Bản thân: <strong>15.500.000 đ</strong><br />Mỗi NPT: <strong>6.200.000 đ</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            </li>
+            <li>
+              <strong>Khóa / Mở tháng đã chốt chi trả:</strong> Khóa các tháng đã thanh toán lương để khi bấm
+              <strong>Tự động phân bổ 12 tháng</strong>, hệ thống giữ nguyên tháng đã khóa và chỉ tự cân đối lại phần quỹ
+              còn lại trên các tháng đang mở.
+            </li>
+          </ul>
+
+          <h3>10.2. Tab 2 — Hồ sơ nhân sự (Nhập nhanh từng ô, tách Lương đóng BHXH &amp; Nhập Excel)</h3>
+          <ul>
+            <li>
+              <strong>Nhập liệu trực tiếp từng ô:</strong> Chỉnh nhanh <em>Mã / Họ và tên</em>, <em>CCCD / MST</em>,
+              <em>Chức danh / Phòng ban</em>, <em>Hệ số phân bổ</em>, <em>Tháng làm (T1–T12)</em>, tích bật/tắt
+              <strong>BHXH riêng từng nhân sự</strong>, chọn chế độ <strong>Thuế TNCN</strong> (<em>Lũy tiến 5 bậc / 7
+              bậc</em>, <em>Khấu trừ 10%</em>, <em>Miễn</em>) và số <strong>NPT</strong>.
+            </li>
+            <li>
+              <strong>Lương cơ bản tách riêng Lương đóng BHXH:</strong> Nhập mức <strong>Lương đóng BHXH</strong> độc lập
+              cho từng người (không cố định theo lương cơ bản) cùng các phụ cấp <em>Ăn trưa</em> (miễn thuế theo trần
+              730.000đ), <em>Điện thoại</em>, <em>Trang phục</em> (miễn thuế tối đa 5tr/năm) và <em>Xăng xe</em>.
+            </li>
+            <li>
+              <strong>Chi tiết mở rộng &amp; Nạp hàng loạt từ Excel:</strong> Bấm nút chi tiết mở rộng để nhập Loại HĐLĐ,
+              ngày vào/nghỉ chính xác, Ngân hàng/STK, PC chức vụ, PC khác và tích <strong>Cam kết 08/CK-TNCN</strong>.
+              Hỗ trợ nút <strong>Gợi ý từ hồ sơ DN</strong>, <strong>Tải mẫu Excel</strong> và <strong>Nhập Excel</strong>
+              (có bước xem trước đối chiếu lỗi trước khi lưu).
+            </li>
+          </ul>
+
+          <h3>10.3. Tab 3 — Bảng chấm công 12 tháng (Khớp Lễ Tết &amp; Sửa tay từng ngày)</h3>
+          <ul>
+            <li>
+              Tự động sinh đủ 12 tháng chấm công chi tiết từng ngày khớp Chủ nhật và ngày nghỉ Lễ, Tết Việt Nam; tự áp quy
+              tắc nghỉ không lương từ <strong>14 ngày làm việc trở lên</strong> trong tháng sẽ không tính đóng BHXH tháng
+              đó.
+            </li>
+            <li>
+              Click từng ô ngày để sửa tay ký hiệu (<code>X</code>, <code>X/2</code>, <code>P</code>, <code>L</code>,
+              <code>KL</code>, <code>CN</code>, <code>OT</code>) và nhập giờ tăng ca <code>OT</code> (tự tách phần phụ
+              trội làm thêm giờ miễn thuế TNCN). Hỗ trợ in PDF A4 chuẩn <strong>Mẫu 01a-LĐTL</strong>.
+            </li>
+          </ul>
+
+          <h3>10.4. Tab 4 — Bảng lương từng tháng, Tự khấu trừ Thuế TNCN &amp; In PDF A4</h3>
+          <ul>
+            <li>
+              <strong>Cột PB Quỹ/KPI (Phân bổ Quỹ lương / KPI — luôn &ge; 0):</strong> Đây là phần chênh lệch giữa
+              <em>Tổng quỹ lương mục tiêu cả năm</em> (Tab 1) với tổng Lương cơ bản + Phụ cấp + Thưởng đã có của 12 tháng:
+              <ul>
+                <li>
+                  Khi <strong>Quỹ năm &gt; tổng lương cứng 12 tháng</strong>: Phần dư tự chia vào cột
+                  <strong>PB Quỹ/KPI</strong> theo công thức
+                  <code>Lương CB × Hệ số chức danh × Tỷ lệ ngày công × Trọng số tháng</code>.
+                </li>
+                <li>
+                  Khi <strong>Quỹ năm &le; hoặc sát bằng tổng lương cứng</strong>: Hệ thống tự hạ nhẹ lương cơ bản xuống
+                  bội số làm tròn (VD <code>1.000đ</code>) để cột <strong>PB Quỹ/KPI không bao giờ âm</strong>; nếu xuất
+                  hiện số nhỏ vài nghìn đến vài chục nghìn (VD <code>28.000</code>, <code>1.000</code>) là phần bù chênh
+                  lệch làm tròn để tổng 12 tháng khớp chính xác 100% với Quỹ năm mục tiêu.
+                </li>
+                <li>
+                  <em>Mẹo:</em> Nếu muốn tự nhập hoàn toàn lương/thưởng từng tháng và không cần phân bổ quỹ tự động, chỉ
+                  cần đặt <strong>Tổng chi phí lương mục tiêu năm = 0</strong> ở Tab 1 → cột <strong>PB Quỹ/KPI</strong>
+                  sẽ bằng <code>0</code> toàn bộ.
+                </li>
+              </ul>
+            </li>
+            <li>
+              <strong>Chỉnh sửa chi tiết theo từng tháng (tăng lương, chi thưởng, đổi BHXH):</strong> Sửa trực tiếp ngay
+              trên dòng hoặc mở cửa sổ <strong>Sửa chi tiết</strong> có khung <strong>Xem trước trực tiếp (Live
+              Preview)</strong> Gross / BHXH-BHYT-BHTN / Thuế TNCN / Thực lĩnh, nút <strong>Lấy mức lương tháng trước
+              (T{m-1})</strong>, cùng 2 chế độ lưu: <strong>Lưu riêng Tháng {m}</strong> hoặc <strong>Lưu &amp; Áp dụng
+              Lương + BHXH từ T{m} → T12</strong>.
+            </li>
+            <li>
+              <strong>Tự động khấu trừ Thuế TNCN vào Thực lĩnh (Net):</strong> Số tiền BHXH (10,5%) và Thuế TNCN phải nộp
+              của từng lao động được hệ thống tự tính và tự trừ để ra <strong>Thực lĩnh (Net)</strong>; cột
+              <em>Khấu trừ</em> được ẩn gọn khỏi bảng chính (nếu phát sinh tạm ứng/khấu trừ riêng vẫn nhập được trong mục
+              <em>Sửa chi tiết</em>).
+            </li>
+            <li>
+              <strong>In PDF A4 gọn sạch:</strong> Hỗ trợ in <strong>Bảng thanh toán tiền lương (Mẫu 02-LĐTL)</strong>
+              (đã bỏ dòng địa chỉ thừa cho bố cục thoáng gọn) và in <strong>Phiếu lương ký nhận</strong> từng người hoặc
+              hàng loạt (2 phiếu/trang A4 dọc).
+            </li>
+          </ul>
+
+          <h3>10.5. Tab 5 — Kê khai Quý 05/KK-TNCN (HTKK) &amp; Quyết toán Năm 05/QTT-TNCN</h3>
+          <ul>
+            <li>
+              <strong>Kê khai theo Quý — Mẫu 05/KK-TNCN (TT 80/2021 / HTKK):</strong> Chọn Quý 1–4 để tự tổng hợp đầy đủ
+              các chỉ tiêu <code>[21]</code> đến <code>[34]</code> trên HTKK, lọc danh sách cá nhân phát sinh số thuế phải
+              nộp (<code>&gt; 0</code>) kèm chi tiết từng tháng trong quý. Hỗ trợ <strong>Xuất Excel Quý đang chọn</strong>
+              hoặc <strong>Xuất Excel cả 4 Quý</strong> (3 sheet: <em>Tờ khai chỉ tiêu [21]–[34]</em>, <em>Bảng kê chi
+              tiết HTKK</em> và <em>Danh sách cá nhân phát sinh thuế phải nộp</em>).
+            </li>
+            <li>
+              <strong>Quyết toán Năm — Mẫu 05/QTT-TNCN:</strong> Tự tách <code>05-1/BK-QTT-TNCN</code> (thu nhập chịu thuế
+              theo biểu lũy tiến) và <code>05-2/BK-QTT-TNCN</code> (khấu trừ 10% / HĐ dưới 3 tháng / Cam kết 08), cảnh báo
+              thiếu MST/CCCD, xuất Excel và in A4.
+            </li>
+          </ul>
+
+          <div class="callout callout-info">
+            <strong>10.6. Xuất Excel BHXH chi tiết &amp; Import phần mềm kế toán MISA SME / MISA AMIS:</strong>
+            <br />
+            • <strong>Xuất Excel 12T (BHXH chi tiết):</strong> Xuất đầy đủ <code>TongHop_Nam</code>, <code>05-1BK</code>,
+            <code>05-2BK</code>, 12 sheet <code>Luong_T01..T12</code> và 12 sheet <code>ChamCong_T01..T12</code>; tách
+            riêng chi tiết từng cột <strong>BHXH / BHYT / BHTN / KPCĐ</strong> của cả <strong>NLĐ</strong> và
+            <strong>Công ty</strong> cùng tổng tiền phải nộp CQBH để đối chiếu nhanh.
+            <br />
+            • <strong>Xuất Excel MISA SME / AMIS:</strong> Chọn Chế độ kế toán (<strong>Thông tư 133</strong> dùng TK
+            <code>6422/3341/3383/3384/3385/3382/3335</code> hoặc <strong>Thông tư 200</strong> dùng TK
+            <code>6421/3341/3383/3384/3386/3382/3335</code>), phạm vi (<em>Cả năm 12 tháng</em> hoặc <em>Riêng tháng
+            đang chọn</em>) và kiểu hạch toán (<em>Gộp tổng theo tháng</em> hoặc <em>Chi tiết theo Mã nhân viên</em>).
+            Workbook gồm 3 sheet (<code>ChungTu_NghiepVuKhac</code>, <code>DanhMuc_NhanVien_MISA</code>,
+            <code>DoiChieu_CanDoi</code>) để nhập trực tiếp vào <strong>Tổng hợp → Chứng từ nghiệp vụ khác</strong> trên
+            MISA.
+          </div>
+        </section>
+
+        <!-- 11. FAQ -->
         <section id="faq">
-          <h2><span class="sec-num">10</span> Câu hỏi thường gặp &amp; Xử lý sự cố</h2>
+          <h2><span class="sec-num">11</span> Câu hỏi thường gặp &amp; Xử lý sự cố</h2>
 
           <div class="faq-item">
             <div class="faq-q">1. Tại sao Gmail của tôi không đăng nhập được vào chế độ Online (Luồng 2)?</div>
@@ -1053,7 +1240,38 @@
             <p>
               Hãy gắn <strong>Thư mục tự động sao lưu</strong> nằm trong ổ D hoặc thư mục đồng bộ Google Drive / OneDrive,
               không dùng chế độ Ẩn danh (Incognito) và bấm <strong>Thoát</strong> kèm sao lưu khi kết thúc ngày làm việc.
-              Khi sang máy mới chỉ cần nạp lại file <code>.json</code> gần nhất là khôi phục đủ 100%.
+              Khi sang máy mới chỉ cần nạp lại file <code>.json</code> gần nhất là khôi phục đủ 100% (bao gồm cả sổ kho,
+              hóa đơn và toàn bộ hồ sơ nhân sự – bảng lương).
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">9. Thuế TNCN trên Bảng lương áp dụng biểu thuế nào cho năm 2025 và năm 2026 trở đi?</div>
+            <p>
+              Hệ thống tự động chuyển đổi theo năm bảng lương: <strong>năm &le; 2025</strong> áp dụng <strong>Biểu lũy tiến
+              7 bậc</strong> (giảm trừ bản thân 11 triệu / NPT 4,4 triệu); <strong>từ năm 2026 trở đi</strong> tự động áp
+              dụng <strong>Biểu lũy tiến 5 bậc mới</strong> (giảm trừ bản thân 15,5 triệu / NPT 6,2 triệu) và tự động khấu
+              trừ thẳng vào <strong>Thực lĩnh (Net)</strong> của từng người lao động.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">10. Khi nhân sự tăng lương, chi thưởng hoặc đổi mức đóng BHXH giữa năm thì sửa ở đâu?</div>
+            <p>
+              Tại <strong>Tab 4 — Bảng lương &amp; Phiếu lương</strong>, chọn đúng tháng phát sinh rồi sửa trực tiếp trên
+              dòng hoặc bấm <strong>Sửa chi tiết</strong> để xem trước tức thì số thuế/thực lĩnh và chọn
+              <strong>Lưu &amp; Áp dụng Lương + BHXH từ T{m} → T12</strong>. Khi quỹ lương mục tiêu nhỏ hơn tổng định mức,
+              hệ thống tự điều chỉnh vào lương cơ bản của các tháng mở để cột <strong>PB Quỹ/KPI luôn &ge; 0</strong>.
+            </p>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-q">11. Làm sao xuất bảng kê thuế TNCN Quý cho HTKK và nhập bút toán lương vào MISA?</div>
+            <p>
+              Vào <strong>Tab 5 — Thuế TNCN (05/KK &amp; 05/QTT)</strong> chọn Quý 1–4 để đối chiếu các chỉ tiêu
+              <code>[21]–[34]</code> và bấm <strong>Xuất Excel 05/KK-TNCN</strong> (từng Quý hoặc cả 4 Quý). Để hạch toán
+              vào MISA, bấm nút <strong>Xuất MISA SME/AMIS</strong> ở thanh công cụ Bảng lương, chọn Thông tư 133/200 rồi
+              import sheet <code>ChungTu_NghiepVuKhac</code> vào mục <em>Tổng hợp → Chứng từ nghiệp vụ khác</em> trên MISA.
             </p>
           </div>
         </section>

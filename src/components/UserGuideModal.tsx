@@ -13,6 +13,7 @@ import {
   Printer,
   ReceiptText,
   Sparkles,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -32,6 +33,7 @@ type GuideSectionId =
   | 'catalog'
   | 'operations'
   | 'reports'
+  | 'payroll'
   | 'faq';
 
 const GUIDE_SECTIONS: {
@@ -48,7 +50,8 @@ const GUIDE_SECTIONS: {
   { id: 'catalog', label: '7. Danh mục & Chuẩn hóa', icon: Package },
   { id: 'operations', label: '8. Nghiệp vụ & Khóa sổ', icon: ClipboardList },
   { id: 'reports', label: '9. Báo cáo & Xuất Excel', icon: BarChart3 },
-  { id: 'faq', label: '10. Câu hỏi thường gặp', icon: HelpCircle },
+  { id: 'payroll', label: '10. Bảng lương, HTKK & MISA', icon: Wallet },
+  { id: 'faq', label: '11. Câu hỏi thường gặp', icon: HelpCircle },
 ];
 
 export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose }) => {
@@ -137,7 +140,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                 Hướng dẫn sử dụng — Quản Lý Doanh Nghiệp
               </h2>
               <p className="text-xs text-slate-500">
-                Tài liệu đầy đủ về Chế độ lưu trữ, Đồng bộ Cloud, Hóa đơn thuế (GDT), Kho, Kế toán &amp; Quản trị
+                Tài liệu đầy đủ về Kho, Hóa đơn thuế (GDT), Bảng lương – Chấm công, Thuế TNCN (HTKK), Xuất MISA &amp; Cloud
               </p>
             </div>
           </div>
@@ -204,17 +207,19 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                 </h3>
                 <p>
                   <strong>Quản Lý Doanh Nghiệp</strong> là phần mềm quản lý Kho hàng, Hóa đơn điện tử Tổng cục Thuế
-                  (GDT), Chi phí, Doanh thu, Tính giá vốn thập phân chính xác và Báo cáo Thuế – Lợi nhuận cho nhiều công
-                  ty / hộ kinh doanh trên cùng một giao diện.
+                  (GDT), Chi phí, Doanh thu, Tính giá vốn thập phân chính xác, <strong>Bảng lương – Bảng chấm công – Thuế
+                  TNCN (HTKK &amp; MISA)</strong> và Báo cáo Thuế – Lợi nhuận cho nhiều công ty / hộ kinh doanh trên cùng
+                  một giao diện.
                 </p>
                 <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/70 text-blue-950 space-y-1">
                   <div className="font-semibold">Kiến trúc bảo mật dữ liệu 2 lớp (Cloud nhẹ + 100% sổ sách tại máy)</div>
                   <p className="text-blue-900">
-                    Mọi <strong>file hóa đơn gốc (XML, PDF, ZIP, Excel)</strong>, <strong>chỉ mục hóa đơn</strong> và{' '}
-                    <strong>toàn bộ số liệu kho – kế toán</strong> luôn được lưu <strong>100% tại máy tính của bạn</strong>{' '}
-                    (IndexedDB + thư mục sao lưu). Khi đăng nhập tài khoản Online (Luồng 2), Cloud chỉ tự động đồng bộ{' '}
-                    <strong>cấu hình doanh nghiệp</strong> và <strong>tài khoản tải hóa đơn GDT (đã mã hóa AES-256)</strong>{' '}
-                    để bạn làm việc nhanh trên nhiều máy mà không lộ sổ sách hay hóa đơn.
+                    Mọi <strong>file hóa đơn gốc (XML, PDF, ZIP, Excel)</strong>, <strong>chỉ mục hóa đơn</strong>,{' '}
+                    <strong>hồ sơ nhân sự – chấm công – bảng lương</strong> và <strong>toàn bộ số liệu kho – kế toán</strong>{' '}
+                    luôn được lưu <strong>100% tại máy tính của bạn</strong> (IndexedDB + thư mục sao lưu). Khi đăng nhập
+                    tài khoản Online (Luồng 2), Cloud chỉ tự động đồng bộ <strong>cấu hình doanh nghiệp</strong> và{' '}
+                    <strong>tài khoản tải hóa đơn GDT (đã mã hóa AES-256)</strong> để bạn làm việc nhanh trên nhiều máy mà
+                    không lộ sổ sách, hóa đơn hay thông tin nhân sự.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
@@ -604,9 +609,227 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
               </>
             )}
 
+            {activeSection === 'payroll' && (
+              <>
+                <h3 className="text-base font-semibold text-slate-900">
+                  10. Bảng lương, Bảng chấm công, Thuế TNCN (HTKK) &amp; Kết xuất MISA
+                </h3>
+                <p>
+                  Phân hệ <strong>Bảng lương &amp; Chấm công</strong> cho phép lập trọn bộ bảng chấm công 12 tháng, phân bổ
+                  tự động từ tổng chi phí lương mục tiêu năm, chỉnh sửa chi tiết lương/thưởng/BHXH từng tháng, tự động khấu
+                  trừ thuế TNCN theo đúng biểu thuế từng năm, kết xuất <strong>05/KK-TNCN (HTKK)</strong>,{' '}
+                  <strong>05/QTT-TNCN</strong> và xuất chứng từ hạch toán vào <strong>MISA SME / AMIS</strong>. Toàn bộ dữ
+                  liệu nhân sự và lương lưu <strong>100% tại máy (IndexedDB)</strong> và đi kèm trong file sao lưu{' '}
+                  <code>.json</code>.
+                </p>
+
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">
+                      10.1. Tab 1 — Quỹ lương &amp; Thông số (Tự phân bổ năm &amp; Biểu thuế TNCN tự động)
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1.5">
+                      <li>
+                        <strong>Tổng chi phí lương mục tiêu cả năm &amp; Các thông số phân bổ:</strong> Nhập tổng quỹ năm theo
+                        bản chất <em>Tổng thu nhập Gross</em> hoặc <em>Tổng chi phí DN (Gross + BHXH/KPCĐ công ty đóng)</em>,
+                        chọn lịch làm việc (<code>Thứ 2 – Thứ 7</code> hoặc <code>Thứ 2 – Thứ 6</code>) tự nạp{' '}
+                        <strong>Lịch nghỉ Lễ, Tết Việt Nam (2022–2030)</strong>. Các tùy chọn phân bổ hoạt động khi quỹ năm{' '}
+                        <code>&gt; 0</code>:
+                        <ul className="list-disc pl-5 mt-1 space-y-1">
+                          <li>
+                            <strong>Cộng thêm trọng số tháng lương 13 / Thưởng Tết vào Tháng 12</strong> (VD{' '}
+                            <em>Hệ số cộng thêm T12 = 1</em>): Cộng thêm <code>1</code> vào trọng số riêng T12 (từ{' '}
+                            <code>1</code> thành <code>2</code>, tức gấp đôi tháng thường) để tự động dồn quỹ thưởng Tết /
+                            lương tháng 13 vào T12.
+                          </li>
+                          <li>
+                            <strong>Tính phụ cấp theo tỷ lệ ngày công thực tế:</strong> Bỏ tích (mặc định) thì nhân sự nhận
+                            đủ 100% phụ cấp tháng; tích chọn thì phụ cấp nhân theo{' '}
+                            <code>Công thực tế / Công chuẩn</code>.
+                          </li>
+                          <li>
+                            <strong>Làm tròn phân bổ (<code>1.000đ</code> / <code>10.000đ</code> / <code>1đ</code>):</strong>{' '}
+                            Làm tròn số tiền phân bổ chẵn nghìn hoặc chẵn chục nghìn cho đẹp sổ.
+                          </li>
+                          <li>
+                            <strong>Trọng số phân bổ theo mùa vụ 12 tháng (T1 → T12):</strong> Mặc định đều <code>1,0</code>{' '}
+                            (chia đều). Có thể tăng tháng cao điểm (VD <code>1,5</code> hoặc <code>2</code>) để dồn thêm quỹ
+                            KPI, và giảm tháng thấp điểm (VD <code>0,5</code>).
+                          </li>
+                        </ul>
+                      </li>
+                      <li>
+                        <strong>Tự động áp Biểu thuế TNCN theo năm tài chính:</strong>
+                        <ul className="list-disc pl-5 mt-1 space-y-1">
+                          <li>
+                            <strong>Năm ≤ 2025:</strong> Tự động áp dụng <strong>Biểu lũy tiến 7 bậc</strong> (5% → 35%) với
+                            giảm trừ bản thân <strong>11.000.000 đ/tháng</strong> và người phụ thuộc{' '}
+                            <strong>4.400.000 đ/tháng</strong>.
+                          </li>
+                          <li>
+                            <strong>Năm ≥ 2026:</strong> Tự động chuyển sang <strong>Biểu lũy tiến 5 bậc mới</strong>{' '}
+                            (<code>≤10tr: 5%</code> · <code>10–30tr: 10%</code> · <code>30–60tr: 20%</code> ·{' '}
+                            <code>60–100tr: 30%</code> · <code>&gt;100tr: 35%</code>) với mức giảm trừ gia cảnh mới{' '}
+                            <strong>15.500.000 đ/tháng</strong> (bản thân) và <strong>6.200.000 đ/tháng</strong> (mỗi NPT).
+                          </li>
+                        </ul>
+                      </li>
+                      <li>
+                        <strong>Khóa / Mở tháng đã chốt:</strong> Bấm khóa những tháng đã chi trả lương. Khi bấm{' '}
+                        <strong>Tự động phân bổ 12 tháng</strong>, hệ thống giữ nguyên các tháng đã khóa và chỉ tự cân đối
+                        phần quỹ còn lại trên các tháng đang mở.
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">
+                      10.2. Tab 2 — Hồ sơ nhân sự (Nhập nhanh từng ô, tách Lương đóng BHXH &amp; Nhập Excel)
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1.5">
+                      <li>
+                        <strong>Nhập trực tiếp trên bảng:</strong> Chỉnh nhanh <em>Mã / Họ tên</em>, <em>CCCD / MST</em>,{' '}
+                        <em>Chức danh / Phòng ban</em>, <em>Hệ số phân bổ</em>, <em>Tháng làm (T1–T12)</em>, tích bật/tắt{' '}
+                        <strong>BHXH riêng từng người</strong>, chọn chế độ <strong>Thuế TNCN</strong> (<em>Lũy tiến 5 bậc
+                        / 7 bậc</em>, <em>Khấu trừ 10%</em>, <em>Miễn</em>) cùng số <strong>NPT</strong>.
+                      </li>
+                      <li>
+                        <strong>Tách riêng Lương cơ bản &amp; Lương đóng BHXH:</strong> Mỗi nhân sự có ô{' '}
+                        <strong>Lương đóng BHXH</strong> riêng (không bắt buộc bằng lương cơ bản) và các phụ cấp{' '}
+                        <em>Ăn trưa</em> (miễn thuế theo trần 730.000đ), <em>Điện thoại</em>, <em>Trang phục</em> (miễn
+                        thuế tối đa 5tr/năm), <em>Xăng xe</em>.
+                      </li>
+                      <li>
+                        <strong>Chi tiết mở rộng &amp; Nạp hàng loạt:</strong> Bấm nút chỉnh chi tiết trên từng dòng để bổ
+                        sung Loại HĐLĐ, ngày vào/nghỉ chính xác, Ngân hàng/STK, PC chức vụ, PC khác và tích{' '}
+                        <strong>Cam kết 08/CK-TNCN</strong>. Có sẵn nút <strong>Gợi ý từ hồ sơ DN</strong>,{' '}
+                        <strong>Tải mẫu Excel</strong> và <strong>Nhập Excel</strong> (xem trước và báo lỗi thiếu/trùng
+                        trước khi lưu).
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">
+                      10.3. Tab 3 — Bảng chấm công 12 tháng (Khớp Lễ Tết &amp; Sửa tay từng ngày)
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1.5">
+                      <li>
+                        Hệ thống tự động sinh đủ 12 tháng chấm công chi tiết từng ngày khớp ngày Chủ nhật và lịch nghỉ Lễ,
+                        Tết Việt Nam; đồng thời áp dụng quy tắc nghỉ không lương từ <strong>14 ngày làm việc trở lên</strong>{' '}
+                        trong tháng sẽ không tính đóng BHXH tháng đó.
+                      </li>
+                      <li>
+                        Click trực tiếp từng ô ngày để đổi ký hiệu (<code>X</code>, <code>X/2</code>, <code>P</code>,{' '}
+                        <code>L</code>, <code>KL</code>, <code>CN</code>, <code>OT</code>) hoặc nhập giờ tăng ca{' '}
+                        <code>OT</code> (tự động tách phần phụ trội làm thêm giờ miễn thuế TNCN). Hỗ trợ in PDF A4 chuẩn{' '}
+                        <strong>Mẫu 01a-LĐTL</strong>.
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">
+                      10.4. Tab 4 — Bảng lương từng tháng, Tự khấu trừ Thuế TNCN &amp; In PDF A4
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1.5">
+                      <li>
+                        <strong>Cột PB Quỹ/KPI (Phân bổ Quỹ lương / KPI — luôn ≥ 0):</strong> Đây là phần chênh lệch giữa{' '}
+                        <em>Tổng quỹ lương mục tiêu cả năm</em> (Tab 1) với tổng Lương cơ bản + Phụ cấp + Thưởng đã có của
+                        12 tháng:
+                        <ul className="list-disc pl-5 mt-1 space-y-1">
+                          <li>
+                            Khi <strong>Quỹ năm &gt; tổng lương cứng 12 tháng</strong>: Phần dư tự chia vào cột{' '}
+                            <strong>PB Quỹ/KPI</strong> theo công thức{' '}
+                            <code>Lương CB × Hệ số chức danh × Tỷ lệ ngày công × Trọng số tháng</code>.
+                          </li>
+                          <li>
+                            Khi <strong>Quỹ năm ≤ hoặc sát bằng tổng lương cứng</strong>: Hệ thống tự hạ nhẹ lương cơ bản
+                            xuống bội số làm tròn (VD <code>1.000đ</code>) để cột <strong>PB Quỹ/KPI không bao giờ âm</strong>;
+                            nếu xuất hiện số nhỏ vài nghìn đến vài chục nghìn (VD <code>28.000</code>, <code>1.000</code>)
+                            là phần bù chênh lệch làm tròn để tổng 12 tháng khớp chính xác 100% với Quỹ năm mục tiêu.
+                          </li>
+                          <li>
+                            <em>Mẹo:</em> Nếu muốn tự nhập hoàn toàn lương/thưởng từng tháng và không cần phân bổ quỹ tự
+                            động, chỉ cần đặt <strong>Tổng chi phí lương mục tiêu năm = 0</strong> ở Tab 1 → cột{' '}
+                            <strong>PB Quỹ/KPI</strong> sẽ bằng <code>0</code> toàn bộ.
+                          </li>
+                        </ul>
+                      </li>
+                      <li>
+                        <strong>Chỉnh sửa linh hoạt từng tháng:</strong> Khi tăng lương giữa năm, chi thưởng tháng hoặc đổi
+                        mức đóng BHXH, bạn sửa trực tiếp trên dòng hoặc bấm biểu tượng <strong>Sửa chi tiết</strong> để mở
+                        khung <strong>Xem trước trực tiếp (Live Preview)</strong> Gross / BHXH-BHYT-BHTN / Thuế TNCN / Thực
+                        lĩnh, dùng nút <strong>Lấy mức lương T&#123;m-1&#125;</strong> và chọn{' '}
+                        <strong>Lưu riêng Tháng &#123;m&#125;</strong> hoặc{' '}
+                        <strong>Lưu &amp; Áp dụng Lương + BHXH từ T&#123;m&#125; → T12</strong>.
+                      </li>
+                      <li>
+                        <strong>Tự động khấu trừ Thuế TNCN vào Thực lĩnh (Net):</strong> Hệ thống tự tính và tự trừ BHXH
+                        (10,5%) cùng Thuế TNCN phải nộp vào số tiền Thực lĩnh của từng nhân viên. Bảng chính được tối ưu
+                        gọn gàng (ẩn cột <em>Khấu trừ</em>; nếu có tạm ứng/khấu trừ riêng vẫn nhập được trong cửa sổ{' '}
+                        <em>Sửa chi tiết</em>).
+                      </li>
+                      <li>
+                        <strong>In PDF A4:</strong> In <strong>Bảng thanh toán tiền lương (Mẫu 02-LĐTL)</strong> trình bày
+                        gọn sạch (không hiện dòng địa chỉ thừa) và in <strong>Phiếu lương ký nhận</strong> từng nhân sự hoặc
+                        hàng loạt (2 phiếu/trang A4 dọc).
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">
+                      10.5. Tab 5 — Kê khai Quý 05/KK-TNCN (HTKK) &amp; Quyết toán Năm 05/QTT-TNCN
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1.5">
+                      <li>
+                        <strong>Kê khai theo Quý — Mẫu 05/KK-TNCN (TT 80/2021 / HTKK):</strong> Chọn Quý 1–4 để xem tự động
+                        đầy đủ các chỉ tiêu <code>[21]</code> đến <code>[34]</code> trên HTKK, kèm bộ lọc danh sách cá nhân
+                        phát sinh số thuế TNCN phải nộp (<code>&gt; 0</code>) chi tiết theo từng tháng trong quý. Hỗ trợ{' '}
+                        <strong>Xuất Excel Quý đang chọn</strong> hoặc <strong>Xuất Excel cả 4 Quý</strong> (3 sheet chuẩn
+                        đối chiếu HTKK).
+                      </li>
+                      <li>
+                        <strong>Quyết toán Năm — Mẫu 05/QTT-TNCN:</strong> Tự động tổng hợp và tách riêng{' '}
+                        <code>05-1/BK-QTT-TNCN</code> (biểu lũy tiến) và <code>05-2/BK-QTT-TNCN</code> (khấu trừ 10% / HĐ
+                        dưới 3 tháng / Cam kết 08), tự cảnh báo hồ sơ thiếu MST hoặc CCCD, hỗ trợ xuất Excel và in A4.
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/60 text-blue-950 space-y-1.5">
+                    <div className="font-semibold">
+                      10.6. Xuất Excel đối chiếu BHXH chi tiết &amp; Import phần mềm kế toán MISA SME / AMIS
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1.5 text-blue-900">
+                      <li>
+                        <strong>Xuất Excel 12T (BHXH chi tiết):</strong> Bấm <strong>Xuất Excel 12T</strong> trên thanh
+                        công cụ Bảng lương để tải workbook gồm <code>TongHop_Nam</code>, <code>05-1BK</code>,{' '}
+                        <code>05-2BK</code>, 12 sheet <code>Luong_T01..T12</code> và 12 sheet{' '}
+                        <code>ChamCong_T01..T12</code>. Các sheet lương tách rõ từng cột{' '}
+                        <strong>BHXH / BHYT / BHTN / KPCĐ</strong> của cả <strong>NLĐ</strong> và <strong>Công ty</strong>{' '}
+                        cùng tổng tiền phải nộp cơ quan BHXH để dễ đối chiếu.
+                      </li>
+                      <li>
+                        <strong>Xuất Excel MISA SME / MISA AMIS Kế toán:</strong> Bấm <strong>Xuất MISA SME/AMIS</strong>,
+                        chọn Chế độ kế toán (<strong>Thông tư 133</strong> dùng TK{' '}
+                        <code>6422 / 3341 / 3383 / 3384 / 3385 / 3382 / 3335</code> hoặc <strong>Thông tư 200</strong>{' '}
+                        dùng TK <code>6421 / 3341 / 3383 / 3384 / 3386 / 3382 / 3335</code>), phạm vi (<em>Cả năm 12 tháng</em>{' '}
+                        hoặc <em>Riêng tháng đang chọn</em>) và cách lập (<em>Gộp tổng theo tháng</em> hoặc <em>Chi tiết
+                        theo Mã nhân viên</em>). Workbook gồm 3 sheet (<code>ChungTu_NghiepVuKhac</code>,{' '}
+                        <code>DanhMuc_NhanVien_MISA</code>, <code>DoiChieu_CanDoi</code>) để nhập trực tiếp vào{' '}
+                        <strong>Tổng hợp → Chứng từ nghiệp vụ khác</strong> trên MISA.
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              </>
+            )}
+
             {activeSection === 'faq' && (
               <>
-                <h3 className="text-base font-semibold text-slate-900">10. Câu hỏi thường gặp (FAQ)</h3>
+                <h3 className="text-base font-semibold text-slate-900">11. Câu hỏi thường gặp (FAQ)</h3>
                 <div className="space-y-2.5">
                   <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
                     <div className="font-semibold text-slate-900 mb-1">
@@ -679,6 +902,42 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                     <p className="text-slate-600">
                       Bấm nút <strong>Tải file Hướng dẫn (.html)</strong> ở góc trên để lưu file đọc ngoại tuyến gửi qua
                       Zalo / Email, hoặc bấm <strong>In / Lưu PDF A4</strong> để xuất thành bản PDF đóng quyển.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
+                    <div className="font-semibold text-slate-900 mb-1">
+                      8. Thuế TNCN trên Bảng lương áp dụng biểu thuế nào cho năm 2025 và năm 2026 trở đi?
+                    </div>
+                    <p className="text-slate-600">
+                      Hệ thống tự động nhận diện theo năm bảng lương: từ <strong>2025 trở về trước</strong> áp dụng{' '}
+                      <strong>Biểu lũy tiến 7 bậc</strong> (giảm trừ 11 triệu / 4,4 triệu NPT); từ{' '}
+                      <strong>2026 trở đi</strong> tự động chuyển sang <strong>Biểu lũy tiến 5 bậc mới</strong> (giảm trừ
+                      15,5 triệu / 6,2 triệu NPT) và tự động khấu trừ thẳng vào số tiền <strong>Thực lĩnh (Net)</strong> của
+                      từng người lao động.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
+                    <div className="font-semibold text-slate-900 mb-1">
+                      9. Khi nhân sự tăng lương, thưởng hoặc đổi mức đóng BHXH giữa năm thì xử lý thế nào?
+                    </div>
+                    <p className="text-slate-600">
+                      Tại <strong>Tab 4 — Bảng lương &amp; Phiếu lương</strong>, chọn đúng tháng thay đổi rồi sửa trực tiếp
+                      <em>Lương CB tháng</em>, <em>Thưởng</em>, <em>Lương đóng BHXH</em> hoặc bấm <strong>Sửa chi tiết</strong>{' '}
+                      → chọn <strong>Lưu &amp; Áp dụng Lương + BHXH từ T&#123;m&#125; → T12</strong> để tự động cập nhật
+                      cho các tháng còn lại. Khi tổng quỹ mục tiêu nhỏ hơn định mức, hệ thống tự điều chỉnh vào lương cơ bản
+                      của các tháng mở để cột <strong>PB Quỹ/KPI luôn ≥ 0</strong>.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
+                    <div className="font-semibold text-slate-900 mb-1">
+                      10. Làm sao xuất số liệu lương để kê khai HTKK (05/KK-TNCN) và nhập vào MISA SME / AMIS?
+                    </div>
+                    <p className="text-slate-600">
+                      Để kê khai thuế TNCN theo Quý, vào <strong>Tab 5 — Thuế TNCN (05/KK &amp; 05/QTT)</strong> chọn Quý cần
+                      nộp để xem các chỉ tiêu <code>[21]–[34]</code> và bấm <strong>Xuất Excel 05/KK-TNCN</strong>. Để nhập
+                      bút toán hạch toán lương vào MISA, bấm nút <strong>Xuất MISA SME/AMIS</strong> ở thanh công cụ Bảng
+                      lương, chọn <em>Thông tư 133</em> hoặc <em>Thông tư 200</em> rồi import sheet{' '}
+                      <code>ChungTu_NghiepVuKhac</code> vào mục <em>Tổng hợp → Chứng từ nghiệp vụ khác</em> trên MISA.
                     </p>
                   </div>
                 </div>
