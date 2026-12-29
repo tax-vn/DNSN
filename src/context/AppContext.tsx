@@ -61,6 +61,7 @@ export type AppView =
   | 'catalog'
   | 'operations'
   | 'reports'
+  | 'payroll'
   | 'settings';
 
 export interface ToastMessage {
@@ -167,6 +168,7 @@ interface AppContextValue {
   autoBackupEnabled: boolean;
   backupHistory: BackupHistoryEntry[];
   hasUnsavedSessionChanges: boolean;
+  markSessionDirty: () => void;
   lastSessionBackupAt: string | null;
   backupInProgress: boolean;
   selectBackupFolder: (runImmediateBackup?: boolean) => Promise<boolean>;
@@ -1721,6 +1723,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; ownerNamespace?:
         autoBackupEnabled,
         backupHistory,
         hasUnsavedSessionChanges,
+        markSessionDirty,
         lastSessionBackupAt,
         backupInProgress,
         selectBackupFolder,

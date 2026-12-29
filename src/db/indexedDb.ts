@@ -19,6 +19,7 @@ import {
   UiAppearanceSettings,
   UomConversion,
 } from '../types/inventory';
+import { PayrollEmployee, PayrollMonthRecord, PayrollYearPlan } from '../types/payroll';
 import { enrichTaxInvoiceFromRawXml, getDisplayPartnerName } from '../engines/taxInvoiceEngine';
 import { createDefaultCompany } from '../utils/industryPresets';
 import { createId, normalizeMatchKey, normalizeSpaces } from '../utils/normalize';
@@ -117,7 +118,7 @@ function mergeTaxInvoiceRecord(existing: TaxInvoiceRecord, incoming: TaxInvoiceR
 }
 
 const DB_NAME = 'SoKhoVietDB';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 export const BACKUP_SCHEMA_VERSION = 1;
 
 interface SoKhoDBSchema extends DBSchema {
@@ -193,6 +194,21 @@ interface SoKhoDBSchema extends DBSchema {
     key: string;
     value: TaxInvoiceRecord;
     indexes: { 'by-company': string; 'by-uniqueKey': string };
+  };
+  payrollEmployees: {
+    key: string;
+    value: PayrollEmployee;
+    indexes: { 'by-company': string };
+  };
+  payrollYearPlans: {
+    key: string;
+    value: PayrollYearPlan;
+    indexes: { 'by-company': string };
+  };
+  payrollMonthRecords: {
+    key: string;
+    value: PayrollMonthRecord;
+    indexes: { 'by-company': string };
   };
 }
 
@@ -297,6 +313,18 @@ export function getDb(): Promise<IDBPDatabase<SoKhoDBSchema>> {
           store.createIndex('by-company', 'companyId');
           store.createIndex('by-uniqueKey', 'uniqueKey');
         }
+        if (!db.objectStoreNames.contains('payrollEmployees')) {
+          const store = db.createObjectStore('payrollEmployees', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
+        if (!db.objectStoreNames.contains('payrollYearPlans')) {
+          const store = db.createObjectStore('payrollYearPlans', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
+        if (!db.objectStoreNames.contains('payrollMonthRecords')) {
+          const store = db.createObjectStore('payrollMonthRecords', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+        }
       },
     });
   }
@@ -346,6 +374,9 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
       'closedPeriods',
       'dismissedMergePairs',
       'taxInvoices',
+      'payrollEmployees',
+      'payrollYearPlans',
+      'payrollMonthRecords',
     ],
     'readwrite'
   );
@@ -365,6 +396,9 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
     'closedPeriods',
     'dismissedMergePairs',
     'taxInvoices',
+    'payrollEmployees',
+    'payrollYearPlans',
+    'payrollMonthRecords',
   ] as const;
 
   for (const storeName of companyStores) {
@@ -396,6 +430,9 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     closedPeriods,
     dismissedMergePairs,
     taxInvoices,
+    payrollEmployees,
+    payrollYearPlans,
+    payrollMonthRecords,
   ] = await Promise.all([
     db.getAllFromIndex('importBatches', 'by-company', companyId),
     db.getAllFromIndex('invoices', 'by-company', companyId),
@@ -409,6 +446,9 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     db.getAllFromIndex('closedPeriods', 'by-company', companyId),
     db.getAllFromIndex('dismissedMergePairs', 'by-company', companyId),
     db.getAllFromIndex('taxInvoices', 'by-company', companyId),
+    db.getAllFromIndex('payrollEmployees', 'by-company', companyId),
+    db.getAllFromIndex('payrollYearPlans', 'by-company', companyId),
+    db.getAllFromIndex('payrollMonthRecords', 'by-company', companyId),
   ]);
 
   const enrichedTaxInvoices = taxInvoices
@@ -448,6 +488,9 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     closedPeriods: closedPeriods.sort((a, b) => a.periodKey.localeCompare(b.periodKey)),
     dismissedMergePairs,
     taxInvoices: enrichedTaxInvoices,
+    payrollEmployees: payrollEmployees.sort((a, b) => a.code.localeCompare(b.code)),
+    payrollYearPlans: payrollYearPlans.sort((a, b) => b.year - a.year),
+    payrollMonthRecords: payrollMonthRecords.sort((a, b) => a.year - b.year || a.month - b.month),
   };
 }
 
@@ -796,6 +839,9 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
     'closedPeriods',
     'dismissedMergePairs',
     'taxInvoices',
+    'payrollEmployees',
+    'payrollYearPlans',
+    'payrollMonthRecords',
   ] as const;
 
   if (replaceAll) {
@@ -830,6 +876,9 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
     for (const item of ds.closedPeriods ?? []) await tx.objectStore('closedPeriods').put(item);
     for (const item of ds.dismissedMergePairs ?? []) await tx.objectStore('dismissedMergePairs').put(item);
     for (const item of ds.taxInvoices ?? []) await tx.objectStore('taxInvoices').put(item);
+    for (const item of ds.payrollEmployees ?? []) await tx.objectStore('payrollEmployees').put(item);
+    for (const item of ds.payrollYearPlans ?? []) await tx.objectStore('payrollYearPlans').put(item);
+    for (const item of ds.payrollMonthRecords ?? []) await tx.objectStore('payrollMonthRecords').put(item);
   }
   await tx.done;
 
@@ -1079,4 +1128,68 @@ export async function clearBackupHistory(): Promise<void> {
   const db = await getDb();
   await db.clear('backupHistory');
 }
+
+// =========================================================================
+// Payroll & Timesheet Module CRUD (100% local per company in IndexedDB)
+// =========================================================================
+
+export async function getPayrollDataForCompany(companyId: string): Promise<{
+  employees: PayrollEmployee[];
+  yearPlans: PayrollYearPlan[];
+  monthRecords: PayrollMonthRecord[];
+}> {
+  if (!companyId) return { employees: [], yearPlans: [], monthRecords: [] };
+  const db = await getDb();
+  const [employees, yearPlans, monthRecords] = await Promise.all([
+    db.getAllFromIndex('payrollEmployees', 'by-company', companyId),
+    db.getAllFromIndex('payrollYearPlans', 'by-company', companyId),
+    db.getAllFromIndex('payrollMonthRecords', 'by-company', companyId),
+  ]);
+  return {
+    employees: employees.sort((a, b) => a.code.localeCompare(b.code)),
+    yearPlans: yearPlans.sort((a, b) => b.year - a.year),
+    monthRecords: monthRecords.sort((a, b) => a.year - b.year || a.month - b.month),
+  };
+}
+
+export async function savePayrollEmployee(employee: PayrollEmployee): Promise<void> {
+  const db = await getDb();
+  await db.put('payrollEmployees', employee);
+}
+
+export async function savePayrollEmployeesBulk(employees: PayrollEmployee[]): Promise<void> {
+  if (employees.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('payrollEmployees', 'readwrite');
+  for (const emp of employees) {
+    await tx.objectStore('payrollEmployees').put(emp);
+  }
+  await tx.done;
+}
+
+export async function deletePayrollEmployee(employeeId: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('payrollEmployees', employeeId);
+}
+
+export async function savePayrollYearPlan(plan: PayrollYearPlan): Promise<void> {
+  const db = await getDb();
+  await db.put('payrollYearPlans', plan);
+}
+
+export async function savePayrollMonthRecord(record: PayrollMonthRecord): Promise<void> {
+  const db = await getDb();
+  await db.put('payrollMonthRecords', record);
+}
+
+export async function savePayrollMonthRecordsBulk(records: PayrollMonthRecord[]): Promise<void> {
+  if (records.length === 0) return;
+  const db = await getDb();
+  const tx = db.transaction('payrollMonthRecords', 'readwrite');
+  for (const rec of records) {
+    await tx.objectStore('payrollMonthRecords').put(rec);
+  }
+  await tx.done;
+}
+
 

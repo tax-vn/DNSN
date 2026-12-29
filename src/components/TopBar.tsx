@@ -30,6 +30,7 @@ const VIEW_TITLES: Record<AppView, string> = {
   catalog: 'Danh mục & Chuẩn hóa',
   operations: 'Nghiệp vụ kho & Khóa sổ',
   reports: 'Báo cáo & Xuất Excel',
+  payroll: 'Bảng lương & Chấm công',
   settings: 'Doanh nghiệp & Sao lưu',
 };
 

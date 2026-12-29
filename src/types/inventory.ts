@@ -1,3 +1,5 @@
+import { PayrollEmployee, PayrollMonthRecord, PayrollYearPlan } from './payroll';
+
 export type IndustryType =
   | 'AUTO'
   | 'TRADE'
@@ -345,6 +347,9 @@ export interface CompanyDataset {
   closedPeriods: ClosedPeriod[];
   dismissedMergePairs: DismissedMergePair[];
   taxInvoices?: TaxInvoiceRecord[];
+  payrollEmployees?: PayrollEmployee[];
+  payrollYearPlans?: PayrollYearPlan[];
+  payrollMonthRecords?: PayrollMonthRecord[];
 }
 
 export interface UiAppearanceSettings {

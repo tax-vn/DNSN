@@ -14,6 +14,7 @@ import {
   ReceiptText,
   Settings,
   Shield,
+  WalletCards,
 } from 'lucide-react';
 import { AppView, useApp } from '../context/AppContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -33,6 +34,7 @@ const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ class
   { id: 'catalog', label: 'Danh mục & Chuẩn hóa', icon: Package },
   { id: 'operations', label: 'Nghiệp vụ & Khóa sổ', icon: ClipboardList },
   { id: 'reports', label: 'Báo cáo & Xuất Excel', icon: BarChart3 },
+  { id: 'payroll', label: 'Bảng lương & Chấm công', icon: WalletCards },
   { id: 'settings', label: 'Doanh nghiệp & Sao lưu', icon: Settings },
 ];
 

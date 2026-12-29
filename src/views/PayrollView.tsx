@@ -1,0 +1,765 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CalendarDays,
+  FileSpreadsheet,
+  Scale,
+  SlidersHorizontal,
+  Sparkles,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import * as db from '../db/indexedDb';
+import {
+  AttendanceCode,
+  EmployeeMonthAdjustment,
+  PayrollEmployee,
+  PayrollMonthRecord,
+  PayrollYearPlan,
+} from '../types/payroll';
+import {
+  autoAllocateAnnualPayroll,
+  buildForm05QttSummary,
+  computeAnnualTotals,
+  createDefaultYearPlan,
+  recomputeMonthRecord,
+} from '../engines/payrollEngine';
+import {
+  generateEmployeeMonthDays,
+  getVietnamHolidaysForYear,
+  isEmployeeActiveInMonth,
+} from '../engines/vietnamHolidays';
+import {
+  exportForm05QttExcel,
+  exportPayroll12MonthsExcel,
+} from '../utils/payrollExcel';
+import { D, formatVND } from '../utils/decimal';
+import { createId } from '../utils/normalize';
+import { PayrollBudgetTab } from '../components/payroll/PayrollBudgetTab';
+import { PayrollEmployeesTab } from '../components/payroll/PayrollEmployeesTab';
+import { PayrollTimesheetTab } from '../components/payroll/PayrollTimesheetTab';
+import { PayrollSheetTab } from '../components/payroll/PayrollSheetTab';
+import { PayrollQtt05Tab } from '../components/payroll/PayrollQtt05Tab';
+import { PayrollPrintModal, PayrollPrintMode } from '../components/payroll/PayrollPrintModal';
+
+type PayrollTabId = 'budget' | 'employees' | 'timesheet' | 'payroll' | 'qtt05';
+
+const CURRENT_YEAR = new Date().getFullYear();
+const AVAILABLE_YEARS = [
+  CURRENT_YEAR - 2,
+  CURRENT_YEAR - 1,
+  CURRENT_YEAR,
+  CURRENT_YEAR + 1,
+];
+
+function buildSampleEmployees(companyId: string, year: number): PayrollEmployee[] {
+  const now = new Date().toISOString();
+  const base = (
+    code: string,
+    fullName: string,
+    gender: 'NAM' | 'NU',
+    position: string,
+    department: string,
+    cccd: string,
+    taxCode: string,
+    baseSalary: string,
+    insuranceSalary: string,
+    weight: string,
+    opts: Partial<PayrollEmployee> = {}
+  ): PayrollEmployee => ({
+    id: createId('emp'),
+    companyId,
+    code,
+    fullName,
+    gender,
+    birthDate: '',
+    cccd,
+    taxCode,
+    department,
+    position,
+    contractType: 'LONG_TERM',
+    startDate: `${year}-01-01`,
+    endDate: '',
+    baseSalary,
+    insuranceSalary,
+    allocationWeight: weight,
+    lunchAllowance: '730000',
+    phoneAllowance: '200000',
+    transportAllowance: '300000',
+    positionAllowance: '0',
+    otherAllowance: '0',
+    enableInsurance: true,
+    pitMode: 'PROGRESSIVE',
+    commitment08: false,
+    dependents: 0,
+    bankName: 'Vietcombank',
+    bankAccount: '',
+    address: '',
+    active: true,
+    note: '',
+    createdAt: now,
+    updatedAt: now,
+    ...opts,
+  });
+
+  return [
+    base('NV001', 'Nguyễn Văn Minh', 'NAM', 'Giám đốc', 'Ban Giám đốc', '079086001234', '8012345678', '16000000', '9000000', '1.3', {
+      phoneAllowance: '500000',
+      positionAllowance: '1500000',
+      dependents: 2,
+      bankAccount: '0071001234567',
+    }),
+    base('NV002', 'Trần Thị Thu Hương', 'NU', 'Kế toán tổng hợp', 'Kế toán', '079192004567', '8098765432', '11000000', '6500000', '1.0', {
+      phoneAllowance: '300000',
+      positionAllowance: '500000',
+      dependents: 1,
+      bankName: 'Techcombank',
+      bankAccount: '19031234567890',
+    }),
+    base('NV003', 'Lê Hoàng Phúc', 'NAM', 'Nhân viên kinh doanh', 'Kinh doanh', '079098008899', '8122334455', '8500000', '5500000', '0.9', {
+      transportAllowance: '500000',
+      bankName: 'ACB',
+      bankAccount: '188223344',
+    }),
+    base('NV004', 'Phạm Ngọc Lan', 'NU', 'Nhân viên hành chính', 'Hành chính', '079199005544', '8133445566', '7500000', '5200000', '0.8', {
+      bankName: 'MB Bank',
+      bankAccount: '0901122334455',
+    }),
+    base('NV005', 'Đặng Quốc Bảo', 'NAM', 'Nhân viên kho vận (Thời vụ)', 'Kho vận', '079201007766', '8144556677', '6500000', '0', '0.7', {
+      contractType: 'SHORT_TERM',
+      startDate: `${year}-03-01`,
+      endDate: `${year}-10-31`,
+      enableInsurance: false,
+      pitMode: 'FLAT_10',
+      commitment08: true,
+      phoneAllowance: '0',
+      note: 'HĐ dưới 3 tháng, có cam kết 08/CK-TNCN',
+    }),
+  ];
+}
+
+export const PayrollView: React.FC = () => {
+  const { activeCompanyId, dataset, notify, markSessionDirty } = useApp();
+  const [activeTab, setActiveTab] = useState<PayrollTabId>('budget');
+  const [selectedYear, setSelectedYear] = useState<number>(CURRENT_YEAR);
+  const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth() + 1);
+  const [loading, setLoading] = useState<boolean>(true);
+
+  const [employees, setEmployees] = useState<PayrollEmployee[]>([]);
+  const [allYearPlans, setAllYearPlans] = useState<PayrollYearPlan[]>([]);
+  const [allMonthRecords, setAllMonthRecords] = useState<PayrollMonthRecord[]>([]);
+
+  const [printModalState, setPrintModalState] = useState<{
+    open: boolean;
+    mode: PayrollPrintMode;
+    employeeId?: string;
+  }>({ open: false, mode: 'PAYROLL' });
+
+  const loadPayroll = useCallback(async () => {
+    if (!activeCompanyId) return;
+    setLoading(true);
+    try {
+      const data = await db.getPayrollDataForCompany(activeCompanyId);
+      setEmployees(data.employees);
+      setAllYearPlans(data.yearPlans);
+      setAllMonthRecords(data.monthRecords);
+    } catch (err) {
+      notify(
+        `Không tải được dữ liệu Bảng lương: ${err instanceof Error ? err.message : 'Lỗi cục bộ'}`,
+        'error'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [activeCompanyId, notify]);
+
+  useEffect(() => {
+    void loadPayroll();
+  }, [loadPayroll]);
+
+  const yearPlan = useMemo<PayrollYearPlan>(() => {
+    const found = allYearPlans.find((p) => p.year === selectedYear);
+    return found ?? createDefaultYearPlan(activeCompanyId, selectedYear);
+  }, [allYearPlans, activeCompanyId, selectedYear]);
+
+  const monthsForYear = useMemo<PayrollMonthRecord[]>(() => {
+    const map = new Map<number, PayrollMonthRecord>();
+    for (const m of allMonthRecords) {
+      if (m.year === selectedYear) map.set(m.month, m);
+    }
+    const list: PayrollMonthRecord[] = [];
+    for (let m = 1; m <= 12; m++) {
+      const existing = map.get(m);
+      if (existing) {
+        list.push(existing);
+      } else {
+        list.push({
+          id: `${activeCompanyId}_${selectedYear}_${String(m).padStart(2, '0')}`,
+          companyId: activeCompanyId,
+          year: selectedYear,
+          month: m,
+          standardDays: yearPlan.fixedStandardDays || 26,
+          locked: false,
+          timesheets: {},
+          adjustments: {},
+          rows: [],
+          updatedAt: '',
+        });
+      }
+    }
+    return list;
+  }, [allMonthRecords, selectedYear, activeCompanyId, yearPlan.fixedStandardDays]);
+
+  const annualTotals = useMemo(() => computeAnnualTotals(monthsForYear), [monthsForYear]);
+  const qttSummary = useMemo(
+    () => buildForm05QttSummary(employees, yearPlan, monthsForYear),
+    [employees, yearPlan, monthsForYear]
+  );
+
+  const persistYearPlan = useCallback(
+    async (nextPlan: PayrollYearPlan) => {
+      setAllYearPlans((prev) => {
+        const rest = prev.filter((p) => p.id !== nextPlan.id);
+        return [...rest, nextPlan].sort((a, b) => b.year - a.year);
+      });
+      await db.savePayrollYearPlan(nextPlan);
+      markSessionDirty();
+    },
+    [markSessionDirty]
+  );
+
+  const persistMonthRecords = useCallback(
+    async (nextYearMonths: PayrollMonthRecord[]) => {
+      setAllMonthRecords((prev) => {
+        const ids = new Set(nextYearMonths.map((m) => m.id));
+        const kept = prev.filter((m) => !ids.has(m.id));
+        return [...kept, ...nextYearMonths].sort((a, b) => a.year - b.year || a.month - b.month);
+      });
+      await db.savePayrollMonthRecordsBulk(nextYearMonths);
+      markSessionDirty();
+    },
+    [markSessionDirty]
+  );
+
+  const persistSingleMonth = useCallback(
+    async (nextMonth: PayrollMonthRecord) => {
+      setAllMonthRecords((prev) => {
+        const rest = prev.filter((m) => m.id !== nextMonth.id);
+        return [...rest, nextMonth].sort((a, b) => a.year - b.year || a.month - b.month);
+      });
+      await db.savePayrollMonthRecord(nextMonth);
+      markSessionDirty();
+    },
+    [markSessionDirty]
+  );
+
+  // Sync open months whenever plan settings or employee BHXH/PIT/salary change
+  const recomputeOpenMonths = useCallback(
+    async (nextEmployees: PayrollEmployee[], nextPlan: PayrollYearPlan, baseMonths: PayrollMonthRecord[]) => {
+      const updated = baseMonths.map((m) =>
+        m.locked ? m : recomputeMonthRecord(m, nextEmployees, nextPlan)
+      );
+      await persistMonthRecords(updated);
+    },
+    [persistMonthRecords]
+  );
+
+  const handleChangeYearPlan = useCallback(
+    (nextPlan: PayrollYearPlan) => {
+      void (async () => {
+        await persistYearPlan(nextPlan);
+        if (employees.length > 0 && monthsForYear.some((m) => m.rows.length > 0)) {
+          await recomputeOpenMonths(employees, nextPlan, monthsForYear);
+        }
+      })();
+    },
+    [persistYearPlan, employees, monthsForYear, recomputeOpenMonths]
+  );
+
+  const handleRunAutoAllocate = useCallback(
+    (options?: { forceRegenerateTimesheets?: boolean }) => {
+      if (employees.length === 0) {
+        notify('Vui lòng thêm ít nhất 1 nhân sự trước khi phân bổ quỹ lương.', 'error');
+        setActiveTab('employees');
+        return;
+      }
+      void (async () => {
+        await persistYearPlan(yearPlan);
+        const allocated = autoAllocateAnnualPayroll({
+          companyId: activeCompanyId,
+          employees,
+          yearPlan,
+          existingMonths: monthsForYear,
+          forceRegenerateTimesheets: Boolean(options?.forceRegenerateTimesheets),
+          clearManualAllocatedOverrides: true,
+        });
+        await persistMonthRecords(allocated);
+        notify(
+          `Đã tự động sinh chấm công khớp Lễ/Tết & phân bổ quỹ lương năm ${selectedYear} (${formatVND(
+            yearPlan.targetAnnualBudget
+          )} đ) ra 12 tháng.`,
+          'success'
+        );
+      })();
+    },
+    [
+      employees,
+      yearPlan,
+      activeCompanyId,
+      monthsForYear,
+      selectedYear,
+      persistYearPlan,
+      persistMonthRecords,
+      notify,
+    ]
+  );
+
+  const handleSaveEmployee = useCallback(
+    async (emp: PayrollEmployee) => {
+      const nextList = (() => {
+        const exists = employees.some((e) => e.id === emp.id);
+        const list = exists ? employees.map((e) => (e.id === emp.id ? emp : e)) : [...employees, emp];
+        return list.sort((a, b) => a.code.localeCompare(b.code));
+      })();
+      setEmployees(nextList);
+      await db.savePayrollEmployee(emp);
+      markSessionDirty();
+
+      if (monthsForYear.some((m) => m.rows.length > 0)) {
+        await recomputeOpenMonths(nextList, yearPlan, monthsForYear);
+      }
+      notify(`Đã lưu hồ sơ nhân sự ${emp.fullName}.`, 'success');
+    },
+    [employees, monthsForYear, yearPlan, markSessionDirty, recomputeOpenMonths, notify]
+  );
+
+  const handleSaveEmployeesBulk = useCallback(
+    async (incoming: PayrollEmployee[]) => {
+      const map = new Map<string, PayrollEmployee>();
+      for (const e of employees) map.set(e.id, e);
+      for (const e of incoming) map.set(e.id, e);
+      const nextList = Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code));
+      setEmployees(nextList);
+      await db.savePayrollEmployeesBulk(incoming);
+      markSessionDirty();
+
+      const allocated = autoAllocateAnnualPayroll({
+        companyId: activeCompanyId,
+        employees: nextList,
+        yearPlan,
+        existingMonths: monthsForYear,
+        forceRegenerateTimesheets: false,
+      });
+      await persistYearPlan(yearPlan);
+      await persistMonthRecords(allocated);
+    },
+    [
+      employees,
+      activeCompanyId,
+      yearPlan,
+      monthsForYear,
+      markSessionDirty,
+      persistYearPlan,
+      persistMonthRecords,
+    ]
+  );
+
+  const handleDeleteEmployee = useCallback(
+    async (id: string) => {
+      const target = employees.find((e) => e.id === id);
+      const nextList = employees.filter((e) => e.id !== id);
+      setEmployees(nextList);
+      await db.deletePayrollEmployee(id);
+      markSessionDirty();
+      if (monthsForYear.some((m) => m.rows.length > 0)) {
+        await recomputeOpenMonths(nextList, yearPlan, monthsForYear);
+      }
+      notify(`Đã xóa nhân sự ${target?.fullName ?? ''}.`, 'info');
+    },
+    [employees, monthsForYear, yearPlan, markSessionDirty, recomputeOpenMonths, notify]
+  );
+
+  const handleLoadSampleEmployees = useCallback(async () => {
+    const samples = buildSampleEmployees(activeCompanyId, selectedYear);
+    await handleSaveEmployeesBulk(samples);
+    notify(
+      `Đã nạp 5 nhân sự mẫu và tự động phân bổ bảng chấm công + bảng lương 12 tháng năm ${selectedYear}.`,
+      'success'
+    );
+  }, [activeCompanyId, selectedYear, handleSaveEmployeesBulk, notify]);
+
+  const handleToggleLockMonth = useCallback(
+    (month: number) => {
+      const target = monthsForYear.find((m) => m.month === month);
+      if (!target) return;
+      const next: PayrollMonthRecord = {
+        ...target,
+        locked: !target.locked,
+        updatedAt: new Date().toISOString(),
+      };
+      void persistSingleMonth(next);
+      notify(
+        next.locked
+          ? `Đã khóa sổ lương Tháng ${month}/${selectedYear}.`
+          : `Đã mở khóa Tháng ${month}/${selectedYear}.`,
+        'info'
+      );
+    },
+    [monthsForYear, selectedYear, persistSingleMonth, notify]
+  );
+
+  const handleUpdateDayCell = useCallback(
+    (month: number, employeeId: string, day: number, code: AttendanceCode) => {
+      const target = monthsForYear.find((m) => m.month === month);
+      if (!target || target.locked) return;
+      const prevTs = target.timesheets[employeeId];
+      if (!prevTs) return;
+      const nextMonth: PayrollMonthRecord = {
+        ...target,
+        timesheets: {
+          ...target.timesheets,
+          [employeeId]: {
+            ...prevTs,
+            manualEdited: true,
+            days: {
+              ...prevTs.days,
+              [day]: code,
+            },
+          },
+        },
+      };
+      const recomputed = recomputeMonthRecord(nextMonth, employees, yearPlan);
+      void persistSingleMonth(recomputed);
+    },
+    [monthsForYear, employees, yearPlan, persistSingleMonth]
+  );
+
+  const handleUpdateOtHours = useCallback(
+    (month: number, employeeId: string, otHours: number) => {
+      const target = monthsForYear.find((m) => m.month === month);
+      if (!target || target.locked) return;
+      const prevTs = target.timesheets[employeeId];
+      if (!prevTs) return;
+      const nextMonth: PayrollMonthRecord = {
+        ...target,
+        timesheets: {
+          ...target.timesheets,
+          [employeeId]: {
+            ...prevTs,
+            otHours,
+            manualEdited: true,
+          },
+        },
+      };
+      const recomputed = recomputeMonthRecord(nextMonth, employees, yearPlan);
+      void persistSingleMonth(recomputed);
+    },
+    [monthsForYear, employees, yearPlan, persistSingleMonth]
+  );
+
+  const handleRegenerateMonthTimesheet = useCallback(
+    (month: number) => {
+      const target = monthsForYear.find((m) => m.month === month);
+      if (!target || target.locked) return;
+      const holidayMap = getVietnamHolidaysForYear(
+        yearPlan.year,
+        yearPlan.workSchedule,
+        yearPlan.extraHolidayDates
+      );
+      const nextTs = { ...target.timesheets };
+      for (const emp of employees) {
+        if (!isEmployeeActiveInMonth(emp, yearPlan.year, month)) continue;
+        nextTs[emp.id] = {
+          employeeId: emp.id,
+          days: generateEmployeeMonthDays(emp, yearPlan.year, month, yearPlan.workSchedule, holidayMap),
+          otHours: 0,
+          manualEdited: false,
+        };
+      }
+      const recomputed = recomputeMonthRecord({ ...target, timesheets: nextTs }, employees, yearPlan);
+      void persistSingleMonth(recomputed);
+      notify(`Đã tự sinh lại bảng chấm công Tháng ${month}/${selectedYear} khớp lịch Lễ/Tết.`, 'success');
+    },
+    [monthsForYear, yearPlan, employees, selectedYear, persistSingleMonth, notify]
+  );
+
+  const handleUpdateAdjustment = useCallback(
+    (month: number, employeeId: string, nextAdj: EmployeeMonthAdjustment) => {
+      const target = monthsForYear.find((m) => m.month === month);
+      if (!target || target.locked) return;
+      const nextMonth: PayrollMonthRecord = {
+        ...target,
+        adjustments: {
+          ...target.adjustments,
+          [employeeId]: nextAdj,
+        },
+      };
+      const recomputed = recomputeMonthRecord(nextMonth, employees, yearPlan);
+      void persistSingleMonth(recomputed);
+    },
+    [monthsForYear, employees, yearPlan, persistSingleMonth]
+  );
+
+  const handleExport12MonthsExcel = useCallback(() => {
+    if (!dataset?.company) return;
+    if (!monthsForYear.some((m) => m.rows.length > 0)) {
+      notify('Chưa có số liệu bảng lương 12 tháng để xuất Excel.', 'error');
+      return;
+    }
+    exportPayroll12MonthsExcel({
+      company: dataset.company,
+      yearPlan,
+      employees,
+      months: monthsForYear,
+      qttSummary,
+    });
+    notify(`Đã xuất file Excel Bảng chấm công & Bảng lương 12 tháng năm ${selectedYear}.`, 'success');
+  }, [dataset?.company, monthsForYear, yearPlan, employees, qttSummary, selectedYear, notify]);
+
+  const handleExportQttExcel = useCallback(() => {
+    if (!dataset?.company) return;
+    exportForm05QttExcel(dataset.company, yearPlan, qttSummary);
+    notify(`Đã xuất file Excel Quyết toán Thuế TNCN 05/QTT năm ${selectedYear}.`, 'success');
+  }, [dataset?.company, yearPlan, qttSummary, selectedYear, notify]);
+
+  const actualMetric =
+    yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST'
+      ? D(annualTotals.totalEmployerCost)
+      : D(annualTotals.totalGross);
+  const diffBudget = actualMetric.minus(D(yearPlan.targetAnnualBudget));
+
+  const currentMonthRecord = useMemo(
+    () => monthsForYear.find((m) => m.month === selectedMonth) ?? null,
+    [monthsForYear, selectedMonth]
+  );
+
+  if (loading) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-lg p-12 text-center text-xs text-slate-500">
+        Đang tải dữ liệu Bảng lương &amp; Chấm công của doanh nghiệp...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Top Header Strip: Year Selector, Target Reconciliation KPIs & Primary Actions */}
+      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 tracking-tight">
+                Bảng lương &amp; Bảng chấm công năm {selectedYear}
+              </h2>
+              <p className="text-xs text-slate-500">
+                Đơn vị: <strong className="text-slate-700">{dataset?.company.name}</strong> ·{' '}
+                <span className="num">{employees.length}</span> nhân sự
+              </p>
+            </div>
+
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              className="h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs font-semibold num text-slate-800"
+              aria-label="Chọn năm tài chính"
+            >
+              {AVAILABLE_YEARS.map((y) => (
+                <option key={y} value={y}>
+                  Năm {y}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExport12MonthsExcel}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+              Xuất Excel 12 tháng
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRunAutoAllocate({ forceRegenerateTimesheets: false })}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Tự động phân bổ 12 tháng
+            </button>
+          </div>
+        </div>
+
+        {/* 4 Compact Accounting KPI Cells */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+          <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200/80">
+            <div className="text-[11px] text-slate-500">
+              Quỹ lương năm mục tiêu (
+              {yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST' ? 'Tổng CP DN' : 'Gross'})
+            </div>
+            <div className="text-sm font-bold num text-slate-900 mt-0.5">
+              {formatVND(yearPlan.targetAnnualBudget)} đ
+            </div>
+          </div>
+
+          <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200/80">
+            <div className="text-[11px] text-slate-500">Thực tính 12 tháng &amp; Độ lệch</div>
+            <div className="flex items-baseline justify-between gap-2 mt-0.5">
+              <span className="text-sm font-bold num text-slate-900">{formatVND(actualMetric)} đ</span>
+              <span
+                className={`text-[11px] font-semibold num ${
+                  diffBudget.isZero()
+                    ? 'text-emerald-700'
+                    : diffBudget.abs().lte(50000)
+                    ? 'text-amber-700'
+                    : 'text-red-700'
+                }`}
+              >
+                {diffBudget.isZero()
+                  ? 'Khớp 100%'
+                  : `${diffBudget.gt(0) ? '+' : ''}${formatVND(diffBudget)} đ`}
+              </span>
+            </div>
+          </div>
+
+          <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200/80">
+            <div className="text-[11px] text-slate-500">Tổng Thực lĩnh (Net) 12 tháng</div>
+            <div className="text-sm font-bold num text-emerald-800 mt-0.5">
+              {formatVND(annualTotals.totalNet)} đ
+            </div>
+          </div>
+
+          <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200/80">
+            <div className="text-[11px] text-slate-500">Tổng BHXH (NLĐ+DN) &amp; Thuế TNCN</div>
+            <div className="text-xs font-semibold num text-slate-800 mt-1 flex items-center justify-between gap-2">
+              <span>BH: {formatVND(D(annualTotals.totalEmpIns).plus(D(annualTotals.totalCompIns)))} đ</span>
+              <span className="text-amber-800">TNCN: {formatVND(annualTotals.totalPit)} đ</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 5 Sub-Tabs Navigation */}
+      <div className="bg-white border border-slate-200 rounded-lg p-1.5 flex flex-wrap items-center gap-1">
+        {(
+          [
+            { id: 'budget', label: '1. Quỹ lương & Thông số', icon: SlidersHorizontal },
+            { id: 'employees', label: `2. Hồ sơ nhân sự (${employees.length})`, icon: Users },
+            { id: 'timesheet', label: '3. Bảng chấm công 12T', icon: CalendarDays },
+            { id: 'payroll', label: '4. Bảng lương & Phiếu lương', icon: Wallet },
+            { id: 'qtt05', label: '5. Tổng hợp 05/QTT-TNCN', icon: Scale },
+          ] as { id: PayrollTabId; label: string; icon: React.ComponentType<{ className?: string }> }[]
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                isActive
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active Tab Content */}
+      {activeTab === 'budget' && (
+        <PayrollBudgetTab
+          yearPlan={yearPlan}
+          months={monthsForYear}
+          employeeCount={employees.length}
+          onChangeYearPlan={handleChangeYearPlan}
+          onRunAutoAllocate={handleRunAutoAllocate}
+          onToggleLockMonth={handleToggleLockMonth}
+          onOpenMonthTab={(m, target) => {
+            setSelectedMonth(m);
+            setActiveTab(target);
+          }}
+        />
+      )}
+
+      {activeTab === 'employees' && (
+        <PayrollEmployeesTab
+          companyId={activeCompanyId}
+          year={selectedYear}
+          employees={employees}
+          onSaveEmployee={handleSaveEmployee}
+          onSaveEmployeesBulk={handleSaveEmployeesBulk}
+          onDeleteEmployee={handleDeleteEmployee}
+          onLoadSampleEmployees={handleLoadSampleEmployees}
+          onNotify={notify}
+        />
+      )}
+
+      {activeTab === 'timesheet' && (
+        <PayrollTimesheetTab
+          yearPlan={yearPlan}
+          months={monthsForYear}
+          selectedMonth={selectedMonth}
+          onSelectMonth={setSelectedMonth}
+          onUpdateDayCell={handleUpdateDayCell}
+          onUpdateOtHours={handleUpdateOtHours}
+          onRegenerateMonth={handleRegenerateMonthTimesheet}
+          onOpenPrintTimesheet={() =>
+            setPrintModalState({ open: true, mode: 'TIMESHEET' })
+          }
+        />
+      )}
+
+      {activeTab === 'payroll' && (
+        <PayrollSheetTab
+          yearPlan={yearPlan}
+          months={monthsForYear}
+          selectedMonth={selectedMonth}
+          onSelectMonth={setSelectedMonth}
+          onToggleLockMonth={handleToggleLockMonth}
+          onUpdateAdjustment={handleUpdateAdjustment}
+          onRebalanceOpenMonths={() =>
+            handleRunAutoAllocate({ forceRegenerateTimesheets: false })
+          }
+          onOpenPrintPayroll={() =>
+            setPrintModalState({ open: true, mode: 'PAYROLL' })
+          }
+          onOpenPrintPayslips={(employeeId) =>
+            setPrintModalState({ open: true, mode: 'PAYSLIP', employeeId })
+          }
+          onExport12MonthsExcel={handleExport12MonthsExcel}
+        />
+      )}
+
+      {activeTab === 'qtt05' && (
+        <PayrollQtt05Tab
+          yearPlan={yearPlan}
+          qttSummary={qttSummary}
+          onExportQttExcel={handleExportQttExcel}
+          onPrintQtt={() =>
+            setPrintModalState({ open: true, mode: 'FORM_05_QTT' })
+          }
+        />
+      )}
+
+      {/* A4 Print / PDF Modal */}
+      {dataset?.company && (
+        <PayrollPrintModal
+          open={printModalState.open}
+          onClose={() => setPrintModalState((s) => ({ ...s, open: false }))}
+          initialMode={printModalState.mode}
+          company={dataset.company}
+          yearPlan={yearPlan}
+          monthRecord={currentMonthRecord}
+          qttSummary={qttSummary}
+          initialEmployeeId={printModalState.employeeId}
+        />
+      )}
+    </div>
+  );
+};

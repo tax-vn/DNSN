@@ -42,6 +42,9 @@ const SettingsView = lazy(() =>
 const TaxInvoicesView = lazy(() =>
   import('./views/TaxInvoicesView').then((m) => ({ default: m.TaxInvoicesView }))
 );
+const PayrollView = lazy(() =>
+  import('./views/PayrollView').then((m) => ({ default: m.PayrollView }))
+);
 
 const ViewLoadingFallback: React.FC = () => (
   <div className="bg-white border border-slate-200 rounded-lg p-10 flex items-center justify-center gap-2 text-xs text-slate-500">
@@ -289,6 +292,7 @@ const WorkspaceShell: React.FC = () => {
               {activeView === 'catalog' && <CatalogView />}
               {activeView === 'operations' && <WarehouseOpsView />}
               {activeView === 'reports' && <ReportsView />}
+              {activeView === 'payroll' && <PayrollView />}
               {activeView === 'settings' && <SettingsView />}
             </Suspense>
           )}

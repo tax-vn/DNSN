@@ -60,7 +60,9 @@
     visibility: hidden;
   }
   .invoice-print-area,
-  .invoice-print-area * {
+  .invoice-print-area *,
+  .payroll-print-area,
+  .payroll-print-area * {
     visibility: visible;
   }
   .invoice-print-area {
@@ -68,5 +70,26 @@
     inset: 0;
     padding: 16px !important;
     background: #ffffff !important;
+  }
+  .payroll-print-area {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 8mm !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .payroll-page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+  .payroll-avoid-break {
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 }
