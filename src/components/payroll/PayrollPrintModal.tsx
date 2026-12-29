@@ -6,7 +6,10 @@ import {
   PayrollMonthRecord,
   PayrollYearPlan,
 } from '../../types/payroll';
-import { vietnameseAmountToWords } from '../../engines/payrollEngine';
+import {
+  resolveEffectivePitTariff,
+  vietnameseAmountToWords,
+} from '../../engines/payrollEngine';
 import { getDayOfWeek, getDaysInMonth, getVietnameseWeekdayShort } from '../../engines/vietnamHolidays';
 import { D, formatVND } from '../../utils/decimal';
 
@@ -647,10 +650,17 @@ export const PayrollPrintModal: React.FC<PayrollPrintModalProps> = ({
                 <div className="text-center space-y-1">
                   <h2 className="text-sm font-bold uppercase">
                     {qttTable === '05-1BK'
-                      ? `BẢNG TỔNG HỢP THU NHẬP & THUẾ TNCN NĂM ${yearPlan.year} (BIỂU LŨY TIẾN)`
+                      ? `BẢNG TỔNG HỢP THU NHẬP & THUẾ TNCN NĂM ${yearPlan.year} (BIỂU LŨY TIẾN ${
+                          resolveEffectivePitTariff(yearPlan.year, yearPlan.pitSettings.tariffMode) === 'TIER_5'
+                            ? '5 BẬC'
+                            : '7 BẬC'
+                        })`
                       : `BẢNG TỔNG HỢP THU NHẬP & THUẾ TNCN NĂM ${yearPlan.year} (KHẤU TRỪ 10%)`}
                   </h2>
-                  <p className="text-[11px] text-slate-600">Đơn vị tính: VNĐ</p>
+                  <p className="text-[11px] text-slate-600">
+                    Đơn vị tính: VNĐ · GTGC: {formatVND(yearPlan.pitSettings.personalDeduction)} đ/tháng (bản thân),{' '}
+                    {formatVND(yearPlan.pitSettings.dependentDeduction)} đ/tháng (NPT)
+                  </p>
                 </div>
 
                 <table className="w-full border-collapse text-[10px]">

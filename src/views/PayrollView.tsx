@@ -22,7 +22,9 @@ import {
   buildForm05QttSummary,
   computeAnnualTotals,
   createDefaultYearPlan,
+  getDefaultPitRegimeForYear,
   recomputeMonthRecord,
+  resolveEffectivePitTariff,
 } from '../engines/payrollEngine';
 import {
   generateEmployeeMonthDays,
@@ -85,6 +87,7 @@ function buildSampleEmployees(companyId: string, year: number): PayrollEmployee[
     allocationWeight: weight,
     lunchAllowance: '730000',
     phoneAllowance: '200000',
+    uniformAllowance: '400000',
     transportAllowance: '300000',
     positionAllowance: '0',
     otherAllowance: '0',
@@ -103,29 +106,28 @@ function buildSampleEmployees(companyId: string, year: number): PayrollEmployee[
   });
 
   return [
-    base('NV001', 'Nguyễn Văn Minh', 'NAM', 'Giám đốc', 'Ban Giám đốc', '079086001234', '8012345678', '16000000', '9000000', '1.3', {
+    base('NV01', 'Nguyễn Văn Minh', 'NAM', 'Giám đốc', 'Ban Giám đốc', '079086001234', '8012345678', '14000000', '9000000', '1.5', {
       phoneAllowance: '500000',
-      positionAllowance: '1500000',
+      positionAllowance: '0',
       dependents: 2,
       bankAccount: '0071001234567',
     }),
-    base('NV002', 'Trần Thị Thu Hương', 'NU', 'Kế toán tổng hợp', 'Kế toán', '079192004567', '8098765432', '11000000', '6500000', '1.0', {
+    base('NV02', 'Trần Thị Thu Hương', 'NU', 'Kế toán tổng hợp', 'Phòng Kế toán', '079192004567', '8098765432', '9500000', '6500000', '1.1', {
       phoneAllowance: '300000',
-      positionAllowance: '500000',
       dependents: 1,
       bankName: 'Techcombank',
       bankAccount: '19031234567890',
     }),
-    base('NV003', 'Lê Hoàng Phúc', 'NAM', 'Nhân viên kinh doanh', 'Kinh doanh', '079098008899', '8122334455', '8500000', '5500000', '0.9', {
-      transportAllowance: '500000',
+    base('NV03', 'Lê Hoàng Phúc', 'NAM', 'Nhân viên kinh doanh', 'Kinh doanh', '079098008899', '8122334455', '8000000', '5500000', '1.0', {
+      transportAllowance: '400000',
       bankName: 'ACB',
       bankAccount: '188223344',
     }),
-    base('NV004', 'Phạm Ngọc Lan', 'NU', 'Nhân viên hành chính', 'Hành chính', '079199005544', '8133445566', '7500000', '5200000', '0.8', {
+    base('NV04', 'Phạm Ngọc Lan', 'NU', 'Nhân viên hành chính', 'Hành chính', '079199005544', '8133445566', '7000000', '5200000', '0.9', {
       bankName: 'MB Bank',
       bankAccount: '0901122334455',
     }),
-    base('NV005', 'Đặng Quốc Bảo', 'NAM', 'Nhân viên kho vận (Thời vụ)', 'Kho vận', '079201007766', '8144556677', '6500000', '0', '0.7', {
+    base('NV05', 'Đặng Quốc Bảo', 'NAM', 'Nhân viên kho vận (Thời vụ)', 'Kho vận', '079201007766', '8144556677', '6000000', '0', '0.7', {
       contractType: 'SHORT_TERM',
       startDate: `${year}-03-01`,
       endDate: `${year}-10-31`,
@@ -133,6 +135,7 @@ function buildSampleEmployees(companyId: string, year: number): PayrollEmployee[
       pitMode: 'FLAT_10',
       commitment08: true,
       phoneAllowance: '0',
+      uniformAllowance: '0',
       note: 'HĐ dưới 3 tháng, có cam kết 08/CK-TNCN',
     }),
   ];
@@ -160,9 +163,59 @@ export const PayrollView: React.FC = () => {
     setLoading(true);
     try {
       const data = await db.getPayrollDataForCompany(activeCompanyId);
+
+      // Auto-upgrade any legacy saved >= 2026 plan that was created before 5-tier / 15.5tr-6.2tr defaults
+      const upgradedPlans: PayrollYearPlan[] = [];
+      const normalizedPlans = data.yearPlans.map((p) => {
+        if (
+          p.year >= 2026 &&
+          !p.pitSettings.pitPolicyAutoSynced &&
+          p.pitSettings.personalDeduction === '11000000' &&
+          p.pitSettings.dependentDeduction === '4400000'
+        ) {
+          const regime = getDefaultPitRegimeForYear(p.year);
+          const nextPlan: PayrollYearPlan = {
+            ...p,
+            pitSettings: {
+              ...p.pitSettings,
+              tariffMode: p.pitSettings.tariffMode ?? 'AUTO',
+              pitPolicyAutoSynced: true,
+              personalDeduction: regime.personalDeduction,
+              dependentDeduction: regime.dependentDeduction,
+            },
+            updatedAt: new Date().toISOString(),
+          };
+          upgradedPlans.push(nextPlan);
+          return nextPlan;
+        }
+        return p;
+      });
+
+      let normalizedMonths = data.monthRecords;
+      if (upgradedPlans.length > 0) {
+        const upgradedPlanByYear = new Map<number, PayrollYearPlan>();
+        for (const up of upgradedPlans) {
+          upgradedPlanByYear.set(up.year, up);
+          await db.savePayrollYearPlan(up);
+        }
+        const monthsToSave: PayrollMonthRecord[] = [];
+        normalizedMonths = data.monthRecords.map((m) => {
+          const up = upgradedPlanByYear.get(m.year);
+          if (up && !m.locked && m.rows.length > 0) {
+            const rec = recomputeMonthRecord(m, data.employees, up);
+            monthsToSave.push(rec);
+            return rec;
+          }
+          return m;
+        });
+        if (monthsToSave.length > 0) {
+          await db.savePayrollMonthRecordsBulk(monthsToSave);
+        }
+      }
+
       setEmployees(data.employees);
-      setAllYearPlans(data.yearPlans);
-      setAllMonthRecords(data.monthRecords);
+      setAllYearPlans(normalizedPlans);
+      setAllMonthRecords(normalizedMonths);
     } catch (err) {
       notify(
         `Không tải được dữ liệu Bảng lương: ${err instanceof Error ? err.message : 'Lỗi cục bộ'}`,
@@ -181,6 +234,11 @@ export const PayrollView: React.FC = () => {
     const found = allYearPlans.find((p) => p.year === selectedYear);
     return found ?? createDefaultYearPlan(activeCompanyId, selectedYear);
   }, [allYearPlans, activeCompanyId, selectedYear]);
+
+  const effectivePitTariff = useMemo(
+    () => resolveEffectivePitTariff(yearPlan.year, yearPlan.pitSettings.tariffMode),
+    [yearPlan.year, yearPlan.pitSettings.tariffMode]
+  );
 
   const monthsForYear = useMemo<PayrollMonthRecord[]>(() => {
     const map = new Map<number, PayrollMonthRecord>();
@@ -315,7 +373,7 @@ export const PayrollView: React.FC = () => {
   );
 
   const handleSaveEmployee = useCallback(
-    async (emp: PayrollEmployee) => {
+    async (emp: PayrollEmployee, options?: { silent?: boolean }) => {
       const nextList = (() => {
         const exists = employees.some((e) => e.id === emp.id);
         const list = exists ? employees.map((e) => (e.id === emp.id ? emp : e)) : [...employees, emp];
@@ -328,7 +386,9 @@ export const PayrollView: React.FC = () => {
       if (monthsForYear.some((m) => m.rows.length > 0)) {
         await recomputeOpenMonths(nextList, yearPlan, monthsForYear);
       }
-      notify(`Đã lưu hồ sơ nhân sự ${emp.fullName}.`, 'success');
+      if (!options?.silent) {
+        notify(`Đã lưu hồ sơ nhân sự ${emp.fullName}.`, 'success');
+      }
     },
     [employees, monthsForYear, yearPlan, markSessionDirty, recomputeOpenMonths, notify]
   );
@@ -500,6 +560,53 @@ export const PayrollView: React.FC = () => {
     [monthsForYear, employees, yearPlan, persistSingleMonth]
   );
 
+  const handleApplySalaryForward = useCallback(
+    (params: {
+      fromMonth: number;
+      employeeId: string;
+      baseSalaryOverride?: string;
+      manualBaseSalary?: boolean;
+      insuranceSalaryOverride?: string;
+      enableInsuranceOverride?: boolean;
+    }) => {
+      const updatedMonths: PayrollMonthRecord[] = [];
+      for (const m of monthsForYear) {
+        if (m.month < params.fromMonth || m.locked) continue;
+        if (!m.rows.some((r) => r.employeeId === params.employeeId)) continue;
+        const prevAdj = m.adjustments[params.employeeId] ?? {
+          employeeId: params.employeeId,
+          bonus: '0',
+          extraAllowanceTaxable: '0',
+          extraAllowanceExempt: '0',
+          otherDeduction: '0',
+          note: '',
+        };
+        const nextMonth: PayrollMonthRecord = {
+          ...m,
+          adjustments: {
+            ...m.adjustments,
+            [params.employeeId]: {
+              ...prevAdj,
+              baseSalaryOverride: params.baseSalaryOverride,
+              manualBaseSalary: params.manualBaseSalary,
+              insuranceSalaryOverride: params.insuranceSalaryOverride,
+              enableInsuranceOverride: params.enableInsuranceOverride,
+            },
+          },
+        };
+        updatedMonths.push(recomputeMonthRecord(nextMonth, employees, yearPlan));
+      }
+      if (updatedMonths.length > 0) {
+        void persistMonthRecords(updatedMonths);
+        notify(
+          `Đã áp dụng mức lương & BHXH mới cho ${updatedMonths.length} tháng tiếp theo (đến T12/${selectedYear}).`,
+          'success'
+        );
+      }
+    },
+    [monthsForYear, employees, yearPlan, selectedYear, persistMonthRecords, notify]
+  );
+
   const handleExport12MonthsExcel = useCallback(() => {
     if (!dataset?.company) return;
     if (!monthsForYear.some((m) => m.rows.length > 0)) {
@@ -569,6 +676,19 @@ export const PayrollView: React.FC = () => {
                 </option>
               ))}
             </select>
+
+            <span
+              className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center whitespace-nowrap ${
+                effectivePitTariff === 'TIER_5'
+                  ? 'border-blue-200 bg-blue-50 text-blue-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+              title="Chế độ Thuế TNCN tự động áp dụng theo năm tài chính"
+            >
+              TNCN: {effectivePitTariff === 'TIER_5' ? '5 bậc' : '7 bậc'} · GTGC{' '}
+              {formatVND(yearPlan.pitSettings.personalDeduction)} /{' '}
+              {formatVND(yearPlan.pitSettings.dependentDeduction)}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -691,6 +811,7 @@ export const PayrollView: React.FC = () => {
         <PayrollEmployeesTab
           companyId={activeCompanyId}
           year={selectedYear}
+          effectivePitTariff={effectivePitTariff}
           employees={employees}
           onSaveEmployee={handleSaveEmployee}
           onSaveEmployeesBulk={handleSaveEmployeesBulk}
@@ -723,6 +844,7 @@ export const PayrollView: React.FC = () => {
           onSelectMonth={setSelectedMonth}
           onToggleLockMonth={handleToggleLockMonth}
           onUpdateAdjustment={handleUpdateAdjustment}
+          onApplySalaryForward={handleApplySalaryForward}
           onRebalanceOpenMonths={() =>
             handleRunAutoAllocate({ forceRegenerateTimesheets: false })
           }

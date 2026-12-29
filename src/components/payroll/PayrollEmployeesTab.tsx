@@ -2,13 +2,13 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Download,
-  Edit3,
   FileSpreadsheet,
   Plus,
   Search,
-  Sparkles,
+  SlidersHorizontal,
   Trash2,
   Upload,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -22,39 +22,63 @@ import {
   EmployeeExcelImportPreview,
   parseEmployeeExcelFile,
 } from '../../utils/payrollExcel';
-import { D, formatVND } from '../../utils/decimal';
+import { getDaysInMonth } from '../../engines/vietnamHolidays';
+import { formatVND } from '../../utils/decimal';
 import { createId, normalizeMatchKey } from '../../utils/normalize';
 
 interface PayrollEmployeesTabProps {
   companyId: string;
   year: number;
+  effectivePitTariff: 'TIER_5' | 'TIER_7';
   employees: PayrollEmployee[];
-  onSaveEmployee: (emp: PayrollEmployee) => Promise<void>;
+  onSaveEmployee: (emp: PayrollEmployee, options?: { silent?: boolean }) => Promise<void>;
   onSaveEmployeesBulk: (emps: PayrollEmployee[]) => Promise<void>;
   onDeleteEmployee: (id: string) => Promise<void>;
   onLoadSampleEmployees: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-const PIT_LABELS: Record<PayrollPitMode, string> = {
-  PROGRESSIVE: 'Lũy tiến',
-  FLAT_10: 'Khấu trừ 10%',
-  EXEMPT: 'Miễn / Tắt',
-};
+function getPitLabels(tariff: 'TIER_5' | 'TIER_7'): Record<PayrollPitMode, string> {
+  return {
+    PROGRESSIVE: tariff === 'TIER_5' ? 'Lũy tiến 5 bậc' : 'Lũy tiến 7 bậc',
+    FLAT_10: 'Khấu trừ 10%',
+    EXEMPT: 'Miễn / Tắt',
+  };
+}
 
-const CONTRACT_LABELS: Record<PayrollContractType, string> = {
-  LONG_TERM: 'HĐ ≥ 3 tháng',
-  SHORT_TERM: 'HĐ < 3 tháng',
-  PROBATION: 'Thử việc',
-};
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function getStartMonthForYear(emp: PayrollEmployee, year: number): number {
+  if (!emp.startDate) return 1;
+  const [yStr, mStr] = emp.startDate.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!y || !m) return 1;
+  if (y < year) return 1;
+  if (y > year) return 12;
+  return Math.max(1, Math.min(12, m));
+}
+
+function getEndMonthForYear(emp: PayrollEmployee, year: number): number {
+  if (!emp.endDate) return 12;
+  const [yStr, mStr] = emp.endDate.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!y || !m) return 12;
+  if (y > year) return 12;
+  if (y < year) return 1;
+  return Math.max(1, Math.min(12, m));
+}
 
 function createBlankEmployee(companyId: string, nextSeq: number, year: number): PayrollEmployee {
   const now = new Date().toISOString();
   return {
     id: createId('emp'),
     companyId,
-    code: `NV${String(nextSeq).padStart(3, '0')}`,
-    fullName: '',
+    code: `NV${String(nextSeq).padStart(2, '0')}`,
+    fullName: `Nhân sự ${nextSeq}`,
     gender: 'NAM',
     birthDate: '',
     cccd: '',
@@ -65,10 +89,11 @@ function createBlankEmployee(companyId: string, nextSeq: number, year: number): 
     startDate: `${year}-01-01`,
     endDate: '',
     baseSalary: '9000000',
-    insuranceSalary: '6000000',
+    insuranceSalary: '5500000',
     allocationWeight: '1',
     lunchAllowance: '730000',
-    phoneAllowance: '200000',
+    phoneAllowance: '300000',
+    uniformAllowance: '400000',
     transportAllowance: '300000',
     positionAllowance: '0',
     otherAllowance: '0',
@@ -89,6 +114,7 @@ function createBlankEmployee(companyId: string, nextSeq: number, year: number): 
 export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
   companyId,
   year,
+  effectivePitTariff,
   employees,
   onSaveEmployee,
   onSaveEmployeesBulk,
@@ -96,6 +122,7 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
   onLoadSampleEmployees,
   onNotify,
 }) => {
+  const pitLabels = useMemo(() => getPitLabels(effectivePitTariff), [effectivePitTariff]);
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<PayrollEmployee | null>(null);
   const [importPreview, setImportPreview] = useState<EmployeeExcelImportPreview | null>(null);
@@ -110,20 +137,31 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
     );
   }, [employees, search]);
 
-  const handleToggleInsurance = async (emp: PayrollEmployee) => {
-    await onSaveEmployee({
-      ...emp,
-      enableInsurance: !emp.enableInsurance,
-      updatedAt: new Date().toISOString(),
-    });
+  const moneyClean = (raw: string) => raw.replace(/[^0-9]/g, '') || '0';
+
+  const patchEmployeeInline = (emp: PayrollEmployee, patch: Partial<PayrollEmployee>) => {
+    void onSaveEmployee(
+      {
+        ...emp,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      },
+      { silent: true }
+    );
   };
 
-  const handleChangePitMode = async (emp: PayrollEmployee, mode: PayrollPitMode) => {
-    await onSaveEmployee({
-      ...emp,
-      pitMode: mode,
-      updatedAt: new Date().toISOString(),
-    });
+  const handleQuickAddRow = async () => {
+    const next = createBlankEmployee(companyId, employees.length + 1, year);
+    await onSaveEmployee(next, { silent: false });
+  };
+
+  const handleChangeMonthRange = (emp: PayrollEmployee, fromMonth: number, toMonth: number) => {
+    const safeFrom = Math.max(1, Math.min(12, fromMonth));
+    const safeTo = Math.max(safeFrom, Math.min(12, toMonth));
+    const lastDay = getDaysInMonth(year, safeTo);
+    const startDate = `${year}-${pad2(safeFrom)}-01`;
+    const endDate = safeTo === 12 ? '' : `${year}-${pad2(safeTo)}-${pad2(lastDay)}`;
+    patchEmployeeInline(emp, { startDate, endDate });
   };
 
   const handleExcelFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,221 +206,409 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
     }
     await onSaveEmployee({
       ...editing,
-      code: editing.code.trim().toUpperCase() || `NV${String(employees.length + 1).padStart(3, '0')}`,
+      code: editing.code.trim().toUpperCase() || `NV${String(employees.length + 1).padStart(2, '0')}`,
       fullName: editing.fullName.trim(),
       updatedAt: new Date().toISOString(),
     });
     setEditing(null);
   };
 
-  const moneyClean = (raw: string) => raw.replace(/[^0-9]/g, '') || '0';
-
   return (
-    <div className="space-y-4">
-      {/* Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Tìm theo mã NV, họ tên, chức danh, CCCD, MST..."
-            className="w-full h-8 pl-8 pr-3 rounded-md border border-slate-200 text-xs focus:outline-none focus:border-blue-600"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={downloadEmployeeTemplateExcel}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" />
-            Tải file Excel mẫu
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".xlsx,.xls,.csv"
-            onChange={(e) => void handleExcelFilePicked(e)}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-blue-200 bg-blue-50 text-xs font-medium text-blue-800 hover:bg-blue-100"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Nhập nhân sự từ Excel
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setEditing(createBlankEmployee(companyId, employees.length + 1, year))}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Thêm nhân sự
-          </button>
-        </div>
-      </div>
-
-      {/* Empty State or Table */}
-      {employees.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-lg p-10 text-center space-y-3">
-          <div className="w-11 h-11 rounded-lg bg-slate-100 border border-slate-200 mx-auto flex items-center justify-center">
-            <Users className="w-5 h-5 text-slate-500" />
-          </div>
-          <div className="space-y-1">
-            <h3 className="text-sm font-semibold text-slate-900">Chưa có danh sách nhân sự</h3>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Nhập nhanh từ file Excel có sẵn, tự thêm từng nhân sự, hoặc nạp bộ nhân sự mẫu (5 người) để trải nghiệm ngay phân bổ quỹ lương 12 tháng.
+    <div className="space-y-3.5">
+      {/* Main Card Container */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {/* Top Header matching clean spreadsheet UX */}
+        <div className="px-4 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Danh sách nhân sự ({employees.length})
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Sửa trực tiếp từng ô thông tin, mức lương đóng BHXH riêng và chế độ thuế TNCN. Sau khi chỉnh hệ số chức danh, bấm &ldquo;Tự động phân bổ 12 tháng&rdquo;.
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void onLoadSampleEmployees()}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              Nạp bộ 5 nhân sự mẫu &amp; tự tính 12 tháng
+              <UserPlus className="w-3.5 h-3.5 text-slate-500" />
+              Gợi ý từ hồ sơ DN
             </button>
+
+            <button
+              type="button"
+              onClick={downloadEmployeeTemplateExcel}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" />
+              Tải mẫu Excel
+            </button>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={(e) => void handleExcelFilePicked(e)}
+              className="hidden"
+            />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-              Nhập từ file Excel
+              <Upload className="w-3.5 h-3.5 text-slate-500" />
+              Nhập Excel
             </button>
+
             <button
               type="button"
-              onClick={() => setEditing(createBlankEmployee(companyId, 1, year))}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              onClick={() => void handleQuickAddRow()}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              Thêm thủ công
+              Thêm nhân sự
             </button>
           </div>
         </div>
-      ) : (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+
+        {/* Optional quick filter bar when there are employees */}
+        {employees.length > 0 && (
+          <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Lọc nhanh tên, mã NV, CCCD, chức danh..."
+                className="w-full h-7 pl-8 pr-2.5 rounded-md border border-slate-200 bg-white text-xs focus:outline-none focus:border-blue-600"
+              />
+            </div>
+            <div className="text-[11px] text-slate-500 hidden sm:block">
+              Mẹo: Có thể chỉnh mức lương &amp; lương đóng BHXH riêng từng tháng tại tab <strong>4. Bảng lương &amp; Phiếu lương</strong>.
+            </div>
+          </div>
+        )}
+
+        {/* Empty State or Inline Editable Spreadsheet Table */}
+        {employees.length === 0 ? (
+          <div className="p-10 text-center space-y-3">
+            <div className="w-11 h-11 rounded-lg bg-slate-100 border border-slate-200 mx-auto flex items-center justify-center">
+              <Users className="w-5 h-5 text-slate-500" />
+            </div>
+            <div className="space-y-1">
+              <h4 className="text-sm font-semibold text-slate-900">Chưa có nhân sự nào</h4>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Bấm <strong>Gợi ý từ hồ sơ DN</strong> để nạp nhanh bộ nhân sự mẫu, nhập từ file Excel có sẵn, hoặc bấm <strong>+ Thêm nhân sự</strong> để gõ trực tiếp từng dòng.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void onLoadSampleEmployees()}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Gợi ý từ hồ sơ DN &amp; tự tính 12 tháng
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                Nhập từ file Excel
+              </button>
+            </div>
+          </div>
+        ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+            <table className="w-full text-xs border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <th className="px-3 py-2.5 text-left font-semibold">Mã NV</th>
-                  <th className="px-3 py-2.5 text-left font-semibold">Họ và tên / Chức danh</th>
-                  <th className="px-3 py-2.5 text-left font-semibold">CCCD / MST</th>
-                  <th className="px-3 py-2.5 text-left font-semibold">Hợp đồng &amp; Thời gian</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">Lương CB</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">Phụ cấp</th>
-                  <th className="px-3 py-2.5 text-center font-semibold">Hệ số</th>
-                  <th className="px-3 py-2.5 text-center font-semibold">BHXH</th>
-                  <th className="px-3 py-2.5 text-left font-semibold">Thuế TNCN</th>
-                  <th className="px-3 py-2.5 text-center font-semibold">NPT</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">Thao tác</th>
+                <tr className="bg-slate-50/90 border-b border-slate-200 text-slate-600 text-[11px]">
+                  <th className="px-3 py-2.5 text-left font-semibold min-w-[165px]">Mã / Họ và tên</th>
+                  <th className="px-2 py-2.5 text-left font-semibold min-w-[138px]">CCCD / MST</th>
+                  <th className="px-2 py-2.5 text-left font-semibold min-w-[160px]">Chức danh / Phòng ban</th>
+                  <th className="px-2 py-2.5 text-center font-semibold w-[68px]">Hệ số</th>
+                  <th className="px-2 py-2.5 text-center font-semibold min-w-[126px]">Tháng làm</th>
+                  <th className="px-2 py-2.5 text-center font-semibold w-[56px]">BHXH</th>
+                  <th className="px-2 py-2.5 text-left font-semibold min-w-[136px]">Thuế TNCN / NPT</th>
+                  <th className="px-2 py-2.5 text-right font-semibold min-w-[142px]">Lương CB / Lương BHXH</th>
+                  <th className="px-2 py-2.5 text-right font-semibold min-w-[106px]">PC Ăn trưa</th>
+                  <th className="px-2 py-2.5 text-right font-semibold min-w-[148px]">PC ĐT / TP / Xăng</th>
+                  <th className="px-2 py-2.5 text-center font-semibold w-[64px]">Khác</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200/80">
                 {filtered.map((emp) => {
-                  const totalAllow = D(emp.lunchAllowance)
-                    .plus(D(emp.phoneAllowance))
-                    .plus(D(emp.transportAllowance))
-                    .plus(D(emp.positionAllowance))
-                    .plus(D(emp.otherAllowance));
+                  const startM = getStartMonthForYear(emp, year);
+                  const endM = getEndMonthForYear(emp, year);
                   return (
-                    <tr
-                      key={emp.id}
-                      className={`hover:bg-slate-50/70 ${!emp.active ? 'opacity-50' : ''}`}
-                    >
-                      <td className="px-3 py-2 font-semibold num text-slate-800 whitespace-nowrap">
-                        {emp.code}
+                    <tr key={emp.id} className="align-top hover:bg-slate-50/50">
+                      {/* 1. Mã / Họ và tên */}
+                      <td className="px-3 py-2.5 space-y-1.5">
+                        <input
+                          type="text"
+                          value={emp.fullName}
+                          onChange={(e) => patchEmployeeInline(emp, { fullName: e.target.value })}
+                          placeholder="Họ và tên"
+                          className="w-full h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-600"
+                        />
+                        <input
+                          type="text"
+                          value={emp.code}
+                          onChange={(e) => patchEmployeeInline(emp, { code: e.target.value.toUpperCase() })}
+                          placeholder="Mã NV"
+                          className="w-24 h-7 px-2 rounded-md border border-slate-200 bg-slate-50/70 text-[11px] num text-slate-600 focus:outline-none focus:border-blue-600 focus:bg-white"
+                        />
                       </td>
-                      <td className="px-3 py-2">
-                        <div className="font-semibold text-slate-900">{emp.fullName}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {emp.position} {emp.department ? `· ${emp.department}` : ''}
+
+                      {/* 2. CCCD / MST */}
+                      <td className="px-2 py-2.5 space-y-1.5">
+                        <input
+                          type="text"
+                          value={emp.cccd}
+                          onChange={(e) => patchEmployeeInline(emp, { cccd: e.target.value })}
+                          placeholder="Số CCCD/CMND"
+                          className="w-full h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs num text-slate-800 focus:outline-none focus:border-blue-600"
+                        />
+                        <input
+                          type="text"
+                          value={emp.taxCode}
+                          onChange={(e) => patchEmployeeInline(emp, { taxCode: e.target.value })}
+                          placeholder="MST cá nhân"
+                          className="w-full h-7 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 text-[11px] num text-slate-600 focus:outline-none focus:border-blue-600 focus:bg-white"
+                        />
+                      </td>
+
+                      {/* 3. Chức danh / Phòng ban */}
+                      <td className="px-2 py-2.5 space-y-1.5">
+                        <input
+                          type="text"
+                          value={emp.position}
+                          onChange={(e) => patchEmployeeInline(emp, { position: e.target.value })}
+                          placeholder="Chức danh"
+                          className="w-full h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800 focus:outline-none focus:border-blue-600"
+                        />
+                        <input
+                          type="text"
+                          value={emp.department}
+                          onChange={(e) => patchEmployeeInline(emp, { department: e.target.value })}
+                          placeholder="Phòng ban"
+                          className="w-full h-7 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 text-[11px] text-slate-600 focus:outline-none focus:border-blue-600 focus:bg-white"
+                        />
+                      </td>
+
+                      {/* 4. Hệ số */}
+                      <td className="px-2 py-2.5">
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          max="10"
+                          value={emp.allocationWeight}
+                          onChange={(e) =>
+                            patchEmployeeInline(emp, { allocationWeight: e.target.value || '1' })
+                          }
+                          className="w-16 h-8 px-2 rounded-md border border-slate-300 bg-white text-xs num text-center text-slate-900 focus:outline-none focus:border-blue-600"
+                        />
+                      </td>
+
+                      {/* 5. Tháng làm (T1 - T12) */}
+                      <td className="px-2 py-2.5">
+                        <div className="flex items-center justify-center gap-1">
+                          <select
+                            value={startM}
+                            onChange={(e) =>
+                              handleChangeMonthRange(emp, Number(e.target.value), endM)
+                            }
+                            className="h-8 px-1.5 rounded-md border border-slate-300 bg-white text-xs num text-slate-800"
+                          >
+                            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                              <option key={m} value={m}>
+                                T{m}
+                              </option>
+                            ))}
+                          </select>
+                          <span className="text-slate-400">–</span>
+                          <select
+                            value={endM}
+                            onChange={(e) =>
+                              handleChangeMonthRange(emp, startM, Number(e.target.value))
+                            }
+                            className="h-8 px-1.5 rounded-md border border-slate-300 bg-white text-xs num text-slate-800"
+                          >
+                            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                              <option key={m} value={m}>
+                                T{m}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </td>
-                      <td className="px-3 py-2 num text-[11px]">
-                        <div className={emp.cccd ? 'text-slate-700' : 'text-red-600'}>
-                          CCCD: {emp.cccd || 'Thiếu'}
-                        </div>
-                        <div className={emp.taxCode ? 'text-slate-500' : 'text-amber-700'}>
-                          MST: {emp.taxCode || 'Thiếu'}
-                        </div>
+
+                      {/* 6. BHXH Checkbox */}
+                      <td className="px-2 py-2.5 text-center">
+                        <label className="inline-flex flex-col items-center gap-1 cursor-pointer select-none pt-1">
+                          <input
+                            type="checkbox"
+                            checked={emp.enableInsurance}
+                            onChange={(e) =>
+                              patchEmployeeInline(emp, { enableInsurance: e.target.checked })
+                            }
+                            className="w-4 h-4 rounded border-slate-300 text-slate-900 accent-slate-900 cursor-pointer"
+                          />
+                          <span
+                            className={`text-[11px] font-medium ${
+                              emp.enableInsurance ? 'text-slate-800' : 'text-slate-400'
+                            }`}
+                          >
+                            {emp.enableInsurance ? 'Có' : 'Không'}
+                          </span>
+                        </label>
                       </td>
-                      <td className="px-3 py-2 text-[11px] whitespace-nowrap">
-                        <div className="font-medium text-slate-700">
-                          {CONTRACT_LABELS[emp.contractType]}
-                        </div>
-                        <div className="num text-slate-500">
-                          {emp.startDate || '—'} → {emp.endDate || 'Nay'}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2 text-right num font-medium text-slate-900 whitespace-nowrap">
-                        {formatVND(emp.baseSalary)}
-                        {emp.enableInsurance && (
-                          <div className="text-[10px] text-slate-400">
-                            BH: {formatVND(D(emp.insuranceSalary).gt(0) ? emp.insuranceSalary : emp.baseSalary)}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right num text-slate-700 whitespace-nowrap">
-                        {formatVND(totalAllow)}
-                      </td>
-                      <td className="px-3 py-2 text-center num font-medium text-slate-700">
-                        {emp.allocationWeight}
-                      </td>
-                      <td className="px-3 py-2 text-center">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleInsurance(emp)}
-                          title="Bấm để bật/tắt đóng BHXH bắt buộc cho nhân sự này"
-                          className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors ${
-                            emp.enableInsurance
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                              : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200'
-                          }`}
-                        >
-                          {emp.enableInsurance ? 'Đang bật' : 'Đã tắt'}
-                        </button>
-                      </td>
-                      <td className="px-3 py-2">
+
+                      {/* 7. Thuế TNCN / NPT */}
+                      <td className="px-2 py-2.5 space-y-1.5">
                         <select
                           value={emp.pitMode}
                           onChange={(e) =>
-                            void handleChangePitMode(emp, e.target.value as PayrollPitMode)
+                            patchEmployeeInline(emp, { pitMode: e.target.value as PayrollPitMode })
                           }
-                          className="h-7 px-2 rounded border border-slate-200 bg-white text-[11px] text-slate-800"
+                          className="w-full h-8 px-2 rounded-md border border-slate-300 bg-white text-xs text-slate-800"
                         >
-                          <option value="PROGRESSIVE">{PIT_LABELS.PROGRESSIVE}</option>
-                          <option value="FLAT_10">{PIT_LABELS.FLAT_10}</option>
-                          <option value="EXEMPT">{PIT_LABELS.EXEMPT}</option>
+                          <option value="PROGRESSIVE">{pitLabels.PROGRESSIVE}</option>
+                          <option value="FLAT_10">{pitLabels.FLAT_10}</option>
+                          <option value="EXEMPT">{pitLabels.EXEMPT}</option>
                         </select>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-slate-500">NPT:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={15}
+                            value={emp.dependents}
+                            onChange={(e) =>
+                              patchEmployeeInline(emp, {
+                                dependents: Math.max(0, Math.min(15, Number(e.target.value) || 0)),
+                              })
+                            }
+                            className="w-14 h-7 px-2 rounded-md border border-slate-200 bg-white text-xs num text-center text-slate-800"
+                          />
+                        </div>
                       </td>
-                      <td className="px-3 py-2 text-center num font-medium text-slate-700">
-                        {emp.dependents}
+
+                      {/* 8. Lương cơ bản / Lương đóng BHXH */}
+                      <td className="px-2 py-2.5 space-y-1.5">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={formatVND(emp.baseSalary)}
+                          onChange={(e) =>
+                            patchEmployeeInline(emp, { baseSalary: moneyClean(e.target.value) })
+                          }
+                          title="Lương cơ bản định mức (VNĐ/tháng)"
+                          className="w-full h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs num text-right font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
+                        />
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] text-slate-400 shrink-0">BH:</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            disabled={!emp.enableInsurance}
+                            value={formatVND(emp.insuranceSalary)}
+                            onChange={(e) =>
+                              patchEmployeeInline(emp, {
+                                insuranceSalary: moneyClean(e.target.value),
+                              })
+                            }
+                            title="Mức lương đóng BHXH riêng (có thể khác lương cơ bản)"
+                            placeholder="Mức BHXH"
+                            className="w-full h-7 px-2 rounded-md border border-slate-200 bg-slate-50/70 text-[11px] num text-right text-slate-700 focus:outline-none focus:border-blue-600 focus:bg-white disabled:opacity-45"
+                          />
+                        </div>
                       </td>
-                      <td className="px-3 py-2 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+
+                      {/* 9. PC Ăn trưa */}
+                      <td className="px-2 py-2.5">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={formatVND(emp.lunchAllowance)}
+                          onChange={(e) =>
+                            patchEmployeeInline(emp, { lunchAllowance: moneyClean(e.target.value) })
+                          }
+                          className="w-full h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs num text-right text-slate-800 focus:outline-none focus:border-blue-600"
+                        />
+                      </td>
+
+                      {/* 10. PC ĐT / TP / Xăng */}
+                      <td className="px-2 py-2.5 space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-slate-500 w-7 shrink-0">ĐT:</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={formatVND(emp.phoneAllowance)}
+                            onChange={(e) =>
+                              patchEmployeeInline(emp, {
+                                phoneAllowance: moneyClean(e.target.value),
+                              })
+                            }
+                            className="w-full h-6 px-2 rounded border border-slate-200 bg-white text-[11px] num text-right text-slate-800 focus:outline-none focus:border-blue-600"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-slate-500 w-7 shrink-0" title="Phụ cấp trang phục (miễn thuế đến 5tr/năm)">
+                            TP:
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={formatVND(emp.uniformAllowance ?? '0')}
+                            onChange={(e) =>
+                              patchEmployeeInline(emp, {
+                                uniformAllowance: moneyClean(e.target.value),
+                              })
+                            }
+                            className="w-full h-6 px-2 rounded border border-slate-200 bg-white text-[11px] num text-right text-slate-800 focus:outline-none focus:border-blue-600"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-slate-500 w-7 shrink-0">Xăng:</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={formatVND(emp.transportAllowance)}
+                            onChange={(e) =>
+                              patchEmployeeInline(emp, {
+                                transportAllowance: moneyClean(e.target.value),
+                              })
+                            }
+                            className="w-full h-6 px-2 rounded border border-slate-200 bg-white text-[11px] num text-right text-slate-800 focus:outline-none focus:border-blue-600"
+                          />
+                        </div>
+                      </td>
+
+                      {/* 11. Chi tiết / Xóa */}
+                      <td className="px-2 py-2.5 text-center">
+                        <div className="flex flex-col items-center gap-1.5 pt-0.5">
                           <button
                             type="button"
                             onClick={() => setEditing({ ...emp })}
-                            className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
-                            title="Chỉnh sửa hồ sơ"
+                            title="Mở hồ sơ chi tiết (Ngân hàng, Hợp đồng, PC chức vụ, Cam kết 08...)"
+                            className="p-1.5 rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => void onDeleteEmployee(emp.id)}
-                            className="p-1.5 rounded border border-slate-200 text-red-600 hover:bg-red-50"
                             title="Xóa nhân sự"
+                            className="p-1.5 rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -394,10 +620,10 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Add / Edit Employee Modal */}
+      {/* Full Details Modal (Bank account, exact dates, Contract Type, Position/Other allowances, Cam kết 08) */}
       {editing && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
@@ -410,7 +636,7 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
           >
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">
-                Hồ sơ cá nhân &amp; Thông số lương — {editing.fullName || 'Nhân sự mới'}
+                Chi tiết mở rộng nhân sự — {editing.fullName || editing.code}
               </h3>
               <button
                 type="button"
@@ -422,302 +648,134 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-              {/* Personal Info */}
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
-                  1. Thông tin cá nhân &amp; Hợp đồng
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <label className="space-y-1">
-                    <span className="text-slate-700 font-medium block">Mã nhân viên</span>
-                    <input
-                      type="text"
-                      value={editing.code}
-                      onChange={(e) => setEditing({ ...editing, code: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="sm:col-span-2 space-y-1">
-                    <span className="text-slate-700 font-medium block">Họ và tên (*)</span>
-                    <input
-                      type="text"
-                      required
-                      value={editing.fullName}
-                      onChange={(e) => setEditing({ ...editing, fullName: e.target.value })}
-                      placeholder="VD: Nguyễn Văn An"
-                      className="w-full h-8 px-2.5 rounded border border-slate-300"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Số CCCD/CMND</span>
-                    <input
-                      type="text"
-                      value={editing.cccd}
-                      onChange={(e) => setEditing({ ...editing, cccd: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">MST cá nhân</span>
-                    <input
-                      type="text"
-                      value={editing.taxCode}
-                      onChange={(e) => setEditing({ ...editing, taxCode: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Ngày sinh</span>
-                    <input
-                      type="date"
-                      value={editing.birthDate}
-                      onChange={(e) => setEditing({ ...editing, birthDate: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Chức danh</span>
-                    <input
-                      type="text"
-                      value={editing.position}
-                      onChange={(e) => setEditing({ ...editing, position: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Phòng ban</span>
-                    <input
-                      type="text"
-                      value={editing.department}
-                      onChange={(e) => setEditing({ ...editing, department: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Loại hợp đồng</span>
-                    <select
-                      value={editing.contractType}
-                      onChange={(e) =>
-                        setEditing({ ...editing, contractType: e.target.value as PayrollContractType })
-                      }
-                      className="w-full h-8 px-2 rounded border border-slate-300 bg-white"
-                    >
-                      <option value="LONG_TERM">Hợp đồng ≥ 3 tháng</option>
-                      <option value="SHORT_TERM">Hợp đồng &lt; 3 tháng / Thời vụ</option>
-                      <option value="PROBATION">Thử việc</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Ngày vào làm</span>
-                    <input
-                      type="date"
-                      value={editing.startDate}
-                      onChange={(e) => setEditing({ ...editing, startDate: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Ngày nghỉ việc (bỏ trống nếu đang làm)</span>
-                    <input
-                      type="date"
-                      value={editing.endDate}
-                      onChange={(e) => setEditing({ ...editing, endDate: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Ngân hàng / Số tài khoản</span>
-                    <div className="flex gap-1.5">
-                      <input
-                        type="text"
-                        placeholder="Bank"
-                        value={editing.bankName}
-                        onChange={(e) => setEditing({ ...editing, bankName: e.target.value })}
-                        className="w-24 h-8 px-2 rounded border border-slate-300"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Số TK"
-                        value={editing.bankAccount}
-                        onChange={(e) => setEditing({ ...editing, bankAccount: e.target.value })}
-                        className="flex-1 h-8 px-2 rounded border border-slate-300 num"
-                      />
-                    </div>
-                  </label>
-                </div>
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-700 font-medium block">Loại hợp đồng</span>
+                  <select
+                    value={editing.contractType}
+                    onChange={(e) =>
+                      setEditing({ ...editing, contractType: e.target.value as PayrollContractType })
+                    }
+                    className="w-full h-8 px-2 rounded border border-slate-300 bg-white"
+                  >
+                    <option value="LONG_TERM">Hợp đồng ≥ 3 tháng</option>
+                    <option value="SHORT_TERM">Hợp đồng &lt; 3 tháng / Thời vụ</option>
+                    <option value="PROBATION">Thử việc</option>
+                  </select>
+                </label>
 
-              {/* Salary & Allowances */}
-              <div className="pt-3 border-t border-slate-100">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
-                  2. Lương định mức, Phụ cấp &amp; Hệ số phân bổ
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <label className="space-y-1">
-                    <span className="text-slate-700 font-medium block">Lương cơ bản (VNĐ)</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatVND(editing.baseSalary)}
-                      onChange={(e) =>
-                        setEditing({ ...editing, baseSalary: moneyClean(e.target.value) })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num font-semibold"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Lương đóng BHXH (VNĐ)</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatVND(editing.insuranceSalary)}
-                      onChange={(e) =>
-                        setEditing({ ...editing, insuranceSalary: moneyClean(e.target.value) })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Hệ số phân bổ quỹ</span>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min="0.1"
-                      max="10"
-                      value={editing.allocationWeight}
-                      onChange={(e) => setEditing({ ...editing, allocationWeight: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">PC Ăn trưa (miễn thuế)</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatVND(editing.lunchAllowance)}
-                      onChange={(e) =>
-                        setEditing({ ...editing, lunchAllowance: moneyClean(e.target.value) })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">PC Điện thoại (miễn thuế)</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatVND(editing.phoneAllowance)}
-                      onChange={(e) =>
-                        setEditing({ ...editing, phoneAllowance: moneyClean(e.target.value) })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">PC Xăng xe</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatVND(editing.transportAllowance)}
-                      onChange={(e) =>
-                        setEditing({ ...editing, transportAllowance: moneyClean(e.target.value) })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">PC Chức vụ</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatVND(editing.positionAllowance)}
-                      onChange={(e) =>
-                        setEditing({ ...editing, positionAllowance: moneyClean(e.target.value) })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Phụ cấp khác</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatVND(editing.otherAllowance)}
-                      onChange={(e) =>
-                        setEditing({ ...editing, otherAllowance: moneyClean(e.target.value) })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-                </div>
-              </div>
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Ngày vào làm (chi tiết)</span>
+                  <input
+                    type="date"
+                    value={editing.startDate}
+                    onChange={(e) => setEditing({ ...editing, startDate: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num"
+                  />
+                </label>
 
-              {/* BHXH & PIT toggles */}
-              <div className="pt-3 border-t border-slate-100">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
-                  3. Cơ chế BHXH &amp; Thuế TNCN riêng cho nhân sự này
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-                  <label className="flex items-center gap-2 p-2.5 rounded border border-slate-200 bg-slate-50 cursor-pointer">
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Ngày nghỉ việc (bỏ trống nếu đang làm)</span>
+                  <input
+                    type="date"
+                    value={editing.endDate}
+                    onChange={(e) => setEditing({ ...editing, endDate: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Ngày sinh</span>
+                  <input
+                    type="date"
+                    value={editing.birthDate}
+                    onChange={(e) => setEditing({ ...editing, birthDate: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Tên ngân hàng</span>
+                  <input
+                    type="text"
+                    value={editing.bankName}
+                    onChange={(e) => setEditing({ ...editing, bankName: e.target.value })}
+                    placeholder="VD: Vietcombank"
+                    className="w-full h-8 px-2.5 rounded border border-slate-300"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Số tài khoản nhận lương</span>
+                  <input
+                    type="text"
+                    value={editing.bankAccount}
+                    onChange={(e) => setEditing({ ...editing, bankAccount: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">PC Chức vụ (VNĐ/tháng)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editing.positionAllowance)}
+                    onChange={(e) =>
+                      setEditing({ ...editing, positionAllowance: moneyClean(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Phụ cấp khác (VNĐ/tháng)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editing.otherAllowance)}
+                    onChange={(e) =>
+                      setEditing({ ...editing, otherAllowance: moneyClean(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Địa chỉ</span>
+                  <input
+                    type="text"
+                    value={editing.address}
+                    onChange={(e) => setEditing({ ...editing, address: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300"
+                  />
+                </label>
+
+                <label className="sm:col-span-3 space-y-1">
+                  <span className="text-slate-700 block">Ghi chú</span>
+                  <input
+                    type="text"
+                    value={editing.note}
+                    onChange={(e) => setEditing({ ...editing, note: e.target.value })}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300"
+                  />
+                </label>
+
+                {editing.pitMode === 'FLAT_10' && (
+                  <label className="sm:col-span-3 inline-flex items-center gap-2 cursor-pointer pt-1">
                     <input
                       type="checkbox"
-                      checked={editing.enableInsurance}
+                      checked={editing.commitment08}
                       onChange={(e) =>
-                        setEditing({ ...editing, enableInsurance: e.target.checked })
+                        setEditing({ ...editing, commitment08: e.target.checked })
                       }
                       className="rounded border-slate-300 text-slate-900"
                     />
-                    <span className="font-medium text-slate-800">Tham gia đóng BHXH bắt buộc</span>
+                    <span className="text-slate-700 font-medium">
+                      Nhân sự đã nộp Cam kết 08/CK-TNCN (tạm không khấu trừ 10%)
+                    </span>
                   </label>
-
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Chế độ tính Thuế TNCN</span>
-                    <select
-                      value={editing.pitMode}
-                      onChange={(e) =>
-                        setEditing({ ...editing, pitMode: e.target.value as PayrollPitMode })
-                      }
-                      className="w-full h-8 px-2 rounded border border-slate-300 bg-white"
-                    >
-                      <option value="PROGRESSIVE">Biểu lũy tiến từng phần (7 bậc)</option>
-                      <option value="FLAT_10">Khấu trừ 10% tại nguồn</option>
-                      <option value="EXEMPT">Tắt / Miễn thuế TNCN</option>
-                    </select>
-                  </label>
-
-                  <label className="space-y-1">
-                    <span className="text-slate-700 block">Số người phụ thuộc (NPT)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={15}
-                      value={editing.dependents}
-                      onChange={(e) =>
-                        setEditing({
-                          ...editing,
-                          dependents: Math.max(0, Math.min(15, Number(e.target.value) || 0)),
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded border border-slate-300 num"
-                    />
-                  </label>
-
-                  {editing.pitMode === 'FLAT_10' && (
-                    <label className="sm:col-span-3 inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editing.commitment08}
-                        onChange={(e) =>
-                          setEditing({ ...editing, commitment08: e.target.checked })
-                        }
-                        className="rounded border-slate-300 text-slate-900"
-                      />
-                      <span className="text-slate-700">
-                        Nhân sự đã nộp Cam kết 08/CK-TNCN (tạm không khấu trừ 10%)
-                      </span>
-                    </label>
-                  )}
-                </div>
+                )}
               </div>
             </div>
 
@@ -733,7 +791,7 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                 type="submit"
                 className="h-8 px-4 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
               >
-                Lưu hồ sơ nhân sự
+                Lưu chi tiết
               </button>
             </div>
           </form>
@@ -777,7 +835,7 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                     <th className="px-2.5 py-2 text-left">Họ và tên</th>
                     <th className="px-2.5 py-2 text-left">Chức danh</th>
                     <th className="px-2.5 py-2 text-right">Lương CB</th>
-                    <th className="px-2.5 py-2 text-center">BHXH</th>
+                    <th className="px-2.5 py-2 text-right">Lương BHXH</th>
                     <th className="px-2.5 py-2 text-left">Thuế TNCN</th>
                     <th className="px-2.5 py-2 text-left">Cảnh báo / Lỗi</th>
                   </tr>
@@ -804,10 +862,10 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                       <td className="px-2.5 py-1.5 font-medium text-slate-900">{r.employee.fullName}</td>
                       <td className="px-2.5 py-1.5 text-slate-600">{r.employee.position}</td>
                       <td className="px-2.5 py-1.5 text-right num">{formatVND(r.employee.baseSalary)}</td>
-                      <td className="px-2.5 py-1.5 text-center">
-                        {r.employee.enableInsurance ? 'Có' : 'Không'}
+                      <td className="px-2.5 py-1.5 text-right num">
+                        {r.employee.enableInsurance ? formatVND(r.employee.insuranceSalary) : 'Không'}
                       </td>
-                      <td className="px-2.5 py-1.5">{PIT_LABELS[r.employee.pitMode]}</td>
+                      <td className="px-2.5 py-1.5">{pitLabels[r.employee.pitMode]}</td>
                       <td className="px-2.5 py-1.5 text-[11px]">
                         {r.errors.length > 0 ? (
                           <span className="text-red-700 font-medium">{r.errors.join('; ')}</span>

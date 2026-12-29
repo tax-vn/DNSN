@@ -12,8 +12,12 @@ import {
   PayrollMonthRecord,
   PayrollWorkSchedule,
   PayrollYearPlan,
+  PitTariffMode,
 } from '../../types/payroll';
-import { computeAnnualTotals } from '../../engines/payrollEngine';
+import {
+  computeAnnualTotals,
+  resolveEffectivePitTariff,
+} from '../../engines/payrollEngine';
 import { getVietnamHolidaysForYear } from '../../engines/vietnamHolidays';
 import { D, formatVND } from '../../utils/decimal';
 
@@ -77,10 +81,16 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
     updatePlan({
       pitSettings: {
         ...yearPlan.pitSettings,
+        pitPolicyAutoSynced: true,
         ...patch,
       },
     });
   };
+
+  const effectiveTariff = resolveEffectivePitTariff(
+    yearPlan.year,
+    yearPlan.pitSettings.tariffMode
+  );
 
   const updateMonthWeight = (month: number, val: number) => {
     const safeVal = Number.isFinite(val) && val >= 0 ? val : 1;
@@ -321,7 +331,7 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
 
         {/* Right: Statutory BHXH & PIT Rates */}
         <section className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
-          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4 text-slate-500" />
               <h2 className="text-sm font-semibold text-slate-900">
@@ -332,23 +342,77 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  updatePit({ personalDeduction: '11000000', dependentDeduction: '4400000' })
+                  updatePit({
+                    tariffMode: yearPlan.year <= 2025 ? 'AUTO' : 'TIER_7',
+                    personalDeduction: '11000000',
+                    dependentDeduction: '4400000',
+                  })
                 }
-                className="h-6 px-2 rounded border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
-                title="Áp dụng mức giảm trừ 11 triệu / 4,4 triệu (Nghị quyết 954)"
+                className={`h-6 px-2 rounded border text-[10px] font-medium transition-colors ${
+                  effectiveTariff === 'TIER_7' &&
+                  yearPlan.pitSettings.personalDeduction === '11000000'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+                title="Áp dụng mức ≤2025: Biểu 7 bậc, giảm trừ 11 triệu / 4,4 triệu (NQ 954)"
               >
-                Mức 11tr / 4,4tr
+                ≤2025: 7 bậc · 11tr/4,4tr
               </button>
               <button
                 type="button"
                 onClick={() =>
-                  updatePit({ personalDeduction: '15500000', dependentDeduction: '6200000' })
+                  updatePit({
+                    tariffMode: yearPlan.year >= 2026 ? 'AUTO' : 'TIER_5',
+                    personalDeduction: '15500000',
+                    dependentDeduction: '6200000',
+                  })
                 }
-                className="h-6 px-2 rounded border border-blue-200 bg-blue-50 text-[10px] font-medium text-blue-800 hover:bg-blue-100"
-                title="Áp dụng mức giảm trừ mới 15,5 triệu / 6,2 triệu (từ 2026)"
+                className={`h-6 px-2 rounded border text-[10px] font-medium transition-colors ${
+                  effectiveTariff === 'TIER_5' &&
+                  yearPlan.pitSettings.personalDeduction === '15500000'
+                    ? 'border-blue-700 bg-blue-700 text-white'
+                    : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                }`}
+                title="Áp dụng mức từ 2026: Biểu 5 bậc (5%–35%), giảm trừ 15,5 triệu / 6,2 triệu"
               >
-                Mức 15,5tr / 6,2tr
+                2026+: 5 bậc · 15,5tr/6,2tr
               </button>
+            </div>
+          </div>
+
+          <div className="rounded-md border border-slate-200 bg-slate-50/80 px-2.5 py-2 space-y-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-slate-700">Biểu thuế lũy tiến áp dụng</span>
+              <select
+                value={yearPlan.pitSettings.tariffMode ?? 'AUTO'}
+                onChange={(e) => {
+                  const nextMode = e.target.value as PitTariffMode;
+                  const nextTariff = resolveEffectivePitTariff(yearPlan.year, nextMode);
+                  updatePit({
+                    tariffMode: nextMode,
+                    personalDeduction: nextTariff === 'TIER_5' ? '15500000' : '11000000',
+                    dependentDeduction: nextTariff === 'TIER_5' ? '6200000' : '4400000',
+                  });
+                }}
+                className="h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-800"
+              >
+                <option value="AUTO">
+                  Tự động theo năm ({yearPlan.year >= 2026 ? '5 bậc' : '7 bậc'})
+                </option>
+                <option value="TIER_5">Biểu 5 bậc (Luật 2026+)</option>
+                <option value="TIER_7">Biểu 7 bậc (≤ 2025)</option>
+              </select>
+            </div>
+            <div className="text-[10px] text-slate-600 leading-relaxed">
+              {effectiveTariff === 'TIER_5' ? (
+                <>
+                  Đang dùng <strong className="text-blue-800">Biểu 5 bậc (2026+)</strong>: ≤10tr (5%) · 10–30tr (10%) · 30–60tr (20%) · 60–100tr (30%) · &gt;100tr (35%).
+                </>
+              ) : (
+                <>
+                  Đang dùng <strong className="text-slate-900">Biểu 7 bậc (≤2025)</strong>: ≤5tr (5%) · 5–10tr (10%) · 10–18tr (15%) · 18–32tr (20%) · 32–52tr (25%) · 52–80tr (30%) · &gt;80tr (35%).
+                </>
+              )}
             </div>
           </div>
 

@@ -8,7 +8,7 @@ import {
   PayrollPitMode,
   PayrollYearPlan,
 } from '../types/payroll';
-import { computeAnnualTotals } from '../engines/payrollEngine';
+import { computeAnnualTotals, resolveEffectivePitTariff } from '../engines/payrollEngine';
 import { getDaysInMonth } from '../engines/vietnamHolidays';
 import { D, parseLocaleDecimal } from './decimal';
 import { createId, normalizeMatchKey, normalizeSpaces, parseVietnameseDate } from './normalize';
@@ -108,6 +108,7 @@ export function downloadEmployeeTemplateExcel(): void {
     'Hệ số phân bổ',
     'PC Ăn trưa',
     'PC Điện thoại',
+    'PC Trang phục',
     'PC Xăng xe',
     'PC Chức vụ',
     'PC Khác',
@@ -139,7 +140,8 @@ export function downloadEmployeeTemplateExcel(): void {
       1.3,
       730000,
       500000,
-      500000,
+      400000,
+      300000,
       2000000,
       0,
       'Có',
@@ -168,6 +170,7 @@ export function downloadEmployeeTemplateExcel(): void {
       1.0,
       730000,
       300000,
+      400000,
       300000,
       500000,
       0,
@@ -197,7 +200,8 @@ export function downloadEmployeeTemplateExcel(): void {
       0.9,
       730000,
       200000,
-      500000,
+      400000,
+      300000,
       0,
       0,
       'Có',
@@ -225,6 +229,7 @@ export function downloadEmployeeTemplateExcel(): void {
       0,
       0.7,
       730000,
+      0,
       0,
       300000,
       0,
@@ -289,6 +294,7 @@ export async function parseEmployeeExcelFile(
   const idxWeight = findColumnIndex(headerNorm, ['he so', 'trong so']);
   const idxLunch = findColumnIndex(headerNorm, ['an trua', 'tien an', 'com trua']);
   const idxPhone = findColumnIndex(headerNorm, ['dien thoai']);
+  const idxUniform = findColumnIndex(headerNorm, ['trang phuc', 'dong phuc']);
   const idxTrans = findColumnIndex(headerNorm, ['xang xe', 'di lai']);
   const idxPosAll = findColumnIndex(headerNorm, ['pc chuc vu', 'phu cap chuc vu']);
   const idxOtherAll = findColumnIndex(headerNorm, ['pc khac', 'phu cap khac']);
@@ -374,6 +380,7 @@ export async function parseEmployeeExcelFile(
       allocationWeight: parseWeight(getCell(idxWeight)),
       lunchAllowance: parseMoney(getCell(idxLunch)),
       phoneAllowance: parseMoney(getCell(idxPhone)),
+      uniformAllowance: parseMoney(getCell(idxUniform)),
       transportAllowance: parseMoney(getCell(idxTrans)),
       positionAllowance: parseMoney(getCell(idxPosAll)),
       otherAllowance: parseMoney(getCell(idxOtherAll)),
@@ -542,6 +549,7 @@ export function exportPayroll12MonthsExcel(params: {
         'Phân bổ / KPI',
         'Thưởng thêm',
         'Tổng thu nhập (Gross)',
+        'Lương đóng BHXH',
         'BHXH NLĐ',
         'Giảm trừ GC',
         'Thu nhập tính thuế',
@@ -570,6 +578,7 @@ export function exportPayroll12MonthsExcel(params: {
         toNum(r.allocatedAdjustment),
         toNum(r.manualBonus),
         toNum(r.grossIncome),
+        toNum(r.insuranceBase),
         toNum(r.empTotalInsurance),
         toNum(r.personalDeduction) + toNum(r.dependentDeduction),
         toNum(r.assessableIncome),
@@ -598,6 +607,7 @@ export function exportPayroll12MonthsExcel(params: {
       m.rows.reduce((s, r) => s + toNum(r.allocatedAdjustment), 0),
       m.rows.reduce((s, r) => s + toNum(r.manualBonus), 0),
       m.rows.reduce((s, r) => s + toNum(r.grossIncome), 0),
+      m.rows.reduce((s, r) => s + toNum(r.insuranceBase), 0),
       m.rows.reduce((s, r) => s + toNum(r.empTotalInsurance), 0),
       m.rows.reduce((s, r) => s + toNum(r.personalDeduction) + toNum(r.dependentDeduction), 0),
       m.rows.reduce((s, r) => s + toNum(r.assessableIncome), 0),
@@ -625,6 +635,7 @@ export function exportPayroll12MonthsExcel(params: {
       { wch: 15 },
       { wch: 14 },
       { wch: 17 },
+      { wch: 15 },
       { wch: 14 },
       { wch: 15 },
       { wch: 16 },
@@ -710,10 +721,16 @@ function appendForm05SheetsToWorkbook(
   yearPlan: PayrollYearPlan,
   qttSummary: Form05QttSummary
 ): void {
+  const tierLabel =
+    resolveEffectivePitTariff(yearPlan.year, yearPlan.pitSettings.tariffMode) === 'TIER_5'
+      ? '5 BẬC'
+      : '7 BẬC';
   const bk051Header = [
     [company.name.toUpperCase()],
     [`MST: ${company.mst || '—'}`],
-    [`BẢNG KÊ CHI TIẾT CÁ NHÂN THUỘC DIỆN TÍNH THUẾ THEO BIỂU LŨY TIẾN TỪNG PHẦN (MẪU 05-1/BK-QTT-TNCN) - NĂM ${yearPlan.year}`],
+    [
+      `BẢNG KÊ CHI TIẾT CÁ NHÂN THUỘC DIỆN TÍNH THUẾ THEO BIỂU LŨY TIẾN ${tierLabel} (MẪU 05-1/BK-QTT-TNCN) - NĂM ${yearPlan.year}`,
+    ],
     [],
     [
       'STT',

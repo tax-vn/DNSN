@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, FileSpreadsheet, Printer } from 'lucide-react';
 import { Form05QttSummary, PayrollYearPlan } from '../../types/payroll';
+import { resolveEffectivePitTariff } from '../../engines/payrollEngine';
 import { D, formatVND } from '../../utils/decimal';
 
 interface PayrollQtt05TabProps {
@@ -18,6 +19,11 @@ export const PayrollQtt05Tab: React.FC<PayrollQtt05TabProps> = ({
 }) => {
   const [subTable, setSubTable] = useState<'05-1BK' | '05-2BK'>('05-1BK');
   const rows = subTable === '05-1BK' ? qttSummary.bk051Rows : qttSummary.bk052Rows;
+  const effectiveTariff = resolveEffectivePitTariff(
+    yearPlan.year,
+    yearPlan.pitSettings.tariffMode
+  );
+  const tierText = effectiveTariff === 'TIER_5' ? '5 bậc' : '7 bậc';
 
   return (
     <div className="space-y-4">
@@ -55,7 +61,7 @@ export const PayrollQtt05Tab: React.FC<PayrollQtt05TabProps> = ({
             {formatVND(qttSummary.totals.totalAnnualPitPayable)} đ
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            Mức GTGC: {formatVND(yearPlan.pitSettings.personalDeduction)} / {formatVND(yearPlan.pitSettings.dependentDeduction)}
+            Biểu {tierText} · GTGC: {formatVND(yearPlan.pitSettings.personalDeduction)} / {formatVND(yearPlan.pitSettings.dependentDeduction)}
           </div>
         </div>
       </div>
@@ -84,7 +90,7 @@ export const PayrollQtt05Tab: React.FC<PayrollQtt05TabProps> = ({
                 : 'bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100'
             }`}
           >
-            Bảng kê 05-1/BK-QTT-TNCN (Lũy tiến — {qttSummary.bk051Rows.length})
+            Bảng kê 05-1/BK-QTT-TNCN (Lũy tiến {tierText} — {qttSummary.bk051Rows.length})
           </button>
           <button
             type="button"

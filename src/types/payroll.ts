@@ -27,6 +27,7 @@ export interface PayrollEmployee {
   allocationWeight: string; // Decimal multiplier e.g. '1'
   lunchAllowance: string; // VND/month (exempt up to cap)
   phoneAllowance: string; // VND/month (exempt)
+  uniformAllowance?: string; // VND/month (PC Trang phục, exempt up to 5tr/year ~ 416.667/month)
   transportAllowance: string; // VND/month (taxable or policy allowance)
   positionAllowance: string; // VND/month (taxable)
   otherAllowance: string; // VND/month (taxable)
@@ -56,9 +57,13 @@ export interface PayrollInsuranceRates {
   apply14DayRule: boolean; // Khong dong BHXH neu nghi khong luong >= 14 ngay
 }
 
+export type PitTariffMode = 'AUTO' | 'TIER_7' | 'TIER_5';
+
 export interface PayrollPitSettings {
-  personalDeduction: string; // default 11000000 (editable e.g. 15500000 for 2026+)
-  dependentDeduction: string; // default 4400000 (editable e.g. 6200000 for 2026+)
+  tariffMode?: PitTariffMode; // default 'AUTO': <=2025 => 7 bậc, >=2026 => 5 bậc
+  pitPolicyAutoSynced?: boolean; // internal flag so legacy saved 2026 plans auto-upgrade once to 15.5tr/6.2tr
+  personalDeduction: string; // <=2025: 11000000, >=2026: 15500000
+  dependentDeduction: string; // <=2025: 4400000, >=2026: 6200000
   lunchExemptCap: string; // default 730000
   flat10Threshold: string; // default 2000000
   otMultiplier: number; // default 1.5
@@ -94,11 +99,16 @@ export interface EmployeeMonthTimesheet {
 
 export interface EmployeeMonthAdjustment {
   employeeId: string;
+  baseSalaryOverride?: string; // Monthly base salary override (manual or auto-scaled when budget < baseline)
+  manualBaseSalary?: boolean; // True when user explicitly edited this month's base salary
+  insuranceSalaryOverride?: string; // Monthly social insurance base salary override (independent per month)
+  enableInsuranceOverride?: boolean; // Optional per-month BHXH on/off override
+  allowanceScaleFactor?: number; // Optional proportional scale (0..1) if budget is lower than fixed allowances
   bonus: string; // Manual bonus / reward
   extraAllowanceTaxable: string;
   extraAllowanceExempt: string;
   otherDeduction: string; // Advance / union / penalty deduction from Net
-  allocatedOverride?: string; // If user manually edits allocated amount
+  allocatedOverride?: string; // Manual override for PB Quỹ/KPI (>= 0)
   note: string;
 }
 
@@ -121,13 +131,16 @@ export interface PayrollComputedRow {
   paidDays: number;
   otHours: number;
   baseSalaryRate: string;
+  isBaseSalaryOverridden?: boolean;
+  isInsuranceSalaryOverridden?: boolean;
+  configuredInsuranceSalary: string; // Raw monthly insurance salary before statutory cap
   workSalary: string;
   otSalary: string;
   lunchAllowanceAmount: string;
   phoneAllowanceAmount: string;
   taxableAllowances: string;
   exemptAllowances: string;
-  allocatedAdjustment: string; // Auto-balanced budget adjustment (KPI/efficiency allowance)
+  allocatedAdjustment: string; // Auto-balanced KPI/budget adjustment (always >= 0)
   manualBonus: string;
   grossIncome: string;
   insuranceBase: string;

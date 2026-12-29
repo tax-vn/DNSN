@@ -9,6 +9,7 @@ import {
   PayrollEmployee,
   PayrollMonthRecord,
   PayrollYearPlan,
+  PitTariffMode,
 } from '../types/payroll';
 import { add, D, div, mul, roundVND, sub, toStr } from '../utils/decimal';
 import {
@@ -18,8 +19,53 @@ import {
   isEmployeeActiveInMonth,
 } from './vietnamHolidays';
 
+export interface PitRegimeDefaults {
+  tariff: 'TIER_5' | 'TIER_7';
+  bracketCount: 5 | 7;
+  personalDeduction: string;
+  dependentDeduction: string;
+  shortLabel: string;
+  summaryText: string;
+}
+
+/**
+ * Official Vietnam PIT statutory defaults by tax year:
+ * - <= 2025: 7-tier progressive tariff, GTGC 11.000.000 / 4.400.000 (NQ 954/2020)
+ * - >= 2026: 5-tier progressive tariff (5% - 10% - 20% - 30% - 35%), GTGC 15.500.000 / 6.200.000
+ */
+export function getDefaultPitRegimeForYear(year: number): PitRegimeDefaults {
+  if (year >= 2026) {
+    return {
+      tariff: 'TIER_5',
+      bracketCount: 5,
+      personalDeduction: '15500000',
+      dependentDeduction: '6200000',
+      shortLabel: 'Lũy tiến 5 bậc',
+      summaryText: 'Biểu 5 bậc (5%–10%–20%–30%–35%), GTGC 15,5tr / 6,2tr (từ 2026)',
+    };
+  }
+  return {
+    tariff: 'TIER_7',
+    bracketCount: 7,
+    personalDeduction: '11000000',
+    dependentDeduction: '4400000',
+    shortLabel: 'Lũy tiến 7 bậc',
+    summaryText: 'Biểu 7 bậc (5%–10%–15%–20%–25%–30%–35%), GTGC 11tr / 4,4tr (≤ 2025)',
+  };
+}
+
+export function resolveEffectivePitTariff(
+  year: number,
+  tariffMode?: PitTariffMode
+): 'TIER_5' | 'TIER_7' {
+  if (tariffMode === 'TIER_5') return 'TIER_5';
+  if (tariffMode === 'TIER_7') return 'TIER_7';
+  return year >= 2026 ? 'TIER_5' : 'TIER_7';
+}
+
 export function createDefaultYearPlan(companyId: string, year: number): PayrollYearPlan {
   const now = new Date().toISOString();
+  const pitRegime = getDefaultPitRegimeForYear(year);
   const monthWeights: Record<number, number> = {};
   for (let m = 1; m <= 12; m++) {
     monthWeights[m] = 1;
@@ -51,8 +97,10 @@ export function createDefaultYearPlan(companyId: string, year: number): PayrollY
       apply14DayRule: true,
     },
     pitSettings: {
-      personalDeduction: '11000000',
-      dependentDeduction: '4400000',
+      tariffMode: 'AUTO',
+      pitPolicyAutoSynced: true,
+      personalDeduction: pitRegime.personalDeduction,
+      dependentDeduction: pitRegime.dependentDeduction,
       lunchExemptCap: '730000',
       flat10Threshold: '2000000',
       otMultiplier: 1.5,
@@ -113,21 +161,35 @@ export function summarizeAttendance(
 }
 
 /**
- * Standard Vietnam 7-tier progressive monthly Personal Income Tax (Biểu lũy tiến từng phần).
+ * Vietnam progressive monthly Personal Income Tax (Biểu lũy tiến từng phần):
+ * - TIER_7 (<= 2025): 5tr(5%), 10tr(10%), 18tr(15%), 32tr(20%), 52tr(25%), 80tr(30%), >80tr(35%)
+ * - TIER_5 (>= 2026): 10tr(5%), 30tr(10%), 60tr(20%), 100tr(30%), >100tr(35%)
  */
-export function calculateMonthlyProgressivePit(assessableIncomeInput: Decimal | string | number): Decimal {
+export function calculateMonthlyProgressivePit(
+  assessableIncomeInput: Decimal | string | number,
+  tariff: 'TIER_5' | 'TIER_7' = 'TIER_5'
+): Decimal {
   const income = D(assessableIncomeInput);
   if (income.lte(0)) return new Decimal(0);
 
-  const brackets: { limit: number; rate: number }[] = [
-    { limit: 5_000_000, rate: 0.05 },
-    { limit: 10_000_000, rate: 0.1 },
-    { limit: 18_000_000, rate: 0.15 },
-    { limit: 32_000_000, rate: 0.2 },
-    { limit: 52_000_000, rate: 0.25 },
-    { limit: 80_000_000, rate: 0.3 },
-    { limit: Number.POSITIVE_INFINITY, rate: 0.35 },
-  ];
+  const brackets: { limit: number; rate: number }[] =
+    tariff === 'TIER_5'
+      ? [
+          { limit: 10_000_000, rate: 0.05 },
+          { limit: 30_000_000, rate: 0.1 },
+          { limit: 60_000_000, rate: 0.2 },
+          { limit: 100_000_000, rate: 0.3 },
+          { limit: Number.POSITIVE_INFINITY, rate: 0.35 },
+        ]
+      : [
+          { limit: 5_000_000, rate: 0.05 },
+          { limit: 10_000_000, rate: 0.1 },
+          { limit: 18_000_000, rate: 0.15 },
+          { limit: 32_000_000, rate: 0.2 },
+          { limit: 52_000_000, rate: 0.25 },
+          { limit: 80_000_000, rate: 0.3 },
+          { limit: Number.POSITIVE_INFINITY, rate: 0.35 },
+        ];
 
   let prevLimit = 0;
   let tax = new Decimal(0);
@@ -147,20 +209,19 @@ export function calculateMonthlyProgressivePit(assessableIncomeInput: Decimal | 
 /**
  * Annual progressive PIT calculation (monthly bracket thresholds x 12) for Form 05/QTT-TNCN.
  */
-export function calculateAnnualProgressivePit(annualAssessableInput: Decimal | string | number): Decimal {
+export function calculateAnnualProgressivePit(
+  annualAssessableInput: Decimal | string | number,
+  tariff: 'TIER_5' | 'TIER_7' = 'TIER_5'
+): Decimal {
   const annual = D(annualAssessableInput);
   if (annual.lte(0)) return new Decimal(0);
   const monthlyAvg = annual.dividedBy(12);
-  return roundVND(calculateMonthlyProgressivePit(monthlyAvg).times(12));
-}
-
-function roundToUnit(val: Decimal, roundUnit: number): Decimal {
-  if (!roundUnit || roundUnit <= 1) return roundVND(val);
-  return val.dividedBy(roundUnit).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).times(roundUnit);
+  return roundVND(calculateMonthlyProgressivePit(monthlyAvg, tariff).times(12));
 }
 
 /**
  * Computes a single employee's monthly payroll row given attendance, adjustments, year plan, and optional allocated adjustment.
+ * Supports independent per-month baseSalaryOverride, insuranceSalaryOverride, and enableInsuranceOverride.
  */
 export function computeEmployeeMonthRow(params: {
   employee: PayrollEmployee;
@@ -176,7 +237,10 @@ export function computeEmployeeMonthRow(params: {
 
   const safeStdDays = standardDays > 0 ? standardDays : 26;
   const payRatio = div(att.paidDays, safeStdDays);
-  const baseSalaryRate = D(employee.baseSalary);
+
+  const hasBaseOverride =
+    adj.baseSalaryOverride !== undefined && adj.baseSalaryOverride !== '';
+  const baseSalaryRate = hasBaseOverride ? D(adj.baseSalaryOverride) : D(employee.baseSalary);
   const workSalary = roundVND(mul(baseSalaryRate, payRatio));
 
   // Overtime salary: hourly rate = baseSalary / (standardDays * 8)
@@ -189,12 +253,17 @@ export function computeEmployeeMonthRow(params: {
       ? roundVND(mul(otSalary, (otMultiplier - 1) / otMultiplier))
       : new Decimal(0);
 
-  const allowanceFactor = yearPlan.prorateAllowancesByDays ? Decimal.min(D(1), payRatio) : D(1);
+  const baseAllowanceFactor = yearPlan.prorateAllowancesByDays ? Decimal.min(D(1), payRatio) : D(1);
+  const budgetAllowanceScale =
+    adj.allowanceScaleFactor !== undefined && Number.isFinite(adj.allowanceScaleFactor)
+      ? Decimal.max(D(0), Decimal.min(D(1), D(adj.allowanceScaleFactor)))
+      : D(1);
   const hasAnyPaidDays = att.paidDays > 0;
-  const effectiveFactor = hasAnyPaidDays ? allowanceFactor : D(0);
+  const effectiveFactor = hasAnyPaidDays ? baseAllowanceFactor.times(budgetAllowanceScale) : D(0);
 
   const lunchAmount = roundVND(mul(D(employee.lunchAllowance), effectiveFactor));
   const phoneAmount = roundVND(mul(D(employee.phoneAllowance), effectiveFactor));
+  const uniformAmount = roundVND(mul(D(employee.uniformAllowance ?? '0'), effectiveFactor));
   const transportAmount = roundVND(mul(D(employee.transportAllowance), effectiveFactor));
   const positionAmount = roundVND(mul(D(employee.positionAllowance), effectiveFactor));
   const otherAllowanceAmount = roundVND(mul(D(employee.otherAllowance), effectiveFactor));
@@ -203,22 +272,27 @@ export function computeEmployeeMonthRow(params: {
   const extraExempt = roundVND(D(adj.extraAllowanceExempt));
   const manualBonus = roundVND(D(adj.bonus));
 
-  const allocatedAdj = roundVND(
-    D(
-      adj.allocatedOverride !== undefined && adj.allocatedOverride !== ''
-        ? adj.allocatedOverride
-        : params.allocatedAdjustment ?? '0'
-    )
-  );
+  const rawAllocated =
+    adj.allocatedOverride !== undefined && adj.allocatedOverride !== ''
+      ? D(adj.allocatedOverride)
+      : D(params.allocatedAdjustment ?? '0');
+  const allocatedAdj = roundVND(Decimal.max(D(0), rawAllocated));
 
-  // Exempt allowances: lunch up to cap + phone + extra exempt + OT exempt premium
+  // Exempt allowances: lunch up to cap + phone + uniform up to 5tr/year (~416.667/month) + extra exempt + OT exempt premium
   const lunchCap = D(yearPlan.pitSettings.lunchExemptCap || '730000');
   const lunchExempt = Decimal.min(lunchAmount, lunchCap);
   const lunchTaxable = Decimal.max(D(0), lunchAmount.minus(lunchCap));
 
-  const exemptAllowances = add(add(add(lunchExempt, phoneAmount), extraExempt), otExemptPortion);
+  const uniformCap = D('416667'); // 5.000.000 / 12 tháng
+  const uniformExempt = Decimal.min(uniformAmount, uniformCap);
+  const uniformTaxable = Decimal.max(D(0), uniformAmount.minus(uniformCap));
+
+  const exemptAllowances = add(
+    add(add(add(lunchExempt, phoneAmount), uniformExempt), extraExempt),
+    otExemptPortion
+  );
   const taxableAllowances = add(
-    add(add(add(lunchTaxable, transportAmount), positionAmount), otherAllowanceAmount),
+    add(add(add(add(lunchTaxable, uniformTaxable), transportAmount), positionAmount), otherAllowanceAmount),
     extraTaxable
   );
 
@@ -227,6 +301,7 @@ export function computeEmployeeMonthRow(params: {
       .plus(otSalary)
       .plus(lunchAmount)
       .plus(phoneAmount)
+      .plus(uniformAmount)
       .plus(transportAmount)
       .plus(positionAmount)
       .plus(otherAllowanceAmount)
@@ -236,17 +311,28 @@ export function computeEmployeeMonthRow(params: {
       .plus(allocatedAdj)
   );
 
-  // Compulsory Insurance (BHXH/BHYT/BHTN)
+  // Compulsory Insurance (BHXH/BHYT/BHTN) — supports independent monthly enable toggle & monthly BHXH salary
+  const monthEnableIns =
+    adj.enableInsuranceOverride !== undefined
+      ? Boolean(adj.enableInsuranceOverride)
+      : Boolean(employee.enableInsurance);
   const skippedBy14 =
     yearPlan.insuranceRates.apply14DayRule && (att.unpaidLeaveDays >= 14 || att.paidDays === 0);
-  const enableInsuranceApplied = Boolean(employee.enableInsurance) && !skippedBy14;
+  const enableInsuranceApplied = monthEnableIns && !skippedBy14;
 
-  const rawInsSalary = D(employee.insuranceSalary).gt(0) ? D(employee.insuranceSalary) : baseSalaryRate;
+  const hasInsOverride =
+    adj.insuranceSalaryOverride !== undefined && adj.insuranceSalaryOverride !== '';
+  const configuredInsSalary = hasInsOverride
+    ? D(adj.insuranceSalaryOverride)
+    : D(employee.insuranceSalary).gt(0)
+    ? D(employee.insuranceSalary)
+    : D(employee.baseSalary);
+
   const capBase = D(yearPlan.insuranceRates.capBaseSalary || '46800000');
   const capBhtn = D(yearPlan.insuranceRates.capBhtnSalary || '99200000');
 
-  const insBaseBhxhBhyt = enableInsuranceApplied ? Decimal.min(rawInsSalary, capBase) : D(0);
-  const insBaseBhtn = enableInsuranceApplied ? Decimal.min(rawInsSalary, capBhtn) : D(0);
+  const insBaseBhxhBhyt = enableInsuranceApplied ? Decimal.min(configuredInsSalary, capBase) : D(0);
+  const insBaseBhtn = enableInsuranceApplied ? Decimal.min(configuredInsSalary, capBhtn) : D(0);
 
   const empBhxh = enableInsuranceApplied
     ? roundVND(insBaseBhxhBhyt.times(yearPlan.insuranceRates.empBhxh).dividedBy(100))
@@ -281,14 +367,20 @@ export function computeEmployeeMonthRow(params: {
   let assessableIncome = D(0);
   let pitTax = D(0);
 
+  const defaultPitRegime = getDefaultPitRegimeForYear(yearPlan.year);
+  const effectiveTariff = resolveEffectivePitTariff(yearPlan.year, yearPlan.pitSettings.tariffMode);
+
   if (employee.pitMode === 'PROGRESSIVE') {
-    personalDeduction = D(yearPlan.pitSettings.personalDeduction || '11000000');
-    dependentDeduction = mul(D(yearPlan.pitSettings.dependentDeduction || '4400000'), employee.dependents || 0);
+    personalDeduction = D(yearPlan.pitSettings.personalDeduction || defaultPitRegime.personalDeduction);
+    dependentDeduction = mul(
+      D(yearPlan.pitSettings.dependentDeduction || defaultPitRegime.dependentDeduction),
+      employee.dependents || 0
+    );
     assessableIncome = Decimal.max(
       D(0),
       taxableIncome.minus(empTotalInsurance).minus(personalDeduction).minus(dependentDeduction)
     );
-    pitTax = calculateMonthlyProgressivePit(assessableIncome);
+    pitTax = calculateMonthlyProgressivePit(assessableIncome, effectiveTariff);
   } else if (employee.pitMode === 'FLAT_10') {
     assessableIncome = taxableIncome;
     const threshold = D(yearPlan.pitSettings.flat10Threshold || '2000000');
@@ -324,6 +416,9 @@ export function computeEmployeeMonthRow(params: {
     paidDays: att.paidDays,
     otHours: att.otHours,
     baseSalaryRate: toStr(baseSalaryRate, 0),
+    isBaseSalaryOverridden: hasBaseOverride,
+    isInsuranceSalaryOverridden: hasInsOverride || adj.enableInsuranceOverride !== undefined,
+    configuredInsuranceSalary: toStr(configuredInsSalary, 0),
     workSalary: toStr(workSalary, 0),
     otSalary: toStr(otSalary, 0),
     lunchAllowanceAmount: toStr(lunchAmount, 0),
@@ -335,7 +430,7 @@ export function computeEmployeeMonthRow(params: {
     grossIncome: toStr(grossIncome, 0),
     insuranceBase: toStr(insBaseBhxhBhyt, 0),
     enableInsuranceApplied,
-    insuranceSkippedBy14DayRule: Boolean(employee.enableInsurance) && skippedBy14,
+    insuranceSkippedBy14DayRule: monthEnableIns && skippedBy14,
     empBhxh: toStr(empBhxh, 0),
     empBhyt: toStr(empBhyt, 0),
     empBhtn: toStr(empBhtn, 0),
@@ -424,9 +519,10 @@ export function recomputeMonthRecord(
 
 /**
  * Auto-generate all 12 months timesheets (preserving manual edits unless forced) and
- * allocate the annual target salary budget across all open months and active employees
- * weighted by role/baseSalary, allocationWeight, allowances, worked days, and monthly weights.
- * Reconciles cleanly so total 12-month cost equals targetAnnualBudget (difference = 0 đ when open months exist).
+ * allocate the annual target salary budget across all open months and active employees:
+ * - When target >= baseline: distributes surplus into non-negative PB Quỹ/KPI (>= 0).
+ * - When target < baseline: scales monthly base salaries (and allowances if needed) proportionally on non-manual open slots
+ *   so PB Quỹ/KPI is NEVER negative (>= 0) while preserving each employee's configured/monthly BHXH salary!
  */
 export function autoAllocateAnnualPayroll(params: {
   companyId: string;
@@ -456,14 +552,23 @@ export function autoAllocateAnnualPayroll(params: {
   }
 
   const nowIso = new Date().toISOString();
+  const metricOf = (r: PayrollComputedRow): Decimal =>
+    yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST'
+      ? D(r.employerTotalCost)
+      : D(r.grossIncome);
 
-  // Step 1: Prepare 12 month skeletons and baseline calculations (allocatedAdjustment = 0)
+  // Step 1: Prepare 12 month skeletons and baseline calculations (resetting previous auto-scaled base, keeping manual overrides)
   const draftMonths: PayrollMonthRecord[] = [];
   interface AllocationSlot {
     monthIdx: number; // 0..11
-    employeeId: string;
+    employee: PayrollEmployee;
+    standardDays: number;
+    paidDays: number;
     weight: Decimal;
-    baselineMetric: Decimal; // gross or employerTotalCost
+    scalableSalary: Decimal; // workSalary + otSalary
+    scalableAllowances: Decimal; // standard allowances (lunch + phone + transport + position + other)
+    isManualBase: boolean;
+    hasManualAlloc: boolean;
   }
   const openSlots: AllocationSlot[] = [];
   let lockedTotal = new Decimal(0);
@@ -478,11 +583,7 @@ export function autoAllocateAnnualPayroll(params: {
     if (existing?.locked) {
       draftMonths.push(existing);
       for (const r of existing.rows) {
-        lockedTotal = lockedTotal.plus(
-          yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST'
-            ? D(r.employerTotalCost)
-            : D(r.grossIncome)
-        );
+        lockedTotal = lockedTotal.plus(metricOf(r));
       }
       continue;
     }
@@ -513,9 +614,15 @@ export function autoAllocateAnnualPayroll(params: {
       timesheets[emp.id] = ts;
 
       const prevAdj = existing?.adjustments?.[emp.id] ?? createEmptyAdjustment(emp.id);
-      const adj: EmployeeMonthAdjustment = clearManualAllocatedOverrides
-        ? { ...prevAdj, allocatedOverride: undefined }
-        : { ...prevAdj };
+      const isManualBase = Boolean(prevAdj.manualBaseSalary && prevAdj.baseSalaryOverride !== undefined && prevAdj.baseSalaryOverride !== '');
+      // Clear previous auto-scaling (only preserve manualBaseSalary & insuranceSalaryOverride & enableInsuranceOverride)
+      const adj: EmployeeMonthAdjustment = {
+        ...prevAdj,
+        baseSalaryOverride: isManualBase ? prevAdj.baseSalaryOverride : undefined,
+        manualBaseSalary: isManualBase,
+        allowanceScaleFactor: undefined,
+        allocatedOverride: clearManualAllocatedOverrides ? undefined : prevAdj.allocatedOverride,
+      };
       adjustments[emp.id] = adj;
 
       const baseRow = computeEmployeeMonthRow({
@@ -527,25 +634,28 @@ export function autoAllocateAnnualPayroll(params: {
         allocatedAdjustment: '0',
       });
       baselineRows.push(baseRow);
+      openBaselineTotal = openBaselineTotal.plus(metricOf(baseRow));
 
-      const baselineMetric =
-        yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST'
-          ? D(baseRow.employerTotalCost)
-          : D(baseRow.grossIncome);
-      openBaselineTotal = openBaselineTotal.plus(baselineMetric);
-
-      // Weight combines role base salary, individual allocationWeight, actual paid days ratio, and monthly weight
       const empWeight = Decimal.max(D(0.1), D(emp.allocationWeight || '1'));
       const paidRatio = safeRatio(baseRow.paidDays, standardDays);
-      const salaryScale = Decimal.max(D(1_000_000), D(emp.baseSalary));
+      const salaryScale = Decimal.max(D(1_000_000), D(baseRow.baseSalaryRate));
       const slotWeight = salaryScale.times(empWeight).times(paidRatio).times(effectiveMonthWeight);
 
-      if (paidRatio.gt(0) && !adj.allocatedOverride) {
+      if (paidRatio.gt(0)) {
+        const standardAllow = D(baseRow.exemptAllowances)
+          .plus(D(baseRow.taxableAllowances))
+          .minus(D(adj.extraAllowanceExempt))
+          .minus(D(adj.extraAllowanceTaxable));
         openSlots.push({
           monthIdx: month - 1,
-          employeeId: emp.id,
+          employee: emp,
+          standardDays,
+          paidDays: baseRow.paidDays,
           weight: slotWeight,
-          baselineMetric,
+          scalableSalary: D(baseRow.workSalary).plus(D(baseRow.otSalary)),
+          scalableAllowances: Decimal.max(D(0), standardAllow),
+          isManualBase,
+          hasManualAlloc: Boolean(adj.allocatedOverride !== undefined && adj.allocatedOverride !== ''),
         });
       }
     }
@@ -564,38 +674,141 @@ export function autoAllocateAnnualPayroll(params: {
     });
   }
 
-  // Step 2: Reconcile residual delta against targetAnnualBudget
   const targetAnnual = roundVND(D(yearPlan.targetAnnualBudget));
   const targetForOpen = targetAnnual.minus(lockedTotal);
-  const delta = targetForOpen.minus(openBaselineTotal);
+  const roundUnit = yearPlan.roundUnit || 1000;
 
+  // Step 2A: If targetForOpen < openBaselineTotal, scale base salaries down on non-manual open slots so PB Quỹ/KPI stays >= 0!
+  if (targetAnnual.gt(0) && targetForOpen.lt(openBaselineTotal) && openSlots.length > 0) {
+    const shortfall = openBaselineTotal.minus(targetForOpen);
+    const scalableSlots = openSlots.filter((s) => !s.isManualBase);
+    const totalScalableSalary = scalableSlots.reduce(
+      (acc, s) => acc.plus(s.scalableSalary),
+      new Decimal(0)
+    );
+    const totalScalableAllowances = scalableSlots.reduce(
+      (acc, s) => acc.plus(s.scalableAllowances),
+      new Decimal(0)
+    );
+
+    if (scalableSlots.length > 0 && totalScalableSalary.gt(0)) {
+      if (shortfall.lt(totalScalableSalary)) {
+        // Scale base salary slightly downward (floor rounded to roundUnit so residual delta >= 0 for positive KPI!)
+        const ratio = totalScalableSalary.minus(shortfall).dividedBy(totalScalableSalary);
+        for (const s of scalableSlots) {
+          const targetBase = D(s.employee.baseSalary).times(ratio);
+          const floored =
+            roundUnit > 1
+              ? targetBase.dividedBy(roundUnit).floor().times(roundUnit)
+              : targetBase.floor();
+          const finalBase = Decimal.max(D(0), floored);
+          const mAdj = draftMonths[s.monthIdx].adjustments[s.employee.id];
+          mAdj.baseSalaryOverride = toStr(finalBase, 0);
+          mAdj.manualBaseSalary = false;
+        }
+      } else {
+        // Budget is even lower than fixed allowances: scale both base salary and allowances proportionally
+        const totalScalableBoth = totalScalableSalary.plus(totalScalableAllowances);
+        const ratio = totalScalableBoth.gt(0)
+          ? Decimal.max(D(0), totalScalableBoth.minus(shortfall).dividedBy(totalScalableBoth))
+          : D(0);
+        const allowFactor = Number(ratio.toDecimalPlaces(4, Decimal.ROUND_FLOOR).toFixed());
+        for (const s of scalableSlots) {
+          const targetBase = D(s.employee.baseSalary).times(ratio);
+          const floored =
+            roundUnit > 1
+              ? targetBase.dividedBy(roundUnit).floor().times(roundUnit)
+              : targetBase.floor();
+          const mAdj = draftMonths[s.monthIdx].adjustments[s.employee.id];
+          mAdj.baseSalaryOverride = toStr(Decimal.max(D(0), floored), 0);
+          mAdj.manualBaseSalary = false;
+          mAdj.allowanceScaleFactor = allowFactor;
+        }
+      }
+    }
+
+    // Recompute openBaselineTotal after downward scaling (now guaranteed <= targetForOpen or as close as physically possible)
+    openBaselineTotal = new Decimal(0);
+    for (const m of draftMonths) {
+      if (m.locked) continue;
+      const activeEmps = employees.filter((e) => isEmployeeActiveInMonth(e, yearPlan.year, m.month));
+      for (const emp of activeEmps) {
+        const row = computeEmployeeMonthRow({
+          employee: emp,
+          yearPlan,
+          standardDays: m.standardDays,
+          timesheet: m.timesheets[emp.id],
+          adjustment: m.adjustments[emp.id],
+          allocatedAdjustment: '0',
+        });
+        openBaselineTotal = openBaselineTotal.plus(metricOf(row));
+      }
+    }
+
+    // If rounding still left openBaselineTotal slightly above targetForOpen, shave 1 step from largest scalable slot
+    if (openBaselineTotal.gt(targetForOpen) && scalableSlots.length > 0) {
+      const over = openBaselineTotal.minus(targetForOpen);
+      const largest = [...scalableSlots].sort(
+        (a, b) => b.monthIdx - a.monthIdx || b.scalableSalary.comparedTo(a.scalableSalary)
+      )[0];
+      if (largest) {
+        const mAdj = draftMonths[largest.monthIdx].adjustments[largest.employee.id];
+        const currBase = D(mAdj.baseSalaryOverride ?? largest.employee.baseSalary);
+        const paidRatio = safeRatio(largest.paidDays, largest.standardDays);
+        const neededBaseDrop = paidRatio.gt(0) ? over.dividedBy(paidRatio).ceil() : over.ceil();
+        const nextBase = Decimal.max(D(0), currBase.minus(neededBaseDrop));
+        mAdj.baseSalaryOverride = toStr(nextBase, 0);
+
+        openBaselineTotal = new Decimal(0);
+        for (const m of draftMonths) {
+          if (m.locked) continue;
+          const activeEmps = employees.filter((e) => isEmployeeActiveInMonth(e, yearPlan.year, m.month));
+          for (const emp of activeEmps) {
+            const row = computeEmployeeMonthRow({
+              employee: emp,
+              yearPlan,
+              standardDays: m.standardDays,
+              timesheet: m.timesheets[emp.id],
+              adjustment: m.adjustments[emp.id],
+              allocatedAdjustment: '0',
+            });
+            openBaselineTotal = openBaselineTotal.plus(metricOf(row));
+          }
+        }
+      }
+    }
+  }
+
+  // Step 2B: Distribute remaining POSITIVE delta (>= 0) proportionally into PB Quỹ/KPI
+  const positiveDelta = Decimal.max(D(0), targetForOpen.minus(openBaselineTotal));
   const allocatedByMonthEmp = new Map<string, Decimal>();
+  const allocatableSlots = openSlots.filter((s) => !s.hasManualAlloc);
 
-  if (targetAnnual.gt(0) && openSlots.length > 0 && !delta.isZero()) {
-    const totalWeight = openSlots.reduce((acc, s) => acc.plus(s.weight), new Decimal(0));
+  if (targetAnnual.gt(0) && allocatableSlots.length > 0 && positiveDelta.gt(0)) {
+    const totalWeight = allocatableSlots.reduce((acc, s) => acc.plus(s.weight), new Decimal(0));
     if (totalWeight.gt(0)) {
       let distributed = new Decimal(0);
-      const roundUnit = yearPlan.roundUnit || 1000;
 
-      for (const slot of openSlots) {
-        const rawShare = delta.times(slot.weight).dividedBy(totalWeight);
-        // Prevent negative total gross if budget is lower than baseline
-        const minAllowed = slot.baselineMetric.negated().plus(D(100_000));
-        const clamped = Decimal.max(minAllowed, rawShare);
-        const rounded = roundToUnit(clamped, roundUnit);
-        allocatedByMonthEmp.set(`${slot.monthIdx}:${slot.employeeId}`, rounded);
-        distributed = distributed.plus(rounded);
+      for (const slot of allocatableSlots) {
+        const rawShare = positiveDelta.times(slot.weight).dividedBy(totalWeight);
+        // Floor to roundUnit so distributed <= positiveDelta and remainder is always >= 0
+        const floored =
+          roundUnit > 1
+            ? rawShare.dividedBy(roundUnit).floor().times(roundUnit)
+            : rawShare.floor();
+        allocatedByMonthEmp.set(`${slot.monthIdx}:${slot.employee.id}`, floored);
+        distributed = distributed.plus(floored);
       }
 
-      // Absorb any rounding residual into the highest-weight slot of the latest open month
-      const remainder = roundVND(delta.minus(distributed));
-      if (!remainder.isZero()) {
-        const sortedForAbsorb = [...openSlots].sort(
+      // Absorb non-negative rounding remainder into the highest-weight slot of the latest open month
+      const remainder = roundVND(positiveDelta.minus(distributed));
+      if (remainder.gt(0)) {
+        const sortedForAbsorb = [...allocatableSlots].sort(
           (a, b) => b.monthIdx - a.monthIdx || b.weight.comparedTo(a.weight)
         );
         const best = sortedForAbsorb[0];
         if (best) {
-          const key = `${best.monthIdx}:${best.employeeId}`;
+          const key = `${best.monthIdx}:${best.employee.id}`;
           const prev = allocatedByMonthEmp.get(key) ?? new Decimal(0);
           allocatedByMonthEmp.set(key, prev.plus(remainder));
         }
@@ -603,7 +816,7 @@ export function autoAllocateAnnualPayroll(params: {
     }
   }
 
-  // Step 3: Final exact recomputation of all open months with allocatedAdjustment applied
+  // Step 3: Final exact recomputation of all open months with scaled base + non-negative allocatedAdjustment
   const finalMonths: PayrollMonthRecord[] = draftMonths.map((m, idx) => {
     if (m.locked) return m;
     const activeEmps = employees.filter((e) => isEmployeeActiveInMonth(e, yearPlan.year, m.month));
@@ -715,8 +928,10 @@ export function buildForm05QttSummary(
   const bk051Rows: Form05QttRow[] = [];
   const bk052Rows: Form05QttRow[] = [];
 
-  const personalMonthly = D(yearPlan.pitSettings.personalDeduction || '11000000');
-  const dependentMonthly = D(yearPlan.pitSettings.dependentDeduction || '4400000');
+  const defaultPitRegime = getDefaultPitRegimeForYear(yearPlan.year);
+  const effectiveTariff = resolveEffectivePitTariff(yearPlan.year, yearPlan.pitSettings.tariffMode);
+  const personalMonthly = D(yearPlan.pitSettings.personalDeduction || defaultPitRegime.personalDeduction);
+  const dependentMonthly = D(yearPlan.pitSettings.dependentDeduction || defaultPitRegime.dependentDeduction);
 
   for (const acc of accMap.values()) {
     const is052 = acc.pitMode === 'FLAT_10' || acc.contractType === 'SHORT_TERM' || acc.contractType === 'PROBATION';
@@ -737,7 +952,7 @@ export function buildForm05QttSummary(
           D(0),
           acc.taxable.minus(acc.insurance).minus(annualPersonal).minus(annualDependent)
         );
-        annualPitPayable = calculateAnnualProgressivePit(annualAssessable);
+        annualPitPayable = calculateAnnualProgressivePit(annualAssessable, effectiveTariff);
       } else {
         annualPersonal = D(0);
         annualDependent = D(0);

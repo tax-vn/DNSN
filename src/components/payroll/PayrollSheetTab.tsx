@@ -1,18 +1,25 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   FileSpreadsheet,
   FileText,
   Lock,
   Printer,
+  RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Unlock,
+  X,
 } from 'lucide-react';
 import {
   EmployeeMonthAdjustment,
+  PayrollComputedRow,
   PayrollMonthRecord,
   PayrollYearPlan,
 } from '../../types/payroll';
-import { createEmptyAdjustment } from '../../engines/payrollEngine';
+import {
+  createEmptyAdjustment,
+  resolveEffectivePitTariff,
+} from '../../engines/payrollEngine';
 import { D, formatVND } from '../../utils/decimal';
 
 interface PayrollSheetTabProps {
@@ -22,10 +29,31 @@ interface PayrollSheetTabProps {
   onSelectMonth: (month: number) => void;
   onToggleLockMonth: (month: number) => void;
   onUpdateAdjustment: (month: number, employeeId: string, next: EmployeeMonthAdjustment) => void;
+  onApplySalaryForward: (params: {
+    fromMonth: number;
+    employeeId: string;
+    baseSalaryOverride?: string;
+    manualBaseSalary?: boolean;
+    insuranceSalaryOverride?: string;
+    enableInsuranceOverride?: boolean;
+  }) => void;
   onRebalanceOpenMonths: () => void;
   onOpenPrintPayroll: () => void;
   onOpenPrintPayslips: (employeeId?: string) => void;
   onExport12MonthsExcel: () => void;
+}
+
+interface RowEditModalState {
+  row: PayrollComputedRow;
+  baseSalary: string;
+  enableInsurance: boolean;
+  insuranceSalary: string;
+  allocatedKpi: string;
+  bonus: string;
+  extraAllowanceTaxable: string;
+  extraAllowanceExempt: string;
+  otherDeduction: string;
+  note: string;
 }
 
 export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
@@ -35,11 +63,19 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
   onSelectMonth,
   onToggleLockMonth,
   onUpdateAdjustment,
+  onApplySalaryForward,
   onRebalanceOpenMonths,
   onOpenPrintPayroll,
   onOpenPrintPayslips,
   onExport12MonthsExcel,
 }) => {
+  const [editModal, setEditModal] = useState<RowEditModalState | null>(null);
+  const effectiveTariff = resolveEffectivePitTariff(
+    yearPlan.year,
+    yearPlan.pitSettings.tariffMode
+  );
+  const tierLabel = effectiveTariff === 'TIER_5' ? '5 bậc' : '7 bậc';
+
   const currentMonth = useMemo(
     () => months.find((m) => m.month === selectedMonth) ?? null,
     [months, selectedMonth]
@@ -57,6 +93,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
         alloc: acc.alloc.plus(D(r.allocatedAdjustment)),
         bonus: acc.bonus.plus(D(r.manualBonus)),
         gross: acc.gross.plus(D(r.grossIncome)),
+        insBase: acc.insBase.plus(D(r.insuranceBase)),
         empIns: acc.empIns.plus(D(r.empTotalInsurance)),
         pit: acc.pit.plus(D(r.pitTax)),
         otherDed: acc.otherDed.plus(D(r.otherDeduction)),
@@ -73,6 +110,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
         alloc: D(0),
         bonus: D(0),
         gross: D(0),
+        insBase: D(0),
         empIns: D(0),
         pit: D(0),
         otherDed: D(0),
@@ -89,6 +127,61 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
     if (!currentMonth || currentMonth.locked) return;
     const prev = currentMonth.adjustments[empId] ?? createEmptyAdjustment(empId);
     onUpdateAdjustment(selectedMonth, empId, { ...prev, ...patch });
+  };
+
+  const openRowEditModal = (r: PayrollComputedRow) => {
+    if (!currentMonth) return;
+    const adj = currentMonth.adjustments[r.employeeId] ?? createEmptyAdjustment(r.employeeId);
+    setEditModal({
+      row: r,
+      baseSalary: r.baseSalaryRate,
+      enableInsurance:
+        adj.enableInsuranceOverride !== undefined
+          ? adj.enableInsuranceOverride
+          : r.enableInsuranceApplied || r.insuranceSkippedBy14DayRule,
+      insuranceSalary: r.configuredInsuranceSalary || r.insuranceBase || '0',
+      allocatedKpi: r.allocatedAdjustment,
+      bonus: adj.bonus || '0',
+      extraAllowanceTaxable: adj.extraAllowanceTaxable || '0',
+      extraAllowanceExempt: adj.extraAllowanceExempt || '0',
+      otherDeduction: adj.otherDeduction || '0',
+      note: adj.note || '',
+    });
+  };
+
+  const handleSaveModal = (applyForward: boolean) => {
+    if (!editModal || !currentMonth || currentMonth.locked) return;
+    const empId = editModal.row.employeeId;
+    const prev = currentMonth.adjustments[empId] ?? createEmptyAdjustment(empId);
+
+    const updatedAdj: EmployeeMonthAdjustment = {
+      ...prev,
+      baseSalaryOverride: editModal.baseSalary,
+      manualBaseSalary: true,
+      enableInsuranceOverride: editModal.enableInsurance,
+      insuranceSalaryOverride: editModal.insuranceSalary,
+      allocatedOverride: editModal.allocatedKpi,
+      bonus: editModal.bonus,
+      extraAllowanceTaxable: editModal.extraAllowanceTaxable,
+      extraAllowanceExempt: editModal.extraAllowanceExempt,
+      otherDeduction: editModal.otherDeduction,
+      note: editModal.note,
+    };
+
+    onUpdateAdjustment(selectedMonth, empId, updatedAdj);
+
+    if (applyForward && selectedMonth < 12) {
+      onApplySalaryForward({
+        fromMonth: selectedMonth + 1,
+        employeeId: empId,
+        baseSalaryOverride: editModal.baseSalary,
+        manualBaseSalary: true,
+        insuranceSalaryOverride: editModal.insuranceSalary,
+        enableInsuranceOverride: editModal.enableInsurance,
+      });
+    }
+
+    setEditModal(null);
   };
 
   return (
@@ -144,7 +237,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
             type="button"
             onClick={onRebalanceOpenMonths}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-blue-200 bg-blue-50 text-xs font-medium text-blue-800 hover:bg-blue-100"
-            title="Giữ nguyên các tháng đã khóa, tự động cân đối lại phần phân bổ ở các tháng đang mở để tổng năm khớp mục tiêu"
+            title="Giữ nguyên các tháng đã khóa & lương đã sửa tay, tự động cân đối lại phần mở sao cho PB Quỹ/KPI luôn ≥ 0 và khớp quỹ năm"
           >
             <Sparkles className="w-3.5 h-3.5" />
             Cân đối lại quỹ năm
@@ -197,7 +290,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
               </span>
             </div>
             <div className="text-[11px] text-slate-500">
-              Bạn có thể nhập trực tiếp <strong>Thưởng thêm</strong> hoặc <strong>Khấu trừ</strong> ngay trên bảng (hệ thống tự tính lại BHXH, TNCN, Net tức thì).
+              Sửa trực tiếp <strong>Lương CB</strong>, <strong>Lương đóng BHXH</strong> (bật/tắt riêng từng tháng), <strong>PB Quỹ/KPI</strong>, <strong>Thưởng</strong> ngay trên dòng — hoặc bấm biểu tượng chỉnh chi tiết để áp dụng cho nhiều tháng.
             </div>
           </div>
 
@@ -205,31 +298,37 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
             <table className="w-full text-xs">
               <thead>
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600">
-                  <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200 px-3 py-2 text-left font-semibold min-w-[175px]">
+                  <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200 px-3 py-2 text-left font-semibold min-w-[168px]">
                     Nhân sự
                   </th>
-                  <th className="px-2.5 py-2 text-center font-semibold">Công</th>
-                  <th className="px-2.5 py-2 text-right font-semibold">Lương CB</th>
-                  <th className="px-2.5 py-2 text-right font-semibold">Lương công</th>
-                  <th className="px-2.5 py-2 text-right font-semibold">Phụ cấp</th>
-                  <th className="px-2.5 py-2 text-right font-semibold">PB Quỹ/KPI</th>
-                  <th className="px-2.5 py-2 text-right font-semibold min-w-[105px]">Thưởng thêm</th>
-                  <th className="px-2.5 py-2 text-right font-semibold bg-slate-100/70">Tổng Gross</th>
-                  <th className="px-2.5 py-2 text-right font-semibold">BHXH NLĐ</th>
-                  <th className="px-2.5 py-2 text-right font-semibold">Thuế TNCN</th>
-                  <th className="px-2.5 py-2 text-right font-semibold min-w-[95px]">Khấu trừ</th>
-                  <th className="px-2.5 py-2 text-right font-semibold bg-emerald-50/70 text-emerald-900">
+                  <th className="px-2 py-2 text-center font-semibold">Công</th>
+                  <th className="px-2 py-2 text-right font-semibold min-w-[116px]">Lương CB tháng</th>
+                  <th className="px-2 py-2 text-right font-semibold">Lương công</th>
+                  <th className="px-2 py-2 text-right font-semibold">Phụ cấp</th>
+                  <th className="px-2 py-2 text-right font-semibold min-w-[102px]">PB Quỹ/KPI</th>
+                  <th className="px-2 py-2 text-right font-semibold min-w-[98px]">Thưởng thêm</th>
+                  <th className="px-2 py-2 text-right font-semibold bg-slate-100/70">Tổng Gross</th>
+                  <th className="px-2 py-2 text-right font-semibold min-w-[126px]">Lương đóng BHXH</th>
+                  <th className="px-2 py-2 text-right font-semibold">BHXH NLĐ</th>
+                  <th className="px-2 py-2 text-right font-semibold">Thuế TNCN</th>
+                  <th className="px-2 py-2 text-right font-semibold min-w-[88px]">Khấu trừ</th>
+                  <th className="px-2 py-2 text-right font-semibold bg-emerald-50/70 text-emerald-900">
                     Thực lĩnh (Net)
                   </th>
-                  <th className="px-2.5 py-2 text-right font-semibold">BHXH DN</th>
-                  <th className="px-2.5 py-2 text-right font-semibold">Tổng CP DN</th>
-                  <th className="px-2.5 py-2 text-center font-semibold">Phiếu</th>
+                  <th className="px-2 py-2 text-right font-semibold">BHXH DN</th>
+                  <th className="px-2 py-2 text-right font-semibold">Tổng CP DN</th>
+                  <th className="px-2 py-2 text-center font-semibold">Sửa / In</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {currentMonth.rows.map((r) => {
                   const adj = currentMonth.adjustments[r.employeeId] ?? createEmptyAdjustment(r.employeeId);
                   const allAllow = D(r.exemptAllowances).plus(D(r.taxableAllowances));
+                  const monthInsOn =
+                    adj.enableInsuranceOverride !== undefined
+                      ? adj.enableInsuranceOverride
+                      : r.enableInsuranceApplied || r.insuranceSkippedBy14DayRule;
+
                   return (
                     <tr key={r.employeeId} className="hover:bg-slate-50/70">
                       <td className="sticky left-0 z-10 bg-white border-r border-slate-200 px-3 py-2 whitespace-nowrap">
@@ -240,55 +339,149 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                           <span>{r.position}</span>
                         </div>
                       </td>
-                      <td className="px-2.5 py-2 text-center num whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-center num whitespace-nowrap">
                         <span className="font-medium text-slate-900">{r.paidDays}</span>
                         <span className="text-slate-400">/{r.standardDays}</span>
                         {r.otHours > 0 && (
                           <div className="text-[10px] text-indigo-600">+{r.otHours}h OT</div>
                         )}
                       </td>
-                      <td className="px-2.5 py-2 text-right num text-slate-600 whitespace-nowrap">
-                        {formatVND(r.baseSalaryRate)}
+
+                      {/* Editable Monthly Base Salary */}
+                      <td className="px-1.5 py-1.5 text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            disabled={currentMonth.locked}
+                            value={formatVND(r.baseSalaryRate)}
+                            onChange={(e) =>
+                              patchAdj(r.employeeId, {
+                                baseSalaryOverride: cleanMoney(e.target.value),
+                                manualBaseSalary: true,
+                              })
+                            }
+                            title={
+                              adj.manualBaseSalary
+                                ? 'Lương cơ bản đã sửa riêng cho tháng này'
+                                : r.isBaseSalaryOverridden
+                                ? 'Lương cơ bản đã tự động co giãn khớp quỹ năm'
+                                : 'Lương cơ bản theo hồ sơ (có thể sửa riêng tháng này)'
+                            }
+                            className={`w-24 h-7 px-2 text-right num text-xs rounded border bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100 ${
+                              adj.manualBaseSalary
+                                ? 'border-blue-400 text-blue-900 font-semibold'
+                                : 'border-slate-200 text-slate-800'
+                            }`}
+                          />
+                          {adj.manualBaseSalary && !currentMonth.locked && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchAdj(r.employeeId, {
+                                  baseSalaryOverride: undefined,
+                                  manualBaseSalary: false,
+                                })
+                              }
+                              title="Khôi phục về lương cơ bản mặc định của nhân sự"
+                              className="p-0.5 text-slate-400 hover:text-slate-700"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </td>
-                      <td className="px-2.5 py-2 text-right num text-slate-800 whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-right num text-slate-800 whitespace-nowrap">
                         {formatVND(D(r.workSalary).plus(D(r.otSalary)))}
                       </td>
-                      <td className="px-2.5 py-2 text-right num text-slate-700 whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-right num text-slate-700 whitespace-nowrap">
                         {formatVND(allAllow)}
                       </td>
-                      <td
-                        className={`px-2.5 py-2 text-right num whitespace-nowrap ${
-                          D(r.allocatedAdjustment).isNegative()
-                            ? 'text-red-700'
-                            : D(r.allocatedAdjustment).gt(0)
-                            ? 'text-blue-700 font-medium'
-                            : 'text-slate-400'
-                        }`}
-                      >
-                        {formatVND(r.allocatedAdjustment)}
+
+                      {/* Editable Non-Negative PB Quỹ / KPI */}
+                      <td className="px-1.5 py-1.5 text-right">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          disabled={currentMonth.locked}
+                          value={formatVND(r.allocatedAdjustment)}
+                          onChange={(e) =>
+                            patchAdj(r.employeeId, {
+                              allocatedOverride: cleanMoney(e.target.value),
+                            })
+                          }
+                          className={`w-22 h-7 px-2 text-right num text-xs rounded border bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100 ${
+                            D(r.allocatedAdjustment).gt(0)
+                              ? 'border-slate-200 text-blue-700 font-medium'
+                              : 'border-slate-200 text-slate-500'
+                          }`}
+                        />
                       </td>
-                      <td className="px-2 py-1.5 text-right">
+
+                      {/* Editable Bonus */}
+                      <td className="px-1.5 py-1.5 text-right">
                         <input
                           type="text"
                           inputMode="numeric"
                           disabled={currentMonth.locked}
                           value={formatVND(adj.bonus)}
                           onChange={(e) => patchAdj(r.employeeId, { bonus: cleanMoney(e.target.value) })}
-                          className="w-24 h-7 px-2 text-right num text-xs rounded border border-slate-200 bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
+                          className="w-22 h-7 px-2 text-right num text-xs rounded border border-slate-200 bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
                         />
                       </td>
-                      <td className="px-2.5 py-2 text-right num font-semibold text-slate-900 bg-slate-50/70 whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-right num font-semibold text-slate-900 bg-slate-50/70 whitespace-nowrap">
                         {formatVND(r.grossIncome)}
                       </td>
-                      <td className="px-2.5 py-2 text-right num text-slate-700 whitespace-nowrap">
+
+                      {/* Editable Monthly BHXH Toggle + Monthly BHXH Salary */}
+                      <td className="px-1.5 py-1.5 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <input
+                            type="checkbox"
+                            disabled={currentMonth.locked}
+                            checked={monthInsOn}
+                            onChange={(e) =>
+                              patchAdj(r.employeeId, {
+                                enableInsuranceOverride: e.target.checked,
+                              })
+                            }
+                            title={`Bật/tắt đóng BHXH riêng cho Tháng ${selectedMonth}`}
+                            className="w-3.5 h-3.5 rounded border-slate-300 accent-slate-900 cursor-pointer disabled:opacity-50"
+                          />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            disabled={currentMonth.locked || !monthInsOn}
+                            value={formatVND(r.configuredInsuranceSalary || '0')}
+                            onChange={(e) =>
+                              patchAdj(r.employeeId, {
+                                insuranceSalaryOverride: cleanMoney(e.target.value),
+                              })
+                            }
+                            title="Mức lương đóng BHXH riêng của tháng này (không cố định theo lương cơ bản)"
+                            className={`w-22 h-7 px-2 text-right num text-xs rounded border bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 ${
+                              adj.insuranceSalaryOverride !== undefined
+                                ? 'border-blue-400 text-blue-900 font-medium'
+                                : 'border-slate-200 text-slate-700'
+                            }`}
+                          />
+                        </div>
+                      </td>
+
+                      <td className="px-2 py-2 text-right num text-slate-700 whitespace-nowrap">
                         {formatVND(r.empTotalInsurance)}
                         {!r.enableInsuranceApplied && (
                           <div className="text-[10px] text-slate-400">
-                            {r.insuranceSkippedBy14DayRule ? 'Nghỉ ≥14n' : 'Tắt BH'}
+                            {r.insuranceSkippedBy14DayRule ? 'Nghỉ ≥14n' : 'Không BH'}
                           </div>
                         )}
                       </td>
-                      <td className="px-2.5 py-2 text-right num text-amber-800 font-medium whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-right num text-amber-800 font-medium whitespace-nowrap">
                         {formatVND(r.pitTax)}
                         <div className="text-[10px] text-slate-400 font-normal">
                           {r.pitModeApplied === 'FLAT_10'
@@ -297,10 +490,11 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                               : '10%'
                             : r.pitModeApplied === 'EXEMPT'
                             ? 'Miễn'
-                            : `NPT: ${r.dependentsCount}`}
+                            : `${tierLabel} · NPT: ${r.dependentsCount}`}
                         </div>
                       </td>
-                      <td className="px-2 py-1.5 text-right">
+
+                      <td className="px-1.5 py-1.5 text-right">
                         <input
                           type="text"
                           inputMode="numeric"
@@ -312,24 +506,39 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                           className="w-20 h-7 px-2 text-right num text-xs rounded border border-slate-200 bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
                         />
                       </td>
-                      <td className="px-2.5 py-2 text-right num font-bold text-emerald-800 bg-emerald-50/40 whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-right num font-bold text-emerald-800 bg-emerald-50/40 whitespace-nowrap">
                         {formatVND(r.netSalary)}
                       </td>
-                      <td className="px-2.5 py-2 text-right num text-slate-600 whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-right num text-slate-600 whitespace-nowrap">
                         {formatVND(r.compTotalInsurance)}
                       </td>
-                      <td className="px-2.5 py-2 text-right num font-semibold text-slate-900 whitespace-nowrap">
+
+                      <td className="px-2 py-2 text-right num font-semibold text-slate-900 whitespace-nowrap">
                         {formatVND(r.employerTotalCost)}
                       </td>
-                      <td className="px-2.5 py-2 text-center">
-                        <button
-                          type="button"
-                          onClick={() => onOpenPrintPayslips(r.employeeId)}
-                          title={`Xem & in phiếu lương của ${r.fullName}`}
-                          className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                        </button>
+
+                      <td className="px-2 py-2 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={currentMonth.locked}
+                            onClick={() => openRowEditModal(r)}
+                            title="Sửa chi tiết lương & BHXH tháng này (hoặc áp dụng nhiều tháng)"
+                            className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenPrintPayslips(r.employeeId)}
+                            title={`Xem & in phiếu lương của ${r.fullName}`}
+                            className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -340,25 +549,209 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                   <td className="sticky left-0 z-10 bg-slate-100 border-r border-slate-200 px-3 py-2.5">
                     TỔNG CỘNG THÁNG {selectedMonth}
                   </td>
-                  <td className="px-2.5 py-2.5" />
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.base)}</td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.work.plus(totals.ot))}</td>
-                  <td className="px-2.5 py-2.5 text-right num">
+                  <td className="px-2 py-2.5" />
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.base)}</td>
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.work.plus(totals.ot))}</td>
+                  <td className="px-2 py-2.5 text-right num">
                     {formatVND(totals.exempt.plus(totals.taxableAll))}
                   </td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.alloc)}</td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.bonus)}</td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.gross)}</td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.empIns)}</td>
-                  <td className="px-2.5 py-2.5 text-right num text-amber-900">{formatVND(totals.pit)}</td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.otherDed)}</td>
-                  <td className="px-2.5 py-2.5 text-right num text-emerald-900">{formatVND(totals.net)}</td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.compIns)}</td>
-                  <td className="px-2.5 py-2.5 text-right num">{formatVND(totals.empCost)}</td>
-                  <td className="px-2.5 py-2.5" />
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.alloc)}</td>
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.bonus)}</td>
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.gross)}</td>
+                  <td className="px-2 py-2.5 text-right num text-slate-600">{formatVND(totals.insBase)}</td>
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.empIns)}</td>
+                  <td className="px-2 py-2.5 text-right num text-amber-900">{formatVND(totals.pit)}</td>
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.otherDed)}</td>
+                  <td className="px-2 py-2.5 text-right num text-emerald-900">{formatVND(totals.net)}</td>
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.compIns)}</td>
+                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.empCost)}</td>
+                  <td className="px-2 py-2.5" />
                 </tr>
               </tfoot>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Detailed Monthly Salary & BHXH Edit Modal (with Apply T{m} -> T12) */}
+      {editModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl overflow-hidden shadow-xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Điều chỉnh lương &amp; BHXH Tháng {selectedMonth}/{yearPlan.year}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {editModal.row.fullName} ({editModal.row.employeeCode}) — {editModal.row.position}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditModal(null)}
+                className="p-1 rounded text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 block">Lương cơ bản Tháng {selectedMonth} (VNĐ)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editModal.baseSalary)}
+                    onChange={(e) =>
+                      setEditModal({ ...editModal, baseSalary: cleanMoney(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right font-semibold"
+                  />
+                </label>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-slate-700">Lương đóng BHXH Tháng {selectedMonth}</span>
+                    <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={editModal.enableInsurance}
+                        onChange={(e) =>
+                          setEditModal({ ...editModal, enableInsurance: e.target.checked })
+                        }
+                        className="rounded border-slate-300 accent-slate-900"
+                      />
+                      Đóng BHXH
+                    </label>
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    disabled={!editModal.enableInsurance}
+                    value={formatVND(editModal.insuranceSalary)}
+                    onChange={(e) =>
+                      setEditModal({ ...editModal, insuranceSalary: cleanMoney(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right disabled:bg-slate-100 disabled:text-slate-400"
+                  />
+                </div>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">PB Quỹ / Thưởng KPI (≥ 0)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editModal.allocatedKpi)}
+                    onChange={(e) =>
+                      setEditModal({ ...editModal, allocatedKpi: cleanMoney(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Thưởng thêm tháng này</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editModal.bonus)}
+                    onChange={(e) =>
+                      setEditModal({ ...editModal, bonus: cleanMoney(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Phụ cấp phát sinh (chịu thuế)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editModal.extraAllowanceTaxable)}
+                    onChange={(e) =>
+                      setEditModal({
+                        ...editModal,
+                        extraAllowanceTaxable: cleanMoney(e.target.value),
+                      })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Phụ cấp phát sinh (miễn thuế)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editModal.extraAllowanceExempt)}
+                    onChange={(e) =>
+                      setEditModal({
+                        ...editModal,
+                        extraAllowanceExempt: cleanMoney(e.target.value),
+                      })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Tạm ứng / Khấu trừ khác</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editModal.otherDeduction)}
+                    onChange={(e) =>
+                      setEditModal({ ...editModal, otherDeduction: cleanMoney(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-700 block">Ghi chú tháng này</span>
+                  <input
+                    type="text"
+                    value={editModal.note}
+                    onChange={(e) => setEditModal({ ...editModal, note: e.target.value })}
+                    placeholder="VD: Tăng lương từ T7, điều chỉnh mức đóng BHXH..."
+                    className="w-full h-8 px-2.5 rounded border border-slate-300"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setEditModal(null)}
+                className="h-8 px-3 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                Hủy
+              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSaveModal(false)}
+                  className="h-8 px-3.5 rounded-md border border-slate-900 bg-white text-xs font-medium text-slate-900 hover:bg-slate-100"
+                >
+                  Lưu riêng Tháng {selectedMonth}
+                </button>
+                {selectedMonth < 12 && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveModal(true)}
+                    className="h-8 px-3.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+                  >
+                    Lưu &amp; Áp dụng Lương + BHXH từ T{selectedMonth} → T12
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
