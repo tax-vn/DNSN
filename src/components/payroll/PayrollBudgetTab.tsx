@@ -4,7 +4,6 @@ import {
   Lock,
   RefreshCw,
   SlidersHorizontal,
-  Sparkles,
   Unlock,
 } from 'lucide-react';
 import {
@@ -52,13 +51,6 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
       ).sort((a, b) => a[0].localeCompare(b[0])),
     [yearPlan.year, yearPlan.workSchedule, yearPlan.extraHolidayDates]
   );
-
-  const actualCompareValue =
-    yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST'
-      ? D(annualTotals.totalEmployerCost)
-      : D(annualTotals.totalGross);
-  const targetVal = D(yearPlan.targetAnnualBudget);
-  const diffVal = actualCompareValue.minus(targetVal);
 
   const updatePlan = (patch: Partial<PayrollYearPlan>) => {
     onChangeYearPlan({
@@ -118,24 +110,13 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Left: Target Budget & Work Schedule */}
         <section className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">
-                1. Quỹ lương năm mục tiêu &amp; Quy tắc phân bổ
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Nhập tổng chi phí lương dự kiến cả năm {yearPlan.year} để hệ thống tự động phân bổ 12 tháng theo chức danh, phụ cấp và ngày công.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={employeeCount === 0}
-              onClick={() => onRunAutoAllocate({ forceRegenerateTimesheets: false })}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Phân bổ khớp quỹ lương
-            </button>
+          <div className="pb-2.5 border-b border-slate-100">
+            <h2 className="text-sm font-semibold text-slate-900">
+              1. Quỹ lương năm mục tiêu &amp; Quy tắc phân bổ
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Nhập tổng chi phí lương dự kiến cả năm {yearPlan.year}, sau đó bấm <strong>Tự động phân bổ 12 tháng</strong> ở thanh trên cùng.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
@@ -174,22 +155,6 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
                   Tổng chi phí DN (Gross + BHXH DN đóng 21,5%+)
                 </option>
               </select>
-              <span className="text-[11px] text-slate-500 block">
-                Độ lệch hiện tại:{' '}
-                <strong
-                  className={`num ${
-                    diffVal.isZero()
-                      ? 'text-emerald-700'
-                      : diffVal.abs().lte(50000)
-                      ? 'text-amber-700'
-                      : 'text-red-700'
-                  }`}
-                >
-                  {diffVal.isZero()
-                    ? '0 đ (Đã khớp)'
-                    : `${diffVal.gt(0) ? '+' : ''}${formatVND(diffVal)} đ`}
-                </strong>
-              </span>
             </label>
 
             <label className="space-y-1">
@@ -331,58 +296,16 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
 
         {/* Right: Statutory BHXH & PIT Rates */}
         <section className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-slate-500" />
-              <h2 className="text-sm font-semibold text-slate-900">
-                2. Thông số BHXH &amp; Thuế TNCN
-              </h2>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() =>
-                  updatePit({
-                    tariffMode: yearPlan.year <= 2025 ? 'AUTO' : 'TIER_7',
-                    personalDeduction: '11000000',
-                    dependentDeduction: '4400000',
-                  })
-                }
-                className={`h-6 px-2 rounded border text-[10px] font-medium transition-colors ${
-                  effectiveTariff === 'TIER_7' &&
-                  yearPlan.pitSettings.personalDeduction === '11000000'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                }`}
-                title="Áp dụng mức ≤2025: Biểu 7 bậc, giảm trừ 11 triệu / 4,4 triệu (NQ 954)"
-              >
-                ≤2025: 7 bậc · 11tr/4,4tr
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updatePit({
-                    tariffMode: yearPlan.year >= 2026 ? 'AUTO' : 'TIER_5',
-                    personalDeduction: '15500000',
-                    dependentDeduction: '6200000',
-                  })
-                }
-                className={`h-6 px-2 rounded border text-[10px] font-medium transition-colors ${
-                  effectiveTariff === 'TIER_5' &&
-                  yearPlan.pitSettings.personalDeduction === '15500000'
-                    ? 'border-blue-700 bg-blue-700 text-white'
-                    : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
-                }`}
-                title="Áp dụng mức từ 2026: Biểu 5 bậc (5%–35%), giảm trừ 15,5 triệu / 6,2 triệu"
-              >
-                2026+: 5 bậc · 15,5tr/6,2tr
-              </button>
-            </div>
+          <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100">
+            <SlidersHorizontal className="w-4 h-4 text-slate-500" />
+            <h2 className="text-sm font-semibold text-slate-900">
+              2. Thông số BHXH &amp; Thuế TNCN
+            </h2>
           </div>
 
           <div className="rounded-md border border-slate-200 bg-slate-50/80 px-2.5 py-2 space-y-1.5 text-[11px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-slate-700">Biểu thuế lũy tiến áp dụng</span>
+              <span className="font-medium text-slate-700">Chế độ Thuế TNCN áp dụng</span>
               <select
                 value={yearPlan.pitSettings.tariffMode ?? 'AUTO'}
                 onChange={(e) => {
@@ -397,20 +320,20 @@ export const PayrollBudgetTab: React.FC<PayrollBudgetTabProps> = ({
                 className="h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-800"
               >
                 <option value="AUTO">
-                  Tự động theo năm ({yearPlan.year >= 2026 ? '5 bậc' : '7 bậc'})
+                  Tự động theo năm ({yearPlan.year >= 2026 ? '5 bậc · 15,5tr/6,2tr' : '7 bậc · 11tr/4,4tr'})
                 </option>
-                <option value="TIER_5">Biểu 5 bậc (Luật 2026+)</option>
-                <option value="TIER_7">Biểu 7 bậc (≤ 2025)</option>
+                <option value="TIER_5">Biểu 5 bậc · 15,5tr/6,2tr (2026+)</option>
+                <option value="TIER_7">Biểu 7 bậc · 11tr/4,4tr (≤ 2025)</option>
               </select>
             </div>
             <div className="text-[10px] text-slate-600 leading-relaxed">
               {effectiveTariff === 'TIER_5' ? (
                 <>
-                  Đang dùng <strong className="text-blue-800">Biểu 5 bậc (2026+)</strong>: ≤10tr (5%) · 10–30tr (10%) · 30–60tr (20%) · 60–100tr (30%) · &gt;100tr (35%).
+                  Biểu <strong className="text-blue-800">5 bậc (2026+)</strong>: ≤10tr (5%) · 10–30tr (10%) · 30–60tr (20%) · 60–100tr (30%) · &gt;100tr (35%).
                 </>
               ) : (
                 <>
-                  Đang dùng <strong className="text-slate-900">Biểu 7 bậc (≤2025)</strong>: ≤5tr (5%) · 5–10tr (10%) · 10–18tr (15%) · 18–32tr (20%) · 32–52tr (25%) · 52–80tr (30%) · &gt;80tr (35%).
+                  Biểu <strong className="text-slate-900">7 bậc (≤2025)</strong>: ≤5tr (5%) · 5–10tr (10%) · 10–18tr (15%) · 18–32tr (20%) · 32–52tr (25%) · 52–80tr (30%) · &gt;80tr (35%).
                 </>
               )}
             </div>

@@ -209,7 +209,6 @@ export const PayrollPrintModal: React.FC<PayrollPrintModalProps> = ({
                   <div className="text-[11px] space-y-0.5">
                     <div className="font-bold text-xs uppercase">{company.name}</div>
                     <div>MST: {company.mst || '—'}</div>
-                    <div>Địa chỉ: {company.address || '—'}</div>
                   </div>
                   <div className="text-right text-[11px]">
                     <div className="font-semibold">Mẫu số: 02-LĐTL</div>

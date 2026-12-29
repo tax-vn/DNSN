@@ -742,16 +742,6 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-slate-700 block">Địa chỉ</span>
-                  <input
-                    type="text"
-                    value={editing.address}
-                    onChange={(e) => setEditing({ ...editing, address: e.target.value })}
-                    className="w-full h-8 px-2.5 rounded border border-slate-300"
-                  />
-                </label>
-
-                <label className="sm:col-span-3 space-y-1">
                   <span className="text-slate-700 block">Ghi chú</span>
                   <input
                     type="text"

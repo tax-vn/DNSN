@@ -227,3 +227,74 @@ export interface Form05QttSummary {
     missingInfoCount: number;
   };
 }
+
+export type PayrollQuarter = 1 | 2 | 3 | 4;
+
+export interface Form05KkEmployeeRow {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  taxCode: string;
+  cccd: string;
+  department: string;
+  position: string;
+  contractType: PayrollContractType;
+  pitMode: PayrollPitMode;
+  commitment08: boolean;
+  dependentsCount: number;
+  monthsActiveInQuarter: number;
+  month1Pit: string;
+  month2Pit: string;
+  month3Pit: string;
+  totalGross: string;
+  totalExempt: string;
+  totalTaxableIncome: string; // Tổng TNCT quý
+  totalInsuranceDeducted: string; // BHXH bắt buộc NLĐ đóng trong quý
+  totalFamilyDeduction: string; // Tổng GTGC bản thân + NPT trong quý
+  totalAssessableIncome: string; // Tổng TN tính thuế trong quý
+  totalPitWithheld: string; // Tổng thuế TNCN đã khấu trừ / phải nộp trong quý
+  hasPitWithheld: boolean;
+  missingTaxCode: boolean;
+  missingCccd: boolean;
+}
+
+export interface Form05KkQuarterSummary {
+  year: number;
+  quarter: PayrollQuarter;
+  monthNumbers: [number, number, number];
+  rows: Form05KkEmployeeRow[];
+  withheldRows: Form05KkEmployeeRow[]; // Danh sách cá nhân có phát sinh thuế TNCN phải nộp (> 0)
+  // Official HTKK Form 05/KK-TNCN (TT 80/2021/TT-BTC) indicators
+  indicators: {
+    c21_totalEmployees: number; // [21] Tổng số người lao động
+    c22_residentLongTermEmployees: number; // [22] Trong đó: Cá nhân cư trú có HĐLĐ (>= 3 tháng)
+    c23_totalWithheldIndividuals: number; // [23] Tổng số cá nhân đã khấu trừ thuế (= [24] + [25])
+    c24_residentWithheldIndividuals: number; // [24] Cá nhân cư trú đã khấu trừ thuế
+    c25_nonResidentWithheldIndividuals: number; // [25] Cá nhân không cư trú (0)
+    c26_totalTaxableIncome: string; // [26] Tổng TNCT trả cho cá nhân (= [27] + [28])
+    c27_residentTaxableIncome: string; // [27] Cá nhân cư trú
+    c28_nonResidentTaxableIncome: string; // [28] Cá nhân không cư trú (0)
+    c29_taxableIncomeOfWithheld: string; // [29] Tổng TNCT trả cho cá nhân thuộc diện phải khấu trừ thuế (= [30] + [31])
+    c30_residentTaxableIncomeOfWithheld: string; // [30] Cá nhân cư trú
+    c31_nonResidentTaxableIncomeOfWithheld: string; // [31] Cá nhân không cư trú (0)
+    c32_totalPitWithheld: string; // [32] Tổng số thuế TNCN đã khấu trừ (= [33] + [34])
+    c33_residentPitWithheld: string; // [33] Cá nhân cư trú
+    c34_nonResidentPitWithheld: string; // [34] Cá nhân không cư trú (0)
+  };
+  totals: {
+    totalGross: string;
+    totalExempt: string;
+    totalInsurance: string;
+    totalFamilyDeduction: string;
+    totalAssessable: string;
+    month1Pit: string;
+    month2Pit: string;
+    month3Pit: string;
+    totalPitWithheld: string;
+    missingInfoCount: number;
+  };
+}
+
+export type MisaAccountingStandard = 'TT133' | 'TT200';
+export type MisaExportGrouping = 'MONTHLY_SUMMARY' | 'BY_EMPLOYEE';
+

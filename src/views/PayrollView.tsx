@@ -1,24 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
+  Database,
   FileSpreadsheet,
   Scale,
   SlidersHorizontal,
   Sparkles,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import * as db from '../db/indexedDb';
 import {
   AttendanceCode,
   EmployeeMonthAdjustment,
+  MisaAccountingStandard,
+  MisaExportGrouping,
   PayrollEmployee,
   PayrollMonthRecord,
+  PayrollQuarter,
   PayrollYearPlan,
 } from '../types/payroll';
 import {
   autoAllocateAnnualPayroll,
+  buildForm05KkQuarterSummary,
   buildForm05QttSummary,
   computeAnnualTotals,
   createDefaultYearPlan,
@@ -32,7 +38,10 @@ import {
   isEmployeeActiveInMonth,
 } from '../engines/vietnamHolidays';
 import {
+  exportForm05KkAllQuartersExcel,
+  exportForm05KkQuarterExcel,
   exportForm05QttExcel,
+  exportMisaAccountingExcel,
   exportPayroll12MonthsExcel,
 } from '../utils/payrollExcel';
 import { D, formatVND } from '../utils/decimal';
@@ -157,6 +166,11 @@ export const PayrollView: React.FC = () => {
     mode: PayrollPrintMode;
     employeeId?: string;
   }>({ open: false, mode: 'PAYROLL' });
+
+  const [misaModalOpen, setMisaModalOpen] = useState(false);
+  const [misaStandard, setMisaStandard] = useState<MisaAccountingStandard>('TT133');
+  const [misaGrouping, setMisaGrouping] = useState<MisaExportGrouping>('MONTHLY_SUMMARY');
+  const [misaScope, setMisaScope] = useState<'ALL_12' | 'SELECTED_MONTH'>('ALL_12');
 
   const loadPayroll = useCallback(async () => {
     if (!activeCompanyId) return;
@@ -607,6 +621,40 @@ export const PayrollView: React.FC = () => {
     [monthsForYear, employees, yearPlan, selectedYear, persistMonthRecords, notify]
   );
 
+  const handleCopyPrevMonthAdjustments = useCallback(
+    (targetMonth: number) => {
+      if (targetMonth <= 1) return;
+      const prevRec = monthsForYear.find((m) => m.month === targetMonth - 1);
+      const currRec = monthsForYear.find((m) => m.month === targetMonth);
+      if (!prevRec || !currRec || currRec.locked) return;
+
+      const nextAdj: Record<string, EmployeeMonthAdjustment> = { ...currRec.adjustments };
+      for (const emp of employees) {
+        const pAdj = prevRec.adjustments[emp.id];
+        if (!pAdj) continue;
+        const cAdj = nextAdj[emp.id] ?? {
+          employeeId: emp.id,
+          bonus: '0',
+          extraAllowanceTaxable: '0',
+          extraAllowanceExempt: '0',
+          otherDeduction: '0',
+          note: '',
+        };
+        nextAdj[emp.id] = {
+          ...cAdj,
+          baseSalaryOverride: pAdj.baseSalaryOverride,
+          manualBaseSalary: pAdj.manualBaseSalary,
+          insuranceSalaryOverride: pAdj.insuranceSalaryOverride,
+          enableInsuranceOverride: pAdj.enableInsuranceOverride,
+        };
+      }
+      const recomputed = recomputeMonthRecord({ ...currRec, adjustments: nextAdj }, employees, yearPlan);
+      void persistSingleMonth(recomputed);
+      notify(`Đã sao chép mức lương & BHXH từ Tháng ${targetMonth - 1} sang Tháng ${targetMonth}.`, 'success');
+    },
+    [monthsForYear, employees, yearPlan, persistSingleMonth, notify]
+  );
+
   const handleExport12MonthsExcel = useCallback(() => {
     if (!dataset?.company) return;
     if (!monthsForYear.some((m) => m.rows.length > 0)) {
@@ -620,14 +668,62 @@ export const PayrollView: React.FC = () => {
       months: monthsForYear,
       qttSummary,
     });
-    notify(`Đã xuất file Excel Bảng chấm công & Bảng lương 12 tháng năm ${selectedYear}.`, 'success');
+    notify(`Đã xuất Excel Bảng chấm công & Bảng lương chi tiết BHXH/BHYT/BHTN năm ${selectedYear}.`, 'success');
   }, [dataset?.company, monthsForYear, yearPlan, employees, qttSummary, selectedYear, notify]);
+
+  const handleExport05KkQuarter = useCallback(
+    (quarter: PayrollQuarter) => {
+      if (!dataset?.company) return;
+      const qSum = buildForm05KkQuarterSummary(employees, yearPlan, monthsForYear, quarter);
+      exportForm05KkQuarterExcel(dataset.company, yearPlan, qSum);
+      notify(`Đã xuất Excel 05/KK-TNCN & Bảng kê chi tiết HTKK Quý ${quarter}/${selectedYear}.`, 'success');
+    },
+    [dataset?.company, employees, yearPlan, monthsForYear, selectedYear, notify]
+  );
+
+  const handleExport05KkAllQuarters = useCallback(() => {
+    if (!dataset?.company) return;
+    exportForm05KkAllQuartersExcel(dataset.company, yearPlan, employees, monthsForYear);
+    notify(`Đã xuất Excel 05/KK-TNCN (HTKK) cả 4 Quý năm ${selectedYear}.`, 'success');
+  }, [dataset?.company, yearPlan, employees, monthsForYear, selectedYear, notify]);
 
   const handleExportQttExcel = useCallback(() => {
     if (!dataset?.company) return;
     exportForm05QttExcel(dataset.company, yearPlan, qttSummary);
     notify(`Đã xuất file Excel Quyết toán Thuế TNCN 05/QTT năm ${selectedYear}.`, 'success');
   }, [dataset?.company, yearPlan, qttSummary, selectedYear, notify]);
+
+  const handleConfirmMisaExport = useCallback(() => {
+    if (!dataset?.company) return;
+    if (!monthsForYear.some((m) => m.rows.length > 0)) {
+      notify('Chưa có số liệu bảng lương để kết xuất MISA.', 'error');
+      return;
+    }
+    exportMisaAccountingExcel({
+      company: dataset.company,
+      yearPlan,
+      employees,
+      months: monthsForYear,
+      standard: misaStandard,
+      grouping: misaGrouping,
+      onlyMonth: misaScope === 'SELECTED_MONTH' ? selectedMonth : undefined,
+    });
+    setMisaModalOpen(false);
+    notify(
+      `Đã xuất file Excel import MISA SME/AMIS (${misaStandard === 'TT133' ? 'Thông tư 133' : 'Thông tư 200'}).`,
+      'success'
+    );
+  }, [
+    dataset?.company,
+    monthsForYear,
+    yearPlan,
+    employees,
+    misaStandard,
+    misaGrouping,
+    misaScope,
+    selectedMonth,
+    notify,
+  ]);
 
   const actualMetric =
     yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST'
@@ -698,7 +794,15 @@ export const PayrollView: React.FC = () => {
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-              Xuất Excel 12 tháng
+              Xuất Excel 12T (BHXH chi tiết)
+            </button>
+            <button
+              type="button"
+              onClick={() => setMisaModalOpen(true)}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-blue-200 bg-blue-50 text-xs font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+            >
+              <Database className="w-3.5 h-3.5" />
+              Xuất MISA SME/AMIS
             </button>
             <button
               type="button"
@@ -768,7 +872,7 @@ export const PayrollView: React.FC = () => {
             { id: 'employees', label: `2. Hồ sơ nhân sự (${employees.length})`, icon: Users },
             { id: 'timesheet', label: '3. Bảng chấm công 12T', icon: CalendarDays },
             { id: 'payroll', label: '4. Bảng lương & Phiếu lương', icon: Wallet },
-            { id: 'qtt05', label: '5. Tổng hợp 05/QTT-TNCN', icon: Scale },
+            { id: 'qtt05', label: '5. Thuế TNCN (05/KK & 05/QTT)', icon: Scale },
           ] as { id: PayrollTabId; label: string; icon: React.ComponentType<{ className?: string }> }[]
         ).map((tab) => {
           const Icon = tab.icon;
@@ -839,34 +943,148 @@ export const PayrollView: React.FC = () => {
       {activeTab === 'payroll' && (
         <PayrollSheetTab
           yearPlan={yearPlan}
+          employees={employees}
           months={monthsForYear}
           selectedMonth={selectedMonth}
           onSelectMonth={setSelectedMonth}
           onToggleLockMonth={handleToggleLockMonth}
           onUpdateAdjustment={handleUpdateAdjustment}
           onApplySalaryForward={handleApplySalaryForward}
-          onRebalanceOpenMonths={() =>
-            handleRunAutoAllocate({ forceRegenerateTimesheets: false })
-          }
+          onCopyPrevMonthAdjustments={handleCopyPrevMonthAdjustments}
           onOpenPrintPayroll={() =>
             setPrintModalState({ open: true, mode: 'PAYROLL' })
           }
           onOpenPrintPayslips={(employeeId) =>
             setPrintModalState({ open: true, mode: 'PAYSLIP', employeeId })
           }
-          onExport12MonthsExcel={handleExport12MonthsExcel}
+          onOpenMisaExport={() => setMisaModalOpen(true)}
         />
       )}
 
       {activeTab === 'qtt05' && (
         <PayrollQtt05Tab
           yearPlan={yearPlan}
+          employees={employees}
+          months={monthsForYear}
           qttSummary={qttSummary}
+          onExport05KkQuarterExcel={handleExport05KkQuarter}
+          onExport05KkAllQuartersExcel={handleExport05KkAllQuarters}
           onExportQttExcel={handleExportQttExcel}
           onPrintQtt={() =>
             setPrintModalState({ open: true, mode: 'FORM_05_QTT' })
           }
         />
+      )}
+
+      {/* MISA SME / AMIS Excel Export Options Modal */}
+      {misaModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden shadow-xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Kết xuất Excel import MISA SME / MISA AMIS Kế toán
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Gồm 3 sheet: Chứng từ nghiệp vụ khác (Hạch toán lương &amp; BHXH), Danh mục Nhân viên, Bảng đối chiếu cân đối.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMisaModalOpen(false)}
+                className="p-1 rounded text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="space-y-1.5">
+                <span className="font-medium text-slate-700 block">Chế độ kế toán đang dùng trên MISA</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMisaStandard('TT133')}
+                    className={`p-2.5 rounded-lg border text-left transition-colors ${
+                      misaStandard === 'TT133'
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="font-semibold">Thông tư 133 (DN nhỏ/siêu nhỏ)</div>
+                    <div className={`text-[10px] mt-0.5 ${misaStandard === 'TT133' ? 'text-slate-300' : 'text-slate-500'}`}>
+                      TK 6422 · 3341 · 3383/3384/3385 · 3335
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMisaStandard('TT200')}
+                    className={`p-2.5 rounded-lg border text-left transition-colors ${
+                      misaStandard === 'TT200'
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="font-semibold">Thông tư 200</div>
+                    <div className={`text-[10px] mt-0.5 ${misaStandard === 'TT200' ? 'text-slate-300' : 'text-slate-500'}`}>
+                      TK 6421 · 3341 · 3383/3384/3386 · 3335
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 block">Phạm vi kết xuất</span>
+                  <select
+                    value={misaScope}
+                    onChange={(e) => setMisaScope(e.target.value as 'ALL_12' | 'SELECTED_MONTH')}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 bg-white text-xs"
+                  >
+                    <option value="ALL_12">Cả năm {selectedYear} (12 tháng)</option>
+                    <option value="SELECTED_MONTH">
+                      Riêng Tháng {selectedMonth}/{selectedYear}
+                    </option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 block">Chi tiết dòng hạch toán</span>
+                  <select
+                    value={misaGrouping}
+                    onChange={(e) => setMisaGrouping(e.target.value as MisaExportGrouping)}
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 bg-white text-xs"
+                  >
+                    <option value="MONTHLY_SUMMARY">Gộp tổng từng tháng (gọn sổ)</option>
+                    <option value="BY_EMPLOYEE">Chi tiết theo từng Mã nhân viên</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMisaModalOpen(false)}
+                className="h-8 px-3.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmMisaExport}
+                className="inline-flex items-center gap-1.5 h-8 px-4 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Tải file Excel import MISA
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* A4 Print / PDF Modal */}

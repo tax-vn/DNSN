@@ -1,14 +1,21 @@
 import * as XLSX from 'xlsx';
 import { CompanyProfile } from '../types/inventory';
 import {
+  Form05KkQuarterSummary,
   Form05QttSummary,
+  MisaAccountingStandard,
+  MisaExportGrouping,
   PayrollContractType,
   PayrollEmployee,
   PayrollMonthRecord,
   PayrollPitMode,
   PayrollYearPlan,
 } from '../types/payroll';
-import { computeAnnualTotals, resolveEffectivePitTariff } from '../engines/payrollEngine';
+import {
+  buildForm05KkQuarterSummary,
+  computeAnnualTotals,
+  resolveEffectivePitTariff,
+} from '../engines/payrollEngine';
 import { getDaysInMonth } from '../engines/vietnamHolidays';
 import { D, parseLocaleDecimal } from './decimal';
 import { createId, normalizeMatchKey, normalizeSpaces, parseVietnameseDate } from './normalize';
@@ -442,11 +449,13 @@ export function exportPayroll12MonthsExcel(params: {
   const wb = XLSX.utils.book_new();
   const annualTotals = computeAnnualTotals(months);
 
-  // 1. Sheet: TongHop_Nam
+  const rates = yearPlan.insuranceRates;
+
+  // 1. Sheet: TongHop_Nam (with itemized BHXH/BHYT/BHTN for both NLĐ & CT)
   const summaryRows: unknown[][] = [
     [company.name.toUpperCase()],
-    [`MST: ${company.mst || '—'} | Địa chỉ: ${company.address || '—'}`],
-    [`BẢNG TỔNG HỢP QUỸ LƯƠNG & CHI PHÍ NHÂN CÔNG NĂM ${yearPlan.year}`],
+    [`MST: ${company.mst || '—'}`],
+    [`BẢNG TỔNG HỢP QUỸ LƯƠNG, BẢO HIỂM CHI TIẾT & THUẾ TNCN NĂM ${yearPlan.year}`],
     [
       `Mục tiêu quỹ lương năm (${
         yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST' ? 'Tổng chi phí DN' : 'Tổng thu nhập Gross'
@@ -465,10 +474,18 @@ export function exportPayroll12MonthsExcel(params: {
       'Số NV',
       'Công chuẩn',
       'Tổng Lương Gross',
-      'BHXH NLĐ (10,5%)',
+      `BHXH NLĐ (${rates.empBhxh}%)`,
+      `BHYT NLĐ (${rates.empBhyt}%)`,
+      `BHTN NLĐ (${rates.empBhtn}%)`,
+      'Tổng BH NLĐ',
       'Thuế TNCN khấu trừ',
       'Tổng Thực lĩnh (Net)',
-      'BHXH DN (21,5%+)',
+      `BHXH CT (${rates.compBhxh}%)`,
+      `BHYT CT (${rates.compBhyt}%)`,
+      `BHTN CT (${rates.compBhtn}%)`,
+      `KPCĐ CT (${rates.compUnion}%)`,
+      'Tổng BH CT',
+      'Tổng BH nộp CQBH (NLĐ+CT)',
       'Tổng chi phí DN',
       'Trạng thái',
     ],
@@ -477,9 +494,16 @@ export function exportPayroll12MonthsExcel(params: {
   const sortedMonths = [...months].sort((a, b) => a.month - b.month);
   for (const m of sortedMonths) {
     const gross = m.rows.reduce((s, r) => s + toNum(r.grossIncome), 0);
+    const empBhxh = m.rows.reduce((s, r) => s + toNum(r.empBhxh), 0);
+    const empBhyt = m.rows.reduce((s, r) => s + toNum(r.empBhyt), 0);
+    const empBhtn = m.rows.reduce((s, r) => s + toNum(r.empBhtn), 0);
     const empIns = m.rows.reduce((s, r) => s + toNum(r.empTotalInsurance), 0);
     const pit = m.rows.reduce((s, r) => s + toNum(r.pitTax), 0);
     const net = m.rows.reduce((s, r) => s + toNum(r.netSalary), 0);
+    const compBhxh = m.rows.reduce((s, r) => s + toNum(r.compBhxh), 0);
+    const compBhyt = m.rows.reduce((s, r) => s + toNum(r.compBhyt), 0);
+    const compBhtn = m.rows.reduce((s, r) => s + toNum(r.compBhtn), 0);
+    const compUnion = m.rows.reduce((s, r) => s + toNum(r.compUnion), 0);
     const compIns = m.rows.reduce((s, r) => s + toNum(r.compTotalInsurance), 0);
     const totalCost = m.rows.reduce((s, r) => s + toNum(r.employerTotalCost), 0);
     summaryRows.push([
@@ -487,10 +511,18 @@ export function exportPayroll12MonthsExcel(params: {
       m.rows.length,
       m.standardDays,
       gross,
+      empBhxh,
+      empBhyt,
+      empBhtn,
       empIns,
       pit,
       net,
+      compBhxh,
+      compBhyt,
+      compBhtn,
+      compUnion,
       compIns,
+      empIns + compIns - compUnion,
       totalCost,
       m.locked ? 'Đã khóa' : 'Đang mở',
     ]);
@@ -501,38 +533,54 @@ export function exportPayroll12MonthsExcel(params: {
     '',
     '',
     toNum(annualTotals.totalGross),
+    toNum(annualTotals.totalEmpBhxh),
+    toNum(annualTotals.totalEmpBhyt),
+    toNum(annualTotals.totalEmpBhtn),
     toNum(annualTotals.totalEmpIns),
     toNum(annualTotals.totalPit),
     toNum(annualTotals.totalNet),
+    toNum(annualTotals.totalCompBhxh),
+    toNum(annualTotals.totalCompBhyt),
+    toNum(annualTotals.totalCompBhtn),
+    toNum(annualTotals.totalCompUnion),
     toNum(annualTotals.totalCompIns),
+    toNum(annualTotals.totalEmpIns) + toNum(annualTotals.totalCompIns) - toNum(annualTotals.totalCompUnion),
     toNum(annualTotals.totalEmployerCost),
     '',
   ]);
 
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   wsSummary['!cols'] = [
-    { wch: 22 },
-    { wch: 10 },
-    { wch: 12 },
-    { wch: 18 },
-    { wch: 18 },
-    { wch: 18 },
-    { wch: 18 },
-    { wch: 18 },
     { wch: 20 },
+    { wch: 8 },
+    { wch: 11 },
+    { wch: 17 },
+    { wch: 15 },
+    { wch: 15 },
     { wch: 14 },
+    { wch: 16 },
+    { wch: 17 },
+    { wch: 17 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 12 },
   ];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'TongHop_Nam');
 
   // 2. Sheets: 05-1BK & 05-2BK
   appendForm05SheetsToWorkbook(wb, company, yearPlan, qttSummary);
 
-  // 3. 12 Monthly Payroll Sheets (Luong_T01..T12)
+  // 3. 12 Monthly Payroll Sheets (Luong_T01..T12) with full itemized BHXH/BHYT/BHTN for NLĐ & CT
   for (const m of sortedMonths) {
     const mm = String(m.month).padStart(2, '0');
     const sheetRows: unknown[][] = [
       [company.name.toUpperCase()],
-      [`BẢNG THANH TOÁN TIỀN LƯƠNG THÁNG ${mm}/${m.year}`],
+      [`BẢNG THANH TOÁN TIỀN LƯƠNG & CHI TIẾT BHXH/BHYT/BHTN THÁNG ${mm}/${m.year}`],
       [`Công chuẩn: ${m.standardDays} ngày | Số nhân sự: ${m.rows.length}`],
       [],
       [
@@ -550,13 +598,21 @@ export function exportPayroll12MonthsExcel(params: {
         'Thưởng thêm',
         'Tổng thu nhập (Gross)',
         'Lương đóng BHXH',
-        'BHXH NLĐ',
+        `BHXH NLĐ (${rates.empBhxh}%)`,
+        `BHYT NLĐ (${rates.empBhyt}%)`,
+        `BHTN NLĐ (${rates.empBhtn}%)`,
+        'Tổng BH NLĐ',
         'Giảm trừ GC',
         'Thu nhập tính thuế',
-        'Thuế TNCN',
+        'Thuế TNCN (Auto KT)',
         'Khấu trừ khác',
         'Thực lĩnh (Net)',
-        'BHXH DN đóng',
+        `BHXH CT (${rates.compBhxh}%)`,
+        `BHYT CT (${rates.compBhyt}%)`,
+        `BHTN CT (${rates.compBhtn}%)`,
+        `KPCĐ CT (${rates.compUnion}%)`,
+        'Tổng BH CT',
+        'Tổng BH nộp CQBH (NLĐ+CT)',
         'Tổng chi phí DN',
         'Số tài khoản',
         'Ngân hàng',
@@ -564,6 +620,9 @@ export function exportPayroll12MonthsExcel(params: {
     ];
 
     m.rows.forEach((r, idx) => {
+      const empIns = toNum(r.empTotalInsurance);
+      const compIns = toNum(r.compTotalInsurance);
+      const compUnion = toNum(r.compUnion);
       sheetRows.push([
         idx + 1,
         r.employeeCode,
@@ -579,13 +638,21 @@ export function exportPayroll12MonthsExcel(params: {
         toNum(r.manualBonus),
         toNum(r.grossIncome),
         toNum(r.insuranceBase),
-        toNum(r.empTotalInsurance),
+        toNum(r.empBhxh),
+        toNum(r.empBhyt),
+        toNum(r.empBhtn),
+        empIns,
         toNum(r.personalDeduction) + toNum(r.dependentDeduction),
         toNum(r.assessableIncome),
         toNum(r.pitTax),
         toNum(r.otherDeduction),
         toNum(r.netSalary),
-        toNum(r.compTotalInsurance),
+        toNum(r.compBhxh),
+        toNum(r.compBhyt),
+        toNum(r.compBhtn),
+        compUnion,
+        compIns,
+        empIns + compIns - compUnion,
         toNum(r.employerTotalCost),
         r.bankAccount,
         r.bankName,
@@ -593,29 +660,43 @@ export function exportPayroll12MonthsExcel(params: {
     });
 
     // Total row
+    const sumRow = (picker: (r: PayrollMonthRecord['rows'][number]) => string) =>
+      m.rows.reduce((s, r) => s + toNum(picker(r)), 0);
+    const totEmpIns = sumRow((r) => r.empTotalInsurance);
+    const totCompIns = sumRow((r) => r.compTotalInsurance);
+    const totCompUnion = sumRow((r) => r.compUnion);
+
     sheetRows.push([
       '',
       '',
       'TỔNG CỘNG',
       '',
-      m.rows.reduce((s, r) => s + toNum(r.baseSalaryRate), 0),
+      sumRow((r) => r.baseSalaryRate),
       '',
-      m.rows.reduce((s, r) => s + toNum(r.workSalary), 0),
-      m.rows.reduce((s, r) => s + toNum(r.otSalary), 0),
-      m.rows.reduce((s, r) => s + toNum(r.exemptAllowances), 0),
-      m.rows.reduce((s, r) => s + toNum(r.taxableAllowances), 0),
-      m.rows.reduce((s, r) => s + toNum(r.allocatedAdjustment), 0),
-      m.rows.reduce((s, r) => s + toNum(r.manualBonus), 0),
-      m.rows.reduce((s, r) => s + toNum(r.grossIncome), 0),
-      m.rows.reduce((s, r) => s + toNum(r.insuranceBase), 0),
-      m.rows.reduce((s, r) => s + toNum(r.empTotalInsurance), 0),
+      sumRow((r) => r.workSalary),
+      sumRow((r) => r.otSalary),
+      sumRow((r) => r.exemptAllowances),
+      sumRow((r) => r.taxableAllowances),
+      sumRow((r) => r.allocatedAdjustment),
+      sumRow((r) => r.manualBonus),
+      sumRow((r) => r.grossIncome),
+      sumRow((r) => r.insuranceBase),
+      sumRow((r) => r.empBhxh),
+      sumRow((r) => r.empBhyt),
+      sumRow((r) => r.empBhtn),
+      totEmpIns,
       m.rows.reduce((s, r) => s + toNum(r.personalDeduction) + toNum(r.dependentDeduction), 0),
-      m.rows.reduce((s, r) => s + toNum(r.assessableIncome), 0),
-      m.rows.reduce((s, r) => s + toNum(r.pitTax), 0),
-      m.rows.reduce((s, r) => s + toNum(r.otherDeduction), 0),
-      m.rows.reduce((s, r) => s + toNum(r.netSalary), 0),
-      m.rows.reduce((s, r) => s + toNum(r.compTotalInsurance), 0),
-      m.rows.reduce((s, r) => s + toNum(r.employerTotalCost), 0),
+      sumRow((r) => r.assessableIncome),
+      sumRow((r) => r.pitTax),
+      sumRow((r) => r.otherDeduction),
+      sumRow((r) => r.netSalary),
+      sumRow((r) => r.compBhxh),
+      sumRow((r) => r.compBhyt),
+      sumRow((r) => r.compBhtn),
+      totCompUnion,
+      totCompIns,
+      totEmpIns + totCompIns - totCompUnion,
+      sumRow((r) => r.employerTotalCost),
       '',
       '',
     ]);
@@ -632,17 +713,25 @@ export function exportPayroll12MonthsExcel(params: {
       { wch: 13 },
       { wch: 14 },
       { wch: 14 },
-      { wch: 15 },
+      { wch: 14 },
       { wch: 14 },
       { wch: 17 },
       { wch: 15 },
       { wch: 14 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 15 },
       { wch: 15 },
       { wch: 16 },
-      { wch: 14 },
+      { wch: 15 },
       { wch: 13 },
       { wch: 17 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 13 },
       { wch: 15 },
+      { wch: 20 },
       { wch: 17 },
       { wch: 18 },
       { wch: 16 },
@@ -857,5 +946,553 @@ export function exportForm05QttExcel(
   const wb = XLSX.utils.book_new();
   appendForm05SheetsToWorkbook(wb, company, yearPlan, qttSummary);
   const fileName = `QuyetToan_05QTT_TNCN_${yearPlan.year}_${sanitizeFilePart(company.mst || company.name)}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+}
+
+function appendForm05KkQuarterSheets(
+  wb: XLSX.WorkBook,
+  company: CompanyProfile,
+  yearPlan: PayrollYearPlan,
+  qSummary: Form05KkQuarterSummary,
+  sheetPrefix = ''
+): void {
+  const [m1, m2, m3] = qSummary.monthNumbers;
+  const ind = qSummary.indicators;
+  const tierText =
+    resolveEffectivePitTariff(yearPlan.year, yearPlan.pitSettings.tariffMode) === 'TIER_5'
+      ? '5 bậc'
+      : '7 bậc';
+
+  // Sheet 1: Official HTKK Form 05/KK-TNCN indicators [21]..[34]
+  const tokhaiRows: unknown[][] = [
+    [company.name.toUpperCase()],
+    [`MST: ${company.mst || '—'}`],
+    [
+      `TỜ KHAI KHẤU TRỪ THUẾ THU NHẬP CÁ NHÂN — MẪU 05/KK-TNCN (HTKK / TT 80/2021/TT-BTC)`,
+    ],
+    [
+      `Kỳ tính thuế: Quý ${qSummary.quarter}/${qSummary.year} (Tháng ${m1}, ${m2}, ${m3}) | Biểu lũy tiến: ${tierText} | GTGC: ${toNum(
+        yearPlan.pitSettings.personalDeduction
+      ).toLocaleString('vi-VN')} / ${toNum(yearPlan.pitSettings.dependentDeduction).toLocaleString(
+        'vi-VN'
+      )} đ`,
+    ],
+    [],
+    ['STT', 'Chỉ tiêu trên HTKK (05/KK-TNCN)', 'Mã chỉ tiêu', 'ĐVT', 'Số liệu kê khai'],
+    [1, 'Tổng số người lao động', '[21]', 'Người', ind.c21_totalEmployees],
+    [
+      2,
+      '   Trong đó: Cá nhân cư trú có hợp đồng lao động (≥ 3 tháng)',
+      '[22]',
+      'Người',
+      ind.c22_residentLongTermEmployees,
+    ],
+    [3, 'Tổng số cá nhân đã khấu trừ thuế ([23] = [24] + [25])', '[23]', 'Người', ind.c23_totalWithheldIndividuals],
+    [4, '   Cá nhân cư trú đã khấu trừ thuế', '[24]', 'Người', ind.c24_residentWithheldIndividuals],
+    [5, '   Cá nhân không cư trú đã khấu trừ thuế', '[25]', 'Người', ind.c25_nonResidentWithheldIndividuals],
+    [6, 'Tổng thu nhập chịu thuế (TNCT) trả cho cá nhân ([26] = [27] + [28])', '[26]', 'VNĐ', toNum(ind.c26_totalTaxableIncome)],
+    [7, '   Cá nhân cư trú', '[27]', 'VNĐ', toNum(ind.c27_residentTaxableIncome)],
+    [8, '   Cá nhân không cư trú', '[28]', 'VNĐ', toNum(ind.c28_nonResidentTaxableIncome)],
+    [
+      9,
+      'Tổng TNCT trả cho cá nhân thuộc diện phải khấu trừ thuế ([29] = [30] + [31])',
+      '[29]',
+      'VNĐ',
+      toNum(ind.c29_taxableIncomeOfWithheld),
+    ],
+    [10, '   Cá nhân cư trú', '[30]', 'VNĐ', toNum(ind.c30_residentTaxableIncomeOfWithheld)],
+    [11, '   Cá nhân không cư trú', '[31]', 'VNĐ', toNum(ind.c31_nonResidentTaxableIncomeOfWithheld)],
+    [12, 'Tổng số thuế TNCN đã khấu trừ ([32] = [33] + [34])', '[32]', 'VNĐ', toNum(ind.c32_totalPitWithheld)],
+    [13, '   Cá nhân cư trú (Số thuế TNCN phải nộp NSNN trong quý)', '[33]', 'VNĐ', toNum(ind.c33_residentPitWithheld)],
+    [14, '   Cá nhân không cư trú', '[34]', 'VNĐ', toNum(ind.c34_nonResidentPitWithheld)],
+  ];
+
+  const wsTk = XLSX.utils.aoa_to_sheet(tokhaiRows);
+  wsTk['!cols'] = [{ wch: 6 }, { wch: 56 }, { wch: 14 }, { wch: 10 }, { wch: 22 }];
+  XLSX.utils.book_append_sheet(wb, wsTk, `${sheetPrefix}05KK_Q${qSummary.quarter}_ToKhai`.slice(0, 31));
+
+  // Sheet 2: Detailed HTKK Employee Tax Payable List (Bảng kê chi tiết danh sách số thuế phải nộp)
+  const detailRows: unknown[][] = [
+    [company.name.toUpperCase()],
+    [`MST: ${company.mst || '—'}`],
+    [
+      `BẢNG KÊ CHI TIẾT DANH SÁCH CÁ NHÂN & SỐ THUẾ TNCN PHẢI NỘP — QUÝ ${qSummary.quarter}/${qSummary.year} (ĐỐI CHIẾU HTKK 05/KK-TNCN)`,
+    ],
+    [],
+    [
+      'STT',
+      'Mã NV',
+      'Họ và tên',
+      'MST cá nhân',
+      'Số CCCD/CMND',
+      'Chế độ tính thuế',
+      'Số tháng',
+      'Số NPT',
+      'Tổng Gross quý',
+      'TN miễn thuế quý',
+      'Tổng TNCT quý ([26])',
+      'BHXH NLĐ được trừ',
+      'Giảm trừ gia cảnh quý',
+      'TN tính thuế quý',
+      `Thuế TNCN T${m1}`,
+      `Thuế TNCN T${m2}`,
+      `Thuế TNCN T${m3}`,
+      'Tổng thuế TNCN phải nộp ([32])',
+      'Diện khấu trừ ([23])',
+    ],
+  ];
+
+  const pitModeLabel = (m: PayrollPitMode, ck08: boolean) => {
+    if (m === 'FLAT_10') return ck08 ? 'Khấu trừ 10% (Có CK 08)' : 'Khấu trừ 10%';
+    if (m === 'EXEMPT') return 'Miễn thuế';
+    return `Lũy tiến ${tierText}`;
+  };
+
+  qSummary.rows.forEach((r, idx) => {
+    detailRows.push([
+      idx + 1,
+      r.employeeCode,
+      r.fullName,
+      r.taxCode,
+      r.cccd,
+      pitModeLabel(r.pitMode, r.commitment08),
+      r.monthsActiveInQuarter,
+      r.dependentsCount,
+      toNum(r.totalGross),
+      toNum(r.totalExempt),
+      toNum(r.totalTaxableIncome),
+      toNum(r.totalInsuranceDeducted),
+      toNum(r.totalFamilyDeduction),
+      toNum(r.totalAssessableIncome),
+      toNum(r.month1Pit),
+      toNum(r.month2Pit),
+      toNum(r.month3Pit),
+      toNum(r.totalPitWithheld),
+      r.hasPitWithheld ? 'Có khấu trừ' : 'Chưa đến mức nộp',
+    ]);
+  });
+
+  detailRows.push([
+    '',
+    '',
+    'TỔNG CỘNG QUÝ',
+    '',
+    '',
+    '',
+    '',
+    '',
+    toNum(qSummary.totals.totalGross),
+    toNum(qSummary.totals.totalExempt),
+    toNum(ind.c26_totalTaxableIncome),
+    toNum(qSummary.totals.totalInsurance),
+    toNum(qSummary.totals.totalFamilyDeduction),
+    toNum(qSummary.totals.totalAssessable),
+    toNum(qSummary.totals.month1Pit),
+    toNum(qSummary.totals.month2Pit),
+    toNum(qSummary.totals.month3Pit),
+    toNum(ind.c32_totalPitWithheld),
+    `${ind.c23_totalWithheldIndividuals}/${ind.c21_totalEmployees} NLĐ`,
+  ]);
+
+  const wsDetail = XLSX.utils.aoa_to_sheet(detailRows);
+  wsDetail['!cols'] = [
+    { wch: 5 },
+    { wch: 10 },
+    { wch: 24 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 20 },
+    { wch: 9 },
+    { wch: 8 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 17 },
+    { wch: 16 },
+    { wch: 17 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 18 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsDetail, `${sheetPrefix}BK_Q${qSummary.quarter}_HTKK`.slice(0, 31));
+
+  // Sheet 3: Filtered list of ONLY employees with PIT > 0 (Danh sách cá nhân phát sinh thuế phải nộp)
+  const payableOnlyRows: unknown[][] = [
+    [company.name.toUpperCase()],
+    [`DANH SÁCH CÁ NHÂN PHÁT SINH SỐ THUẾ TNCN PHẢI NỘP — QUÝ ${qSummary.quarter}/${qSummary.year}`],
+    [],
+    [
+      'STT',
+      'Mã NV',
+      'Họ và tên',
+      'MST cá nhân',
+      'Số CCCD/CMND',
+      'Tổng TNCT ([29])',
+      `Thuế TNCN T${m1}`,
+      `Thuế TNCN T${m2}`,
+      `Thuế TNCN T${m3}`,
+      'Tổng số thuế TNCN phải nộp ([32])',
+    ],
+  ];
+
+  qSummary.withheldRows.forEach((r, idx) => {
+    payableOnlyRows.push([
+      idx + 1,
+      r.employeeCode,
+      r.fullName,
+      r.taxCode,
+      r.cccd,
+      toNum(r.totalTaxableIncome),
+      toNum(r.month1Pit),
+      toNum(r.month2Pit),
+      toNum(r.month3Pit),
+      toNum(r.totalPitWithheld),
+    ]);
+  });
+
+  payableOnlyRows.push([
+    '',
+    '',
+    `TỔNG CỘNG (${qSummary.withheldRows.length} CÁ NHÂN)`,
+    '',
+    '',
+    toNum(ind.c29_taxableIncomeOfWithheld),
+    toNum(qSummary.totals.month1Pit),
+    toNum(qSummary.totals.month2Pit),
+    toNum(qSummary.totals.month3Pit),
+    toNum(ind.c32_totalPitWithheld),
+  ]);
+
+  const wsPayable = XLSX.utils.aoa_to_sheet(payableOnlyRows);
+  wsPayable['!cols'] = [
+    { wch: 5 },
+    { wch: 10 },
+    { wch: 24 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 22 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsPayable, `${sheetPrefix}DS_NopThue_Q${qSummary.quarter}`.slice(0, 31));
+}
+
+/**
+ * Export Quarterly Form 05/KK-TNCN & HTKK detailed employee tax list Excel workbook.
+ */
+export function exportForm05KkQuarterExcel(
+  company: CompanyProfile,
+  yearPlan: PayrollYearPlan,
+  qSummary: Form05KkQuarterSummary
+): void {
+  const wb = XLSX.utils.book_new();
+  appendForm05KkQuarterSheets(wb, company, yearPlan, qSummary);
+  const fileName = `HTKK_05KK_TNCN_Quy${qSummary.quarter}_${yearPlan.year}_${sanitizeFilePart(
+    company.mst || company.name
+  )}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+}
+
+/**
+ * Export all 4 quarters of Form 05/KK-TNCN into a single Excel workbook for annual audit.
+ */
+export function exportForm05KkAllQuartersExcel(
+  company: CompanyProfile,
+  yearPlan: PayrollYearPlan,
+  employees: PayrollEmployee[],
+  months: PayrollMonthRecord[]
+): void {
+  const wb = XLSX.utils.book_new();
+  ([1, 2, 3, 4] as const).forEach((q) => {
+    const qSummary = buildForm05KkQuarterSummary(employees, yearPlan, months, q);
+    appendForm05KkQuarterSheets(wb, company, yearPlan, qSummary);
+  });
+  const fileName = `HTKK_05KK_TNCN_4Quy_${yearPlan.year}_${sanitizeFilePart(
+    company.mst || company.name
+  )}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+}
+
+function formatEndOfMonthVN(year: number, month: number): string {
+  const d = getDaysInMonth(year, month);
+  return `${String(d).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+}
+
+/**
+ * Export Excel workbook formatted for direct import into MISA SME / MISA AMIS Kế toán
+ * (Phân hệ Tổng hợp -> Nhập khẩu Chứng từ nghiệp vụ khác + Danh mục Nhân viên + Bảng đối chiếu).
+ */
+export function exportMisaAccountingExcel(params: {
+  company: CompanyProfile;
+  yearPlan: PayrollYearPlan;
+  employees: PayrollEmployee[];
+  months: PayrollMonthRecord[];
+  standard: MisaAccountingStandard;
+  grouping: MisaExportGrouping;
+  onlyMonth?: number; // undefined => all 12 months
+}): void {
+  const { company, yearPlan, employees, months, standard, grouping, onlyMonth } = params;
+  const targetMonths = [...months]
+    .filter((m) => (onlyMonth ? m.month === onlyMonth : m.rows.length > 0))
+    .sort((a, b) => a.month - b.month);
+
+  // Account chart mapping for TT133 vs TT200 on MISA SME / AMIS
+  const accSalaryExp = standard === 'TT133' ? '6422' : '6421'; // Chi phí nhân viên quản lý
+  const accPayableEmp = '3341'; // Phải trả công nhân viên
+  const accBhxh = '3383'; // Bảo hiểm xã hội
+  const accBhyt = '3384'; // Bảo hiểm y tế
+  const accBhtn = standard === 'TT133' ? '3385' : '3386'; // Bảo hiểm thất nghiệp (TT133: 3385 | TT200: 3386)
+  const accUnion = '3382'; // Kinh phí công đoàn
+  const accPit = '3335'; // Thuế thu nhập cá nhân
+  const accAdvance = '141'; // Tạm ứng / Khấu trừ khác
+
+  const voucherHeaders = [
+    'Ngày hạch toán (*)',
+    'Ngày chứng từ (*)',
+    'Số chứng từ (*)',
+    'Diễn giải chung',
+    'Diễn giải (hạch toán)',
+    'TK Nợ (*)',
+    'TK Có (*)',
+    'Số tiền (*)',
+    'Mã đối tượng Nợ',
+    'Mã đối tượng Có',
+    'Đơn vị / Phòng ban',
+    'Khoản mục CP',
+  ];
+
+  const voucherRows: unknown[][] = [voucherHeaders];
+  const reconRows: unknown[][] = [
+    [company.name.toUpperCase()],
+    [`BẢNG ĐỐI CHIẾU BÚT TOÁN IMPORT MISA SME / AMIS (${standard === 'TT133' ? 'Thông tư 133' : 'Thông tư 200'})`],
+    [],
+    [
+      'Tháng',
+      'Số chứng từ',
+      `Tổng Chi phí lương (${accSalaryExp})`,
+      `Phải trả NLĐ Có (${accPayableEmp})`,
+      `Khấu trừ Nợ (${accPayableEmp})`,
+      'Còn phải trả NLĐ (= Net)',
+      `Tổng BHXH (${accBhxh})`,
+      `Tổng BHYT (${accBhyt})`,
+      `Tổng BHTN (${accBhtn})`,
+      `Tổng KPCĐ (${accUnion})`,
+      `Tổng Thuế TNCN (${accPit})`,
+    ],
+  ];
+
+  for (const m of targetMonths) {
+    const mm = String(m.month).padStart(2, '0');
+    const dateStr = formatEndOfMonthVN(m.year, m.month);
+    const voucherNo = `NVK_TL_${m.year}_T${mm}`;
+    const commonDesc = `Hạch toán tiền lương, BHXH và thuế TNCN tháng ${mm}/${m.year}`;
+
+    let mGross = 0;
+    let mCompBhxh = 0;
+    let mCompBhyt = 0;
+    let mCompBhtn = 0;
+    let mCompUnion = 0;
+    let mEmpBhxh = 0;
+    let mEmpBhyt = 0;
+    let mEmpBhtn = 0;
+    let mPit = 0;
+    let mOtherDed = 0;
+    let mNet = 0;
+
+    const pushLine = (
+      lineDesc: string,
+      debitAcc: string,
+      creditAcc: string,
+      amount: number,
+      debitObj = '',
+      creditObj = '',
+      dept = '',
+      costItem = ''
+    ) => {
+      if (amount <= 0) return;
+      voucherRows.push([
+        dateStr,
+        dateStr,
+        voucherNo,
+        commonDesc,
+        lineDesc,
+        debitAcc,
+        creditAcc,
+        amount,
+        debitObj,
+        creditObj,
+        dept,
+        costItem,
+      ]);
+    };
+
+    for (const r of m.rows) {
+      const gross = toNum(r.grossIncome);
+      const compBhxh = toNum(r.compBhxh);
+      const compBhyt = toNum(r.compBhyt);
+      const compBhtn = toNum(r.compBhtn);
+      const compUnion = toNum(r.compUnion);
+      const empBhxh = toNum(r.empBhxh);
+      const empBhyt = toNum(r.empBhyt);
+      const empBhtn = toNum(r.empBhtn);
+      const pit = toNum(r.pitTax);
+      const otherDed = toNum(r.otherDeduction);
+      const net = toNum(r.netSalary);
+
+      mGross += gross;
+      mCompBhxh += compBhxh;
+      mCompBhyt += compBhyt;
+      mCompBhtn += compBhtn;
+      mCompUnion += compUnion;
+      mEmpBhxh += empBhxh;
+      mEmpBhyt += empBhyt;
+      mEmpBhtn += empBhtn;
+      mPit += pit;
+      mOtherDed += otherDed;
+      mNet += net;
+
+      if (grouping === 'BY_EMPLOYEE') {
+        const tag = `${r.fullName} (${r.employeeCode})`;
+        pushLine(`Chi phí lương T${mm}/${m.year} - ${tag}`, accSalaryExp, accPayableEmp, gross, '', r.employeeCode, r.department, 'CP_LUONG');
+        pushLine(`Trích BHXH (DN chịu) T${mm}/${m.year} - ${tag}`, accSalaryExp, accBhxh, compBhxh, '', '', r.department, 'CP_BHXH');
+        pushLine(`Trích BHYT (DN chịu) T${mm}/${m.year} - ${tag}`, accSalaryExp, accBhyt, compBhyt, '', '', r.department, 'CP_BHYT');
+        pushLine(`Trích BHTN (DN chịu) T${mm}/${m.year} - ${tag}`, accSalaryExp, accBhtn, compBhtn, '', '', r.department, 'CP_BHTN');
+        pushLine(`Trích KPCĐ (DN chịu) T${mm}/${m.year} - ${tag}`, accSalaryExp, accUnion, compUnion, '', '', r.department, 'CP_KPCD');
+        pushLine(`Khấu trừ BHXH vào lương T${mm}/${m.year} - ${tag}`, accPayableEmp, accBhxh, empBhxh, r.employeeCode, '', r.department);
+        pushLine(`Khấu trừ BHYT vào lương T${mm}/${m.year} - ${tag}`, accPayableEmp, accBhyt, empBhyt, r.employeeCode, '', r.department);
+        pushLine(`Khấu trừ BHTN vào lương T${mm}/${m.year} - ${tag}`, accPayableEmp, accBhtn, empBhtn, r.employeeCode, '', r.department);
+        pushLine(`Khấu trừ thuế TNCN T${mm}/${m.year} - ${tag}`, accPayableEmp, accPit, pit, r.employeeCode, '', r.department);
+        pushLine(`Khấu trừ tạm ứng/khác T${mm}/${m.year} - ${tag}`, accPayableEmp, accAdvance, otherDed, r.employeeCode, r.employeeCode, r.department);
+      }
+    }
+
+    if (grouping === 'MONTHLY_SUMMARY') {
+      pushLine(`Hạch toán chi phí tiền lương phải trả NLĐ T${mm}/${m.year}`, accSalaryExp, accPayableEmp, mGross, '', '', '', 'CP_LUONG');
+      pushLine(`Trích BHXH phần doanh nghiệp đóng T${mm}/${m.year}`, accSalaryExp, accBhxh, mCompBhxh, '', '', '', 'CP_BHXH');
+      pushLine(`Trích BHYT phần doanh nghiệp đóng T${mm}/${m.year}`, accSalaryExp, accBhyt, mCompBhyt, '', '', '', 'CP_BHYT');
+      pushLine(`Trích BHTN phần doanh nghiệp đóng T${mm}/${m.year}`, accSalaryExp, accBhtn, mCompBhtn, '', '', '', 'CP_BHTN');
+      pushLine(`Trích kinh phí công đoàn phần DN đóng T${mm}/${m.year}`, accSalaryExp, accUnion, mCompUnion, '', '', '', 'CP_KPCD');
+      pushLine(`Khấu trừ BHXH vào lương người lao động T${mm}/${m.year}`, accPayableEmp, accBhxh, mEmpBhxh);
+      pushLine(`Khấu trừ BHYT vào lương người lao động T${mm}/${m.year}`, accPayableEmp, accBhyt, mEmpBhyt);
+      pushLine(`Khấu trừ BHTN vào lương người lao động T${mm}/${m.year}`, accPayableEmp, accBhtn, mEmpBhtn);
+      pushLine(`Khấu trừ thuế TNCN vào lương người lao động T${mm}/${m.year}`, accPayableEmp, accPit, mPit);
+      pushLine(`Khấu trừ tạm ứng / khoản khác vào lương T${mm}/${m.year}`, accPayableEmp, accAdvance, mOtherDed);
+    }
+
+    const totalDeductFrom334 = mEmpBhxh + mEmpBhyt + mEmpBhtn + mPit + mOtherDed;
+    reconRows.push([
+      `Tháng ${mm}/${m.year}`,
+      voucherNo,
+      mGross + mCompBhxh + mCompBhyt + mCompBhtn + mCompUnion,
+      mGross,
+      totalDeductFrom334,
+      mNet,
+      mCompBhxh + mEmpBhxh,
+      mCompBhyt + mEmpBhyt,
+      mCompBhtn + mEmpBhtn,
+      mCompUnion,
+      mPit,
+    ]);
+  }
+
+  const wb = XLSX.utils.book_new();
+
+  const wsVoucher = XLSX.utils.aoa_to_sheet(voucherRows);
+  wsVoucher['!cols'] = [
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 38 },
+    { wch: 42 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 14 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsVoucher, 'ChungTu_NghiepVuKhac');
+
+  // Sheet 2: MISA Employee Directory (Danh mục nhân viên)
+  const empHeaders = [
+    'Mã nhân viên (*)',
+    'Tên nhân viên (*)',
+    'Giới tính',
+    'Ngày sinh',
+    'Số CMND/CCCD',
+    'Mã số thuế',
+    'Chức danh',
+    'Đơn vị / Phòng ban',
+    'Lương thỏa thuận',
+    'Lương đóng bảo hiểm',
+    'Số người phụ thuộc',
+    'Số tài khoản ngân hàng',
+    'Tên ngân hàng',
+  ];
+  const empRows: unknown[][] = [empHeaders];
+  for (const e of employees) {
+    const birthVN = e.birthDate
+      ? e.birthDate.split('-').reverse().join('/')
+      : '';
+    empRows.push([
+      e.code,
+      e.fullName,
+      e.gender === 'NU' ? 'Nữ' : 'Nam',
+      birthVN,
+      e.cccd,
+      e.taxCode,
+      e.position,
+      e.department,
+      toNum(e.baseSalary),
+      e.enableInsurance ? toNum(e.insuranceSalary || e.baseSalary) : 0,
+      e.dependents || 0,
+      e.bankAccount,
+      e.bankName,
+    ]);
+  }
+  const wsEmp = XLSX.utils.aoa_to_sheet(empRows);
+  wsEmp['!cols'] = [
+    { wch: 15 },
+    { wch: 24 },
+    { wch: 10 },
+    { wch: 13 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 17 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 18 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsEmp, 'DanhMuc_NhanVien_MISA');
+
+  // Sheet 3: Reconciliation summary
+  const wsRecon = XLSX.utils.aoa_to_sheet(reconRows);
+  wsRecon['!cols'] = [
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 18 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsRecon, 'DoiChieu_CanDoi');
+
+  const scopePart = onlyMonth ? `T${String(onlyMonth).padStart(2, '0')}` : '12Thang';
+  const fileName = `MISA_${standard}_HachToanLuong_${yearPlan.year}_${scopePart}_${sanitizeFilePart(
+    company.mst || company.name
+  )}.xlsx`;
   XLSX.writeFile(wb, fileName);
 }

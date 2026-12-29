@@ -3,11 +3,14 @@ import {
   AttendanceCode,
   EmployeeMonthAdjustment,
   EmployeeMonthTimesheet,
+  Form05KkEmployeeRow,
+  Form05KkQuarterSummary,
   Form05QttRow,
   Form05QttSummary,
   PayrollComputedRow,
   PayrollEmployee,
   PayrollMonthRecord,
+  PayrollQuarter,
   PayrollYearPlan,
   PitTariffMode,
 } from '../types/payroll';
@@ -1097,7 +1100,14 @@ export function vietnameseAmountToWords(rawAmount: string | number | Decimal): s
 
 export function computeAnnualTotals(months: PayrollMonthRecord[]) {
   let totalGross = new Decimal(0);
+  let totalEmpBhxh = new Decimal(0);
+  let totalEmpBhyt = new Decimal(0);
+  let totalEmpBhtn = new Decimal(0);
   let totalEmpIns = new Decimal(0);
+  let totalCompBhxh = new Decimal(0);
+  let totalCompBhyt = new Decimal(0);
+  let totalCompBhtn = new Decimal(0);
+  let totalCompUnion = new Decimal(0);
   let totalCompIns = new Decimal(0);
   let totalPit = new Decimal(0);
   let totalNet = new Decimal(0);
@@ -1106,7 +1116,14 @@ export function computeAnnualTotals(months: PayrollMonthRecord[]) {
   for (const m of months) {
     for (const r of m.rows) {
       totalGross = totalGross.plus(D(r.grossIncome));
+      totalEmpBhxh = totalEmpBhxh.plus(D(r.empBhxh));
+      totalEmpBhyt = totalEmpBhyt.plus(D(r.empBhyt));
+      totalEmpBhtn = totalEmpBhtn.plus(D(r.empBhtn));
       totalEmpIns = totalEmpIns.plus(D(r.empTotalInsurance));
+      totalCompBhxh = totalCompBhxh.plus(D(r.compBhxh));
+      totalCompBhyt = totalCompBhyt.plus(D(r.compBhyt));
+      totalCompBhtn = totalCompBhtn.plus(D(r.compBhtn));
+      totalCompUnion = totalCompUnion.plus(D(r.compUnion));
       totalCompIns = totalCompIns.plus(D(r.compTotalInsurance));
       totalPit = totalPit.plus(D(r.pitTax));
       totalNet = totalNet.plus(D(r.netSalary));
@@ -1116,10 +1133,196 @@ export function computeAnnualTotals(months: PayrollMonthRecord[]) {
 
   return {
     totalGross: toStr(totalGross, 0),
+    totalEmpBhxh: toStr(totalEmpBhxh, 0),
+    totalEmpBhyt: toStr(totalEmpBhyt, 0),
+    totalEmpBhtn: toStr(totalEmpBhtn, 0),
     totalEmpIns: toStr(totalEmpIns, 0),
+    totalCompBhxh: toStr(totalCompBhxh, 0),
+    totalCompBhyt: toStr(totalCompBhyt, 0),
+    totalCompBhtn: toStr(totalCompBhtn, 0),
+    totalCompUnion: toStr(totalCompUnion, 0),
     totalCompIns: toStr(totalCompIns, 0),
     totalPit: toStr(totalPit, 0),
     totalNet: toStr(totalNet, 0),
     totalEmployerCost: toStr(totalEmployerCost, 0),
+  };
+}
+
+/**
+ * Aggregate 3 months of a selected quarter (Q1..Q4) into Vietnamese Quarterly PIT Return
+ * Form 05/KK-TNCN (TT 80/2021/TT-BTC) + detailed HTKK employee withholding list.
+ */
+export function buildForm05KkQuarterSummary(
+  employees: PayrollEmployee[],
+  yearPlan: PayrollYearPlan,
+  months: PayrollMonthRecord[],
+  quarter: PayrollQuarter
+): Form05KkQuarterSummary {
+  const startMonth = (quarter - 1) * 3 + 1;
+  const monthNumbers: [number, number, number] = [startMonth, startMonth + 1, startMonth + 2];
+  const quarterMonthSet = new Set<number>(monthNumbers);
+
+  const empMap = new Map<string, PayrollEmployee>();
+  for (const e of employees) empMap.set(e.id, e);
+
+  interface QAcc {
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    taxCode: string;
+    cccd: string;
+    department: string;
+    position: string;
+    contractType: PayrollEmployee['contractType'];
+    pitMode: PayrollEmployee['pitMode'];
+    commitment08: boolean;
+    dependentsCount: number;
+    monthsActiveInQuarter: number;
+    month1Pit: Decimal;
+    month2Pit: Decimal;
+    month3Pit: Decimal;
+    gross: Decimal;
+    exempt: Decimal;
+    taxable: Decimal;
+    insurance: Decimal;
+    familyDed: Decimal;
+    assessable: Decimal;
+    pitWithheld: Decimal;
+  }
+
+  const accMap = new Map<string, QAcc>();
+
+  for (const m of months) {
+    if (!quarterMonthSet.has(m.month)) continue;
+    const slotIdx = m.month - startMonth; // 0, 1, or 2
+    for (const r of m.rows) {
+      const liveEmp = empMap.get(r.employeeId);
+      let acc = accMap.get(r.employeeId);
+      if (!acc) {
+        acc = {
+          employeeId: r.employeeId,
+          employeeCode: liveEmp?.code ?? r.employeeCode,
+          fullName: liveEmp?.fullName ?? r.fullName,
+          taxCode: liveEmp?.taxCode ?? r.taxCode,
+          cccd: liveEmp?.cccd ?? r.cccd,
+          department: liveEmp?.department ?? r.department,
+          position: liveEmp?.position ?? r.position,
+          contractType: liveEmp?.contractType ?? r.contractType,
+          pitMode: liveEmp?.pitMode ?? r.pitModeApplied,
+          commitment08: liveEmp?.commitment08 ?? r.commitment08Applied,
+          dependentsCount: liveEmp?.dependents ?? r.dependentsCount,
+          monthsActiveInQuarter: 0,
+          month1Pit: new Decimal(0),
+          month2Pit: new Decimal(0),
+          month3Pit: new Decimal(0),
+          gross: new Decimal(0),
+          exempt: new Decimal(0),
+          taxable: new Decimal(0),
+          insurance: new Decimal(0),
+          familyDed: new Decimal(0),
+          assessable: new Decimal(0),
+          pitWithheld: new Decimal(0),
+        };
+        accMap.set(r.employeeId, acc);
+      }
+
+      const pitDec = D(r.pitTax);
+      if (r.paidDays > 0 || D(r.grossIncome).gt(0)) {
+        acc.monthsActiveInQuarter += 1;
+      }
+      if (slotIdx === 0) acc.month1Pit = acc.month1Pit.plus(pitDec);
+      else if (slotIdx === 1) acc.month2Pit = acc.month2Pit.plus(pitDec);
+      else acc.month3Pit = acc.month3Pit.plus(pitDec);
+
+      acc.gross = acc.gross.plus(D(r.grossIncome));
+      acc.exempt = acc.exempt.plus(D(r.exemptAllowances));
+      acc.taxable = acc.taxable.plus(D(r.taxableIncome));
+      acc.insurance = acc.insurance.plus(D(r.empTotalInsurance));
+      acc.familyDed = acc.familyDed.plus(D(r.personalDeduction)).plus(D(r.dependentDeduction));
+      acc.assessable = acc.assessable.plus(D(r.assessableIncome));
+      acc.pitWithheld = acc.pitWithheld.plus(pitDec);
+    }
+  }
+
+  const rows: Form05KkEmployeeRow[] = [];
+  for (const acc of accMap.values()) {
+    const missingTaxCode = !acc.taxCode || acc.taxCode.trim().length < 10;
+    const missingCccd = !acc.cccd || acc.cccd.trim().length < 9;
+    rows.push({
+      employeeId: acc.employeeId,
+      employeeCode: acc.employeeCode,
+      fullName: acc.fullName,
+      taxCode: acc.taxCode,
+      cccd: acc.cccd,
+      department: acc.department,
+      position: acc.position,
+      contractType: acc.contractType,
+      pitMode: acc.pitMode,
+      commitment08: acc.commitment08,
+      dependentsCount: acc.dependentsCount,
+      monthsActiveInQuarter: acc.monthsActiveInQuarter,
+      month1Pit: toStr(acc.month1Pit, 0),
+      month2Pit: toStr(acc.month2Pit, 0),
+      month3Pit: toStr(acc.month3Pit, 0),
+      totalGross: toStr(acc.gross, 0),
+      totalExempt: toStr(acc.exempt, 0),
+      totalTaxableIncome: toStr(acc.taxable, 0),
+      totalInsuranceDeducted: toStr(acc.insurance, 0),
+      totalFamilyDeduction: toStr(acc.familyDed, 0),
+      totalAssessableIncome: toStr(acc.assessable, 0),
+      totalPitWithheld: toStr(acc.pitWithheld, 0),
+      hasPitWithheld: acc.pitWithheld.gt(0),
+      missingTaxCode,
+      missingCccd,
+    });
+  }
+
+  rows.sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
+  const withheldRows = rows.filter((r) => r.hasPitWithheld);
+
+  const sumBy = (list: Form05KkEmployeeRow[], pick: (r: Form05KkEmployeeRow) => string): string =>
+    toStr(
+      list.reduce((s, r) => s.plus(D(pick(r))), new Decimal(0)),
+      0
+    );
+
+  const totalTaxableAll = sumBy(rows, (r) => r.totalTaxableIncome);
+  const totalTaxableWithheld = sumBy(withheldRows, (r) => r.totalTaxableIncome);
+  const totalPitAll = sumBy(rows, (r) => r.totalPitWithheld);
+
+  return {
+    year: yearPlan.year,
+    quarter,
+    monthNumbers,
+    rows,
+    withheldRows,
+    indicators: {
+      c21_totalEmployees: rows.length,
+      c22_residentLongTermEmployees: rows.filter((r) => r.contractType === 'LONG_TERM').length,
+      c23_totalWithheldIndividuals: withheldRows.length,
+      c24_residentWithheldIndividuals: withheldRows.length,
+      c25_nonResidentWithheldIndividuals: 0,
+      c26_totalTaxableIncome: totalTaxableAll,
+      c27_residentTaxableIncome: totalTaxableAll,
+      c28_nonResidentTaxableIncome: '0',
+      c29_taxableIncomeOfWithheld: totalTaxableWithheld,
+      c30_residentTaxableIncomeOfWithheld: totalTaxableWithheld,
+      c31_nonResidentTaxableIncomeOfWithheld: '0',
+      c32_totalPitWithheld: totalPitAll,
+      c33_residentPitWithheld: totalPitAll,
+      c34_nonResidentPitWithheld: '0',
+    },
+    totals: {
+      totalGross: sumBy(rows, (r) => r.totalGross),
+      totalExempt: sumBy(rows, (r) => r.totalExempt),
+      totalInsurance: sumBy(rows, (r) => r.totalInsuranceDeducted),
+      totalFamilyDeduction: sumBy(rows, (r) => r.totalFamilyDeduction),
+      totalAssessable: sumBy(rows, (r) => r.totalAssessableIncome),
+      month1Pit: sumBy(rows, (r) => r.month1Pit),
+      month2Pit: sumBy(rows, (r) => r.month2Pit),
+      month3Pit: sumBy(rows, (r) => r.month3Pit),
+      totalPitWithheld: totalPitAll,
+      missingInfoCount: rows.filter((r) => r.missingTaxCode || r.missingCccd).length,
+    },
   };
 }

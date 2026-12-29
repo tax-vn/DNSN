@@ -1,22 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
-  FileSpreadsheet,
+  Copy,
+  Database,
   FileText,
   Lock,
   Printer,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
   Unlock,
   X,
 } from 'lucide-react';
 import {
   EmployeeMonthAdjustment,
   PayrollComputedRow,
+  PayrollEmployee,
   PayrollMonthRecord,
   PayrollYearPlan,
 } from '../../types/payroll';
 import {
+  computeEmployeeMonthRow,
   createEmptyAdjustment,
   resolveEffectivePitTariff,
 } from '../../engines/payrollEngine';
@@ -24,6 +26,7 @@ import { D, formatVND } from '../../utils/decimal';
 
 interface PayrollSheetTabProps {
   yearPlan: PayrollYearPlan;
+  employees: PayrollEmployee[];
   months: PayrollMonthRecord[];
   selectedMonth: number;
   onSelectMonth: (month: number) => void;
@@ -37,10 +40,10 @@ interface PayrollSheetTabProps {
     insuranceSalaryOverride?: string;
     enableInsuranceOverride?: boolean;
   }) => void;
-  onRebalanceOpenMonths: () => void;
+  onCopyPrevMonthAdjustments: (targetMonth: number) => void;
   onOpenPrintPayroll: () => void;
   onOpenPrintPayslips: (employeeId?: string) => void;
-  onExport12MonthsExcel: () => void;
+  onOpenMisaExport: () => void;
 }
 
 interface RowEditModalState {
@@ -58,16 +61,17 @@ interface RowEditModalState {
 
 export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
   yearPlan,
+  employees,
   months,
   selectedMonth,
   onSelectMonth,
   onToggleLockMonth,
   onUpdateAdjustment,
   onApplySalaryForward,
-  onRebalanceOpenMonths,
+  onCopyPrevMonthAdjustments,
   onOpenPrintPayroll,
   onOpenPrintPayslips,
-  onExport12MonthsExcel,
+  onOpenMisaExport,
 }) => {
   const [editModal, setEditModal] = useState<RowEditModalState | null>(null);
   const effectiveTariff = resolveEffectivePitTariff(
@@ -120,6 +124,36 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
       }
     );
   }, [currentMonth]);
+
+  // Live preview calculation inside the per-employee monthly edit modal
+  const liveModalPreview = useMemo<PayrollComputedRow | null>(() => {
+    if (!editModal || !currentMonth) return null;
+    const emp = employees.find((e) => e.id === editModal.row.employeeId);
+    const ts = currentMonth.timesheets[editModal.row.employeeId];
+    if (!emp || !ts) return null;
+    const prev = currentMonth.adjustments[emp.id] ?? createEmptyAdjustment(emp.id);
+    const previewAdj: EmployeeMonthAdjustment = {
+      ...prev,
+      baseSalaryOverride: editModal.baseSalary,
+      manualBaseSalary: true,
+      enableInsuranceOverride: editModal.enableInsurance,
+      insuranceSalaryOverride: editModal.insuranceSalary,
+      allocatedOverride: editModal.allocatedKpi,
+      bonus: editModal.bonus,
+      extraAllowanceTaxable: editModal.extraAllowanceTaxable,
+      extraAllowanceExempt: editModal.extraAllowanceExempt,
+      otherDeduction: editModal.otherDeduction,
+      note: editModal.note,
+    };
+    return computeEmployeeMonthRow({
+      employee: emp,
+      yearPlan,
+      standardDays: currentMonth.standardDays,
+      timesheet: ts,
+      adjustment: previewAdj,
+      allocatedAdjustment: editModal.allocatedKpi,
+    });
+  }, [editModal, currentMonth, employees, yearPlan]);
 
   const cleanMoney = (v: string) => v.replace(/[^0-9]/g, '') || '0';
 
@@ -186,7 +220,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Month selector & Print/Export actions */}
+      {/* Month selector & Focused Actions (zero duplicate buttons) */}
       <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-1">
           {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
@@ -211,6 +245,18 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {selectedMonth > 1 && currentMonth && !currentMonth.locked && (
+            <button
+              type="button"
+              onClick={() => onCopyPrevMonthAdjustments(selectedMonth)}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+              title={`Sao chép mức lương cơ bản & mức đóng BHXH đã điều chỉnh từ Tháng ${selectedMonth - 1} sang Tháng ${selectedMonth}`}
+            >
+              <Copy className="w-3.5 h-3.5 text-slate-500" />
+              Lấy mức lương T{selectedMonth - 1}
+            </button>
+          )}
+
           {currentMonth && (
             <button
               type="button"
@@ -235,12 +281,12 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
 
           <button
             type="button"
-            onClick={onRebalanceOpenMonths}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-blue-200 bg-blue-50 text-xs font-medium text-blue-800 hover:bg-blue-100"
-            title="Giữ nguyên các tháng đã khóa & lương đã sửa tay, tự động cân đối lại phần mở sao cho PB Quỹ/KPI luôn ≥ 0 và khớp quỹ năm"
+            disabled={!currentMonth || currentMonth.rows.length === 0}
+            onClick={onOpenMisaExport}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-blue-200 bg-blue-50 text-xs font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-40"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            Cân đối lại quỹ năm
+            <Database className="w-3.5 h-3.5" />
+            Xuất MISA SME/AMIS
           </button>
 
           <button
@@ -260,16 +306,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-40"
           >
             <FileText className="w-3.5 h-3.5" />
-            In Phiếu lương ký nhận
-          </button>
-
-          <button
-            type="button"
-            onClick={onExport12MonthsExcel}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Xuất Excel 12T
+            In Phiếu lương
           </button>
         </div>
       </div>
@@ -290,7 +327,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
               </span>
             </div>
             <div className="text-[11px] text-slate-500">
-              Sửa trực tiếp <strong>Lương CB</strong>, <strong>Lương đóng BHXH</strong> (bật/tắt riêng từng tháng), <strong>PB Quỹ/KPI</strong>, <strong>Thưởng</strong> ngay trên dòng — hoặc bấm biểu tượng chỉnh chi tiết để áp dụng cho nhiều tháng.
+              Thuế TNCN tự động khấu trừ vào thực lĩnh ({tierLabel}). Sửa trực tiếp <strong>Lương CB</strong>, <strong>Thưởng tháng</strong>, <strong>Lương BHXH</strong> trên dòng hoặc bấm biểu tượng chỉnh chi tiết.
             </div>
           </div>
 
@@ -302,20 +339,19 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                     Nhân sự
                   </th>
                   <th className="px-2 py-2 text-center font-semibold">Công</th>
-                  <th className="px-2 py-2 text-right font-semibold min-w-[116px]">Lương CB tháng</th>
+                  <th className="px-2 py-2 text-right font-semibold min-w-[118px]">Lương CB tháng</th>
                   <th className="px-2 py-2 text-right font-semibold">Lương công</th>
                   <th className="px-2 py-2 text-right font-semibold">Phụ cấp</th>
-                  <th className="px-2 py-2 text-right font-semibold min-w-[102px]">PB Quỹ/KPI</th>
-                  <th className="px-2 py-2 text-right font-semibold min-w-[98px]">Thưởng thêm</th>
+                  <th className="px-2 py-2 text-right font-semibold">PB Quỹ/KPI</th>
+                  <th className="px-2 py-2 text-right font-semibold min-w-[100px]">Thưởng tháng</th>
                   <th className="px-2 py-2 text-right font-semibold bg-slate-100/70">Tổng Gross</th>
                   <th className="px-2 py-2 text-right font-semibold min-w-[126px]">Lương đóng BHXH</th>
                   <th className="px-2 py-2 text-right font-semibold">BHXH NLĐ</th>
-                  <th className="px-2 py-2 text-right font-semibold">Thuế TNCN</th>
-                  <th className="px-2 py-2 text-right font-semibold min-w-[88px]">Khấu trừ</th>
+                  <th className="px-2 py-2 text-right font-semibold">Thuế TNCN (Auto)</th>
                   <th className="px-2 py-2 text-right font-semibold bg-emerald-50/70 text-emerald-900">
                     Thực lĩnh (Net)
                   </th>
-                  <th className="px-2 py-2 text-right font-semibold">BHXH DN</th>
+                  <th className="px-2 py-2 text-right font-semibold">BHXH CT</th>
                   <th className="px-2 py-2 text-right font-semibold">Tổng CP DN</th>
                   <th className="px-2 py-2 text-center font-semibold">Sửa / In</th>
                 </tr>
@@ -364,10 +400,10 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                             }
                             title={
                               adj.manualBaseSalary
-                                ? 'Lương cơ bản đã sửa riêng cho tháng này'
+                                ? 'Lương cơ bản đã chỉnh riêng cho tháng này'
                                 : r.isBaseSalaryOverridden
-                                ? 'Lương cơ bản đã tự động co giãn khớp quỹ năm'
-                                : 'Lương cơ bản theo hồ sơ (có thể sửa riêng tháng này)'
+                                ? 'Lương cơ bản đã tự co giãn khớp quỹ năm'
+                                : 'Lương cơ bản theo hồ sơ (sửa trực tiếp khi tăng lương)'
                             }
                             className={`w-24 h-7 px-2 text-right num text-xs rounded border bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100 ${
                               adj.manualBaseSalary
@@ -384,7 +420,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                                   manualBaseSalary: false,
                                 })
                               }
-                              title="Khôi phục về lương cơ bản mặc định của nhân sự"
+                              title="Khôi phục về lương cơ bản mặc định"
                               className="p-0.5 text-slate-400 hover:text-slate-700"
                             >
                               <RotateCcw className="w-3 h-3" />
@@ -401,27 +437,19 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                         {formatVND(allAllow)}
                       </td>
 
-                      {/* Editable Non-Negative PB Quỹ / KPI */}
-                      <td className="px-1.5 py-1.5 text-right">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          disabled={currentMonth.locked}
-                          value={formatVND(r.allocatedAdjustment)}
-                          onChange={(e) =>
-                            patchAdj(r.employeeId, {
-                              allocatedOverride: cleanMoney(e.target.value),
-                            })
-                          }
-                          className={`w-22 h-7 px-2 text-right num text-xs rounded border bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100 ${
-                            D(r.allocatedAdjustment).gt(0)
-                              ? 'border-slate-200 text-blue-700 font-medium'
-                              : 'border-slate-200 text-slate-500'
-                          }`}
-                        />
+                      {/* Non-Negative PB Quỹ / KPI (clean read display; editable in detail modal) */}
+                      <td
+                        className={`px-2 py-2 text-right num whitespace-nowrap ${
+                          D(r.allocatedAdjustment).gt(0)
+                            ? 'text-blue-700 font-medium'
+                            : 'text-slate-400'
+                        }`}
+                        title="Phân bổ quỹ năm tự động (luôn ≥ 0; bấm Sửa chi tiết nếu muốn ghi đè)"
+                      >
+                        {formatVND(r.allocatedAdjustment)}
                       </td>
 
-                      {/* Editable Bonus */}
+                      {/* Editable Monthly Bonus */}
                       <td className="px-1.5 py-1.5 text-right">
                         <input
                           type="text"
@@ -429,6 +457,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                           disabled={currentMonth.locked}
                           value={formatVND(adj.bonus)}
                           onChange={(e) => patchAdj(r.employeeId, { bonus: cleanMoney(e.target.value) })}
+                          title="Thưởng cá nhân tháng này (tự động cộng vào Gross và tính lại thuế TNCN)"
                           className="w-22 h-7 px-2 text-right num text-xs rounded border border-slate-200 bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
                         />
                       </td>
@@ -462,7 +491,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                                 insuranceSalaryOverride: cleanMoney(e.target.value),
                               })
                             }
-                            title="Mức lương đóng BHXH riêng của tháng này (không cố định theo lương cơ bản)"
+                            title="Mức lương đóng BHXH riêng tháng này (không cố định)"
                             className={`w-22 h-7 px-2 text-right num text-xs rounded border bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 ${
                               adj.insuranceSalaryOverride !== undefined
                                 ? 'border-blue-400 text-blue-900 font-medium'
@@ -472,7 +501,10 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                         </div>
                       </td>
 
-                      <td className="px-2 py-2 text-right num text-slate-700 whitespace-nowrap">
+                      <td
+                        className="px-2 py-2 text-right num text-slate-700 whitespace-nowrap"
+                        title={`BHXH: ${formatVND(r.empBhxh)} | BHYT: ${formatVND(r.empBhyt)} | BHTN: ${formatVND(r.empBhtn)}`}
+                      >
                         {formatVND(r.empTotalInsurance)}
                         {!r.enableInsuranceApplied && (
                           <div className="text-[10px] text-slate-400">
@@ -481,37 +513,35 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                         )}
                       </td>
 
-                      <td className="px-2 py-2 text-right num text-amber-800 font-medium whitespace-nowrap">
+                      <td
+                        className="px-2 py-2 text-right num text-amber-800 font-medium whitespace-nowrap"
+                        title={`Tự động khấu trừ vào thực lĩnh · TNCT: ${formatVND(r.taxableIncome)} · TNTT: ${formatVND(r.assessableIncome)}`}
+                      >
                         {formatVND(r.pitTax)}
                         <div className="text-[10px] text-slate-400 font-normal">
                           {r.pitModeApplied === 'FLAT_10'
                             ? r.commitment08Applied
                               ? 'CK 08'
-                              : '10%'
+                              : 'Auto 10%'
                             : r.pitModeApplied === 'EXEMPT'
                             ? 'Miễn'
-                            : `${tierLabel} · NPT: ${r.dependentsCount}`}
+                            : `${tierLabel} · NPT:${r.dependentsCount}`}
                         </div>
-                      </td>
-
-                      <td className="px-1.5 py-1.5 text-right">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          disabled={currentMonth.locked}
-                          value={formatVND(adj.otherDeduction)}
-                          onChange={(e) =>
-                            patchAdj(r.employeeId, { otherDeduction: cleanMoney(e.target.value) })
-                          }
-                          className="w-20 h-7 px-2 text-right num text-xs rounded border border-slate-200 bg-white focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
-                        />
                       </td>
 
                       <td className="px-2 py-2 text-right num font-bold text-emerald-800 bg-emerald-50/40 whitespace-nowrap">
                         {formatVND(r.netSalary)}
+                        {D(r.otherDeduction).gt(0) && (
+                          <div className="text-[10px] font-normal text-slate-500">
+                            Đã trừ TƯ: {formatVND(r.otherDeduction)}
+                          </div>
+                        )}
                       </td>
 
-                      <td className="px-2 py-2 text-right num text-slate-600 whitespace-nowrap">
+                      <td
+                        className="px-2 py-2 text-right num text-slate-600 whitespace-nowrap"
+                        title={`BHXH CT: ${formatVND(r.compBhxh)} | BHYT CT: ${formatVND(r.compBhyt)} | BHTN CT: ${formatVND(r.compBhtn)}`}
+                      >
                         {formatVND(r.compTotalInsurance)}
                       </td>
 
@@ -525,7 +555,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                             type="button"
                             disabled={currentMonth.locked}
                             onClick={() => openRowEditModal(r)}
-                            title="Sửa chi tiết lương & BHXH tháng này (hoặc áp dụng nhiều tháng)"
+                            title="Sửa chi tiết tăng lương, thưởng, phụ cấp & BHXH tháng này"
                             className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40"
                           >
                             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -561,7 +591,6 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                   <td className="px-2 py-2.5 text-right num text-slate-600">{formatVND(totals.insBase)}</td>
                   <td className="px-2 py-2.5 text-right num">{formatVND(totals.empIns)}</td>
                   <td className="px-2 py-2.5 text-right num text-amber-900">{formatVND(totals.pit)}</td>
-                  <td className="px-2 py-2.5 text-right num">{formatVND(totals.otherDed)}</td>
                   <td className="px-2 py-2.5 text-right num text-emerald-900">{formatVND(totals.net)}</td>
                   <td className="px-2 py-2.5 text-right num">{formatVND(totals.compIns)}</td>
                   <td className="px-2 py-2.5 text-right num">{formatVND(totals.empCost)}</td>
@@ -573,21 +602,24 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
         </div>
       )}
 
-      {/* Detailed Monthly Salary & BHXH Edit Modal (with Apply T{m} -> T12) */}
+      {/* Detailed Monthly Salary, Bonus & BHXH Edit Modal with LIVE Tax/Net Preview */}
       {editModal && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl overflow-hidden shadow-xl">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl overflow-hidden shadow-xl">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Điều chỉnh lương &amp; BHXH Tháng {selectedMonth}/{yearPlan.year}
+                  Điều chỉnh chi tiết Tháng {selectedMonth}/{yearPlan.year} — {editModal.row.fullName}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {editModal.row.fullName} ({editModal.row.employeeCode}) — {editModal.row.position}
+                  {editModal.row.employeeCode} · {editModal.row.position} · Công thực tế:{' '}
+                  <strong className="num text-slate-700">
+                    {editModal.row.paidDays}/{editModal.row.standardDays}
+                  </strong>
                 </p>
               </div>
               <button
@@ -600,9 +632,48 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
             </div>
 
             <div className="p-5 space-y-4 text-xs">
+              {/* Live Auto-Calculation Preview Strip */}
+              {liveModalPreview && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <div>
+                    <div className="text-[10px] text-slate-500">Tổng Gross</div>
+                    <div className="text-xs font-bold num text-slate-900 mt-0.5">
+                      {formatVND(liveModalPreview.grossIncome)} đ
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">BH NLĐ (BHXH/YT/TN)</div>
+                    <div className="text-xs font-semibold num text-slate-700 mt-0.5">
+                      {formatVND(liveModalPreview.empTotalInsurance)} đ
+                    </div>
+                    <div className="text-[10px] text-slate-400 num">
+                      {formatVND(liveModalPreview.empBhxh)} / {formatVND(liveModalPreview.empBhyt)} /{' '}
+                      {formatVND(liveModalPreview.empBhtn)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Thuế TNCN (Auto khấu trừ)</div>
+                    <div className="text-xs font-bold num text-amber-800 mt-0.5">
+                      {formatVND(liveModalPreview.pitTax)} đ
+                    </div>
+                    <div className="text-[10px] text-slate-400 num">
+                      TNTT: {formatVND(liveModalPreview.assessableIncome)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-emerald-700 font-medium">Thực lĩnh (Net)</div>
+                    <div className="text-xs font-bold num text-emerald-800 mt-0.5">
+                      {formatVND(liveModalPreview.netSalary)} đ
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <label className="space-y-1">
-                  <span className="font-medium text-slate-700 block">Lương cơ bản Tháng {selectedMonth} (VNĐ)</span>
+                  <span className="font-medium text-slate-700 block">
+                    Lương cơ bản Tháng {selectedMonth} (VNĐ)
+                  </span>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -616,7 +687,9 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-700">Lương đóng BHXH Tháng {selectedMonth}</span>
+                    <span className="font-medium text-slate-700">
+                      Lương đóng BHXH Tháng {selectedMonth}
+                    </span>
                     <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] text-slate-600">
                       <input
                         type="checkbox"
@@ -642,6 +715,19 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                 </div>
 
                 <label className="space-y-1">
+                  <span className="text-slate-700 block">Thưởng cá nhân tháng này (chịu thuế)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatVND(editModal.bonus)}
+                    onChange={(e) =>
+                      setEditModal({ ...editModal, bonus: cleanMoney(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
+                  />
+                </label>
+
+                <label className="space-y-1">
                   <span className="text-slate-700 block">PB Quỹ / Thưởng KPI (≥ 0)</span>
                   <input
                     type="text"
@@ -649,19 +735,6 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                     value={formatVND(editModal.allocatedKpi)}
                     onChange={(e) =>
                       setEditModal({ ...editModal, allocatedKpi: cleanMoney(e.target.value) })
-                    }
-                    className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
-                  />
-                </label>
-
-                <label className="space-y-1">
-                  <span className="text-slate-700 block">Thưởng thêm tháng này</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatVND(editModal.bonus)}
-                    onChange={(e) =>
-                      setEditModal({ ...editModal, bonus: cleanMoney(e.target.value) })
                     }
                     className="w-full h-8 px-2.5 rounded border border-slate-300 num text-right"
                   />
@@ -718,7 +791,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
                     type="text"
                     value={editModal.note}
                     onChange={(e) => setEditModal({ ...editModal, note: e.target.value })}
-                    placeholder="VD: Tăng lương từ T7, điều chỉnh mức đóng BHXH..."
+                    placeholder="VD: Tăng lương từ T7, thưởng lễ 30/4..."
                     className="w-full h-8 px-2.5 rounded border border-slate-300"
                   />
                 </label>
