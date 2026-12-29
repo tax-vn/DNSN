@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Building2,
   CheckCircle2,
   ClipboardCheck,
@@ -12,10 +13,12 @@ import {
   Pencil,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
   UserCheck,
+  UserMinus,
   X,
 } from 'lucide-react';
 import { CompanyProfile } from '../../types/inventory';
@@ -58,6 +61,7 @@ import { D, formatVND } from '../../utils/decimal';
 import { createId, normalizeMatchKey } from '../../utils/normalize';
 import { HrDocumentPrintModal, HrPrintRequest } from './HrDocumentPrintModal';
 import { HrCustomTemplateModal } from './HrCustomTemplateModal';
+import { EmployeeResignModal } from './EmployeeResignModal';
 
 export type HrQuickDraftTrigger =
   | { type: 'DOSSIER'; employeeId: string; nonce: number }
@@ -82,6 +86,13 @@ interface PayrollHrContractsTabProps {
   customTemplates: HrCustomTemplates | null;
   quickDraftTrigger?: HrQuickDraftTrigger | null;
   onSaveEmployee: (emp: PayrollEmployee, options?: { silent?: boolean }) => Promise<void>;
+  onToggleResignEmployee: (params: {
+    employeeId: string;
+    resign: boolean;
+    resignationDate?: string;
+    resignationReason?: string;
+    terminateActiveContracts?: boolean;
+  }) => Promise<void>;
   onSaveContract: (contract: LaborContract, syncEmployeeProfile: boolean) => Promise<void>;
   onDeleteContract: (contractId: string) => Promise<void>;
   onSaveAddendum: (
@@ -123,6 +134,7 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
   customTemplates,
   quickDraftTrigger,
   onSaveEmployee,
+  onToggleResignEmployee,
   onSaveContract,
   onDeleteContract,
   onSaveAddendum,
@@ -133,9 +145,11 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
 }) => {
   const [subView, setSubView] = useState<HrSubView>('dossier');
   const [search, setSearch] = useState('');
+  const [empStatusFilter, setEmpStatusFilter] = useState<'ACTIVE' | 'RESIGNED' | 'ALL'>('ACTIVE');
   const [statusFilter, setStatusFilter] = useState<'ALL' | LaborContractStatus>('ALL');
 
   const [editingDossier, setEditingDossier] = useState<PayrollEmployee | null>(null);
+  const [resignTarget, setResignTarget] = useState<PayrollEmployee | null>(null);
   const [editingContract, setEditingContract] = useState<LaborContract | null>(null);
   const [syncContractToEmp, setSyncContractToEmp] = useState<boolean>(true);
   const [editingAddendum, setEditingAddendum] = useState<LaborContractAddendum | null>(null);
@@ -175,7 +189,7 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
 
   // Open new contract modal pre-filled for an employee
   const openNewContractForEmployee = (emp?: PayrollEmployee) => {
-    const targetEmp = emp ?? employees[0];
+    const targetEmp = emp ?? employees.find((e) => e.active !== false) ?? employees[0];
     if (!targetEmp) {
       onNotify('Vui lòng thêm ít nhất 1 nhân sự trước khi lập Hợp đồng lao động.', 'error');
       return;
@@ -333,13 +347,20 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quickDraftTrigger?.nonce]);
 
-  // Summary metrics
+  // Summary metrics (chỉ theo dõi nhân sự đang làm việc; nhân sự đã nghỉ việc được tách sang kho lưu trữ lâu dài)
   const stats = useMemo(() => {
+    let activeEmployeesCount = 0;
+    let resignedEmployeesCount = 0;
     let activeContractsCount = 0;
     let expiringOrExpiredCount = 0;
     let noContractCount = 0;
     let completeDossierCount = 0;
     for (const emp of employees) {
+      if (emp.active === false) {
+        resignedEmployeesCount++;
+        continue;
+      }
+      activeEmployeesCount++;
       if (countDossierCompleted(emp.dossierChecklist) === DOSSIER_CHECKLIST_ITEMS.length) {
         completeDossierCount++;
       }
@@ -355,6 +376,8 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
       }
     }
     return {
+      activeEmployeesCount,
+      resignedEmployeesCount,
       activeContractsCount,
       expiringOrExpiredCount,
       noContractCount,
@@ -365,13 +388,15 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
   const searchKey = normalizeMatchKey(search);
 
   const filteredEmployees = useMemo(() => {
-    if (!searchKey) return employees;
-    return employees.filter((e) =>
-      normalizeMatchKey(
+    return employees.filter((e) => {
+      if (empStatusFilter === 'ACTIVE' && e.active === false) return false;
+      if (empStatusFilter === 'RESIGNED' && e.active !== false) return false;
+      if (!searchKey) return true;
+      return normalizeMatchKey(
         `${e.code} ${e.fullName} ${e.position} ${e.department} ${e.cccd} ${e.phone || ''} ${e.socialInsuranceNo || ''}`
-      ).includes(searchKey)
-    );
-  }, [employees, searchKey]);
+      ).includes(searchKey);
+    });
+  }, [employees, empStatusFilter, searchKey]);
 
   const filteredContracts = useMemo(() => {
     return contracts.filter((c) => {
@@ -563,11 +588,14 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="text-[11px] text-slate-500">Hồ sơ nhân sự (đủ giấy tờ)</div>
+          <div className="text-[11px] text-slate-500">Hồ sơ đang theo dõi</div>
           <div className="mt-0.5 flex items-baseline justify-between gap-2">
-            <span className="text-base font-bold num text-slate-900">{employees.length}</span>
+            <span className="text-base font-bold num text-slate-900">{stats.activeEmployeesCount}</span>
             <span className="text-[11px] text-slate-500 num">
               Đủ 7/7: <strong className="text-emerald-700">{stats.completeDossierCount}</strong>
+              {stats.resignedEmployeesCount > 0 && (
+                <> · Lưu trữ: <strong className="text-slate-700">{stats.resignedEmployeesCount}</strong></>
+              )}
             </span>
           </div>
         </div>
@@ -675,7 +703,7 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { id: 'dossier', label: `Hồ sơ nhân sự (${employees.length})`, icon: UserCheck },
+                { id: 'dossier', label: `Hồ sơ nhân sự (${stats.activeEmployeesCount})`, icon: UserCheck },
                 { id: 'contracts', label: `Hợp đồng lao động (${contracts.length})`, icon: FileCheck2 },
                 { id: 'addenda', label: `Phụ lục điều chỉnh lương (${addenda.length})`, icon: FileText },
               ] as { id: HrSubView; label: string; icon: React.ComponentType<{ className?: string }> }[]
@@ -764,15 +792,56 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
 
         {/* Search & Filter Row */}
         <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="relative flex-1 min-w-[220px] max-w-sm">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm tên nhân sự, mã NV, số HĐ, CCCD, chức danh..."
-              className="w-full h-7 pl-8 pr-2.5 rounded-md border border-slate-200 bg-white text-xs focus:outline-none focus:border-blue-600"
-            />
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+            {subView === 'dossier' && (
+              <div className="inline-flex rounded-md border border-slate-200 bg-slate-50/70 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setEmpStatusFilter('ACTIVE')}
+                  className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    empStatusFilter === 'ACTIVE'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Đang theo dõi ({stats.activeEmployeesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmpStatusFilter('RESIGNED')}
+                  className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
+                    empStatusFilter === 'RESIGNED'
+                      ? 'bg-amber-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Archive className="w-3 h-3" />
+                  Đã nghỉ · Lưu trữ ({stats.resignedEmployeesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmpStatusFilter('ALL')}
+                  className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    empStatusFilter === 'ALL'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tất cả ({employees.length})
+                </button>
+              </div>
+            )}
+
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Tìm tên nhân sự, mã NV, số HĐ, CCCD, chức danh..."
+                className="w-full h-7 pl-8 pr-2.5 rounded-md border border-slate-200 bg-white text-xs focus:outline-none focus:border-blue-600"
+              />
+            </div>
           </div>
 
           {subView === 'contracts' && (
@@ -795,7 +864,7 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
           <div className="text-[11px] text-slate-500">
             Người đại diện ký:{' '}
             <strong className="text-slate-700">
-              {signatory.representativeName || 'Chưa cấu hình (bấm Đại diện Bên A)'}
+              {signatory.representativeName || 'Chưa cấu hình (bấm Bên A & Địa chỉ)'}
             </strong>
           </div>
         </div>
@@ -805,7 +874,9 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
           <div className="overflow-x-auto">
             {filteredEmployees.length === 0 ? (
               <div className="p-10 text-center text-xs text-slate-500">
-                Chưa có nhân sự nào. Hãy thêm nhân sự tại tab <strong>2. Hồ sơ nhân sự</strong> trước.
+                {empStatusFilter === 'RESIGNED'
+                  ? 'Chưa có nhân sự nào ở trạng thái Đã nghỉ việc (Lưu trữ lâu dài).'
+                  : 'Chưa có nhân sự nào phù hợp. Hãy thêm nhân sự tại tab 2. Hồ sơ nhân sự hoặc đổi bộ lọc.'}
               </div>
             ) : (
               <table className="w-full text-xs border-collapse">
@@ -822,15 +893,33 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-200/80">
                   {filteredEmployees.map((emp) => {
+                    const isResigned = emp.active === false;
                     const activeContract = getActiveContractForEmployee(emp.id, contracts);
                     const warn = getContractExpiryWarning(activeContract);
                     const completedDocs = countDossierCompleted(emp.dossierChecklist);
+                    const empContractsCount = contracts.filter((c) => c.employeeId === emp.id).length;
                     const empAddendaCount = addenda.filter((a) => a.employeeId === emp.id).length;
 
                     return (
-                      <tr key={emp.id} className="hover:bg-slate-50/70">
+                      <tr
+                        key={emp.id}
+                        className={isResigned ? 'bg-slate-50/85 text-slate-600' : 'hover:bg-slate-50/70'}
+                      >
                         <td className="px-3 py-2.5">
-                          <div className="font-semibold text-slate-900">{emp.fullName}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{emp.fullName}</span>
+                            {isResigned && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 text-[10px] font-semibold"
+                                title={emp.resignationReason || 'Đã nghỉ việc — lưu trữ lâu dài'}
+                              >
+                                Đã nghỉ
+                                {emp.resignationDate || emp.endDate
+                                  ? ` · ${formatDateVN(emp.resignationDate || emp.endDate)}`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-500 num">
                             {emp.code} · {emp.gender === 'NU' ? 'Nữ' : 'Nam'}
                             {emp.birthDate ? ` · ${formatDateVN(emp.birthDate)}` : ''}
@@ -850,7 +939,18 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
                         </td>
 
                         <td className="px-2.5 py-2.5">
-                          {activeContract ? (
+                          {isResigned ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-600">
+                                <Archive className="w-3 h-3" />
+                                Lưu trữ · Ngừng theo dõi
+                              </span>
+                              <div className="text-[11px] text-slate-500 num">
+                                {empContractsCount} HĐLĐ · {empAddendaCount} Phụ lục
+                                {emp.resignationReason ? ` · ${emp.resignationReason}` : ''}
+                              </div>
+                            </div>
+                          ) : activeContract ? (
                             <div className="space-y-0.5">
                               <div className="font-semibold text-slate-900 num">
                                 {activeContract.contractNumber}
@@ -915,20 +1015,44 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
                             >
                               Hồ sơ
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => openNewContractForEmployee(emp)}
-                              className="h-7 px-2 rounded border border-blue-200 bg-blue-50 text-[11px] font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap"
-                            >
-                              + HĐLĐ
-                            </button>
-                            {activeContract && (
+                            {!isResigned && (
+                              <button
+                                type="button"
+                                onClick={() => openNewContractForEmployee(emp)}
+                                className="h-7 px-2 rounded border border-blue-200 bg-blue-50 text-[11px] font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                              >
+                                + HĐLĐ
+                              </button>
+                            )}
+                            {!isResigned && activeContract && (
                               <button
                                 type="button"
                                 onClick={() => openNewAddendum({ employee: emp, contract: activeContract })}
                                 className="h-7 px-2 rounded border border-emerald-200 bg-emerald-50 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
                               >
                                 + Phụ lục
+                              </button>
+                            )}
+                            {isResigned ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onToggleResignEmployee({ employeeId: emp.id, resign: false })
+                                }
+                                title="Khôi phục trạng thái Đang làm việc & theo dõi lại hồ sơ"
+                                className="inline-flex items-center gap-1 h-7 px-2 rounded border border-emerald-200 bg-emerald-50 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Khôi phục
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setResignTarget(emp)}
+                                title="Chuyển trạng thái Đã nghỉ việc (lưu trữ lâu dài, ngừng theo dõi hồ sơ)"
+                                className="p-1.5 rounded border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                              >
+                                <UserMinus className="w-3.5 h-3.5" />
                               </button>
                             )}
                             <button
@@ -997,7 +1121,16 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
                         </td>
 
                         <td className="px-2.5 py-2.5">
-                          <div className="font-semibold text-slate-900">{emp?.fullName || 'Nhân sự đã xóa'}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">
+                              {emp?.fullName || 'Nhân sự đã xóa'}
+                            </span>
+                            {emp?.active === false && (
+                              <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-700 text-[10px] font-medium">
+                                Đã nghỉ
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-500 num">{emp?.code || '—'}</div>
                         </td>
 
@@ -1472,6 +1605,70 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
                     className="w-full h-8 px-2.5 rounded border border-slate-300"
                   />
                 </label>
+              </div>
+
+              {/* Trạng thái làm việc & Lưu trữ nghỉ việc */}
+              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2.5">
+                <div className="font-semibold text-slate-900">Trạng thái làm việc &amp; Theo dõi hồ sơ</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-slate-700 block">Trạng thái nhân sự</span>
+                    <select
+                      value={editingDossier.active === false ? 'RESIGNED' : 'ACTIVE'}
+                      onChange={(e) => {
+                        const nextActive = e.target.value === 'ACTIVE';
+                        const todayIso = new Date().toISOString().slice(0, 10);
+                        setEditingDossier({
+                          ...editingDossier,
+                          active: nextActive,
+                          endDate: nextActive
+                            ? ''
+                            : editingDossier.endDate || editingDossier.resignationDate || todayIso,
+                          resignationDate: nextActive
+                            ? ''
+                            : editingDossier.resignationDate || editingDossier.endDate || todayIso,
+                        });
+                      }}
+                      className="w-full h-8 px-2 rounded border border-slate-300 bg-white"
+                    >
+                      <option value="ACTIVE">Đang làm việc — Theo dõi hồ sơ &amp; Hợp đồng</option>
+                      <option value="RESIGNED">Đã nghỉ việc — Lưu trữ lâu dài, ngừng theo dõi hồ sơ</option>
+                    </select>
+                  </label>
+
+                  {editingDossier.active === false && (
+                    <label className="space-y-1">
+                      <span className="text-slate-700 block">Ngày nghỉ việc</span>
+                      <input
+                        type="date"
+                        value={editingDossier.resignationDate || editingDossier.endDate || ''}
+                        onChange={(e) =>
+                          setEditingDossier({
+                            ...editingDossier,
+                            endDate: e.target.value,
+                            resignationDate: e.target.value,
+                          })
+                        }
+                        className="w-full h-8 px-2.5 rounded border border-slate-300 bg-white num"
+                      />
+                    </label>
+                  )}
+
+                  {editingDossier.active === false && (
+                    <label className="space-y-1 sm:col-span-3">
+                      <span className="text-slate-700 block">Lý do nghỉ việc / Ghi chú lưu trữ</span>
+                      <input
+                        type="text"
+                        value={editingDossier.resignationReason || ''}
+                        onChange={(e) =>
+                          setEditingDossier({ ...editingDossier, resignationReason: e.target.value })
+                        }
+                        placeholder="VD: Thỏa thuận chấm dứt HĐLĐ, hết hạn hợp đồng..."
+                        className="w-full h-8 px-2.5 rounded border border-slate-300 bg-white"
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
 
               {/* 7-Item HR Paperwork Checklist */}
@@ -2413,6 +2610,19 @@ export const PayrollHrContractsTab: React.FC<PayrollHrContractsTabProps> = ({
         customTemplates={customTemplates}
         onOpenTemplateManager={(tab) => setTemplateModalState({ open: true, tab })}
         onNotify={onNotify}
+      />
+
+      {/* MODAL 6: CHUYỂN TRẠNG THÁI NGHỈ VIỆC & LƯU TRỮ LÂU DÀI */}
+      <EmployeeResignModal
+        employee={resignTarget}
+        defaultYear={yearPlan.year}
+        activeContractCount={
+          resignTarget
+            ? contracts.filter((c) => c.employeeId === resignTarget.id && c.status === 'ACTIVE').length
+            : 0
+        }
+        onClose={() => setResignTarget(null)}
+        onConfirm={onToggleResignEmployee}
       />
     </div>
   );

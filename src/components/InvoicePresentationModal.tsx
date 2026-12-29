@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Building2,
@@ -268,6 +269,14 @@ export const InvoicePresentationModal: React.FC<Props> = ({
   const xmlSigs = useMemo(() => parseXmlDigitalSignatures(invoice?.rawXml), [invoice?.rawXml]);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  useEffect(() => {
+    if (!invoice) return;
+    document.body.classList.add('invoice-doc-printing');
+    return () => {
+      document.body.classList.remove('invoice-doc-printing');
+    };
+  }, [invoice]);
+
   if (!invoice) return null;
 
   const displayBuyerOrg =
@@ -324,136 +333,14 @@ export const InvoicePresentationModal: React.FC<Props> = ({
     xmlSigs.cqt.signingTime || (invoice.invoiceDate ? formatDisplayDate(invoice.invoiceDate) : '—');
 
   const handlePrint = () => {
-    window.print();
+    document.body.classList.add('invoice-doc-printing');
+    window.requestAnimationFrame(() => {
+      window.print();
+    });
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 print:p-0 print:bg-white print:static">
-      <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-xl overflow-hidden print:border-0 print:shadow-none print:max-h-none print:max-w-none print:rounded-none">
-        {/* Toolbar (hidden on print) */}
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900 truncate">
-              Bản thể hiện hóa đơn điện tử · {invoice.serialNo}-{invoice.invoiceNo}
-            </div>
-            <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
-              <span>{invoice.type === 'PURCHASE' ? 'Hóa đơn mua vào' : 'Hóa đơn bán ra'}</span>
-              <span aria-hidden="true">·</span>
-              <span>{getGdtStatusLabel(invoice.gdtStatus)}</span>
-              <span aria-hidden="true">·</span>
-              <span>{invoice.source === 'XML_UPLOAD' ? 'Nguồn file XML' : 'Nguồn cổng GDT'}</span>
-              {invoice.providerInfo?.providerName && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-medium text-slate-700">{invoice.providerInfo.providerName}</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {needsDetailRefresh && canUseGdtOnline && onFetchDetailFromGdt && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void onFetchDetailFromGdt(invoice)}
-                title="Đồng bộ đầy đủ thông tin người mua, hình thức thanh toán và chi tiết dòng hàng từ cổng Tổng cục Thuế"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                {invoice.hasDetailLines ? 'Cập nhật đầy đủ GDT' : 'Tải chi tiết dòng'}
-              </button>
-            )}
-
-            {onExportA4Pdf && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void onExportA4Pdf(invoice)}
-                title="Xuất trực tiếp bản PDF khổ A4 chuẩn tiếng Việt có hình ảnh chữ ký số hợp lệ"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Xuất PDF A4 (CKS)
-              </button>
-            )}
-
-            {onDownloadPdf && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void onDownloadPdf(invoice)}
-                title="Tải & lưu file PDF gốc trực tiếp từ nhà cung cấp HĐĐT nếu NCC hỗ trợ"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                {hasBackupFolder ? 'Lưu PDF gốc (NCC)' : 'Tải PDF gốc (NCC)'}
-              </button>
-            )}
-
-            {onDownloadNotice04 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void onDownloadNotice04(invoice)}
-                title="Tra cứu & tải Thông báo Mẫu 04/SS-HĐĐT thật trên cổng Tổng cục Thuế (không tự sinh file)"
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border disabled:opacity-50 whitespace-nowrap ${
-                  needsNotice04
-                    ? 'text-amber-900 bg-amber-50 border-amber-300 hover:bg-amber-100'
-                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <FileWarning className={`w-3.5 h-3.5 ${needsNotice04 ? 'text-amber-600' : 'text-slate-500'}`} />
-                Mẫu 04/SS
-              </button>
-            )}
-
-            {invoice.rawXml ? (
-              <button
-                type="button"
-                onClick={() => onDownloadXml(invoice)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500" />
-                Tải XML gốc
-              </button>
-            ) : (
-              canUseGdtOnline &&
-              onFetchXmlFromGdt && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void onFetchXmlFromGdt(invoice)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-                >
-                  <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
-                  {busy ? 'Đang tải XML...' : 'Tải XML từ GDT'}
-                </button>
-              )
-            )}
-
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              In
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded"
-              aria-label="Đóng"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Printable Electronic Invoice Sheet (safe React JSX rendering — no raw HTML injection) */}
-        <div className="p-6 sm:p-8 overflow-y-auto space-y-5 bg-white invoice-print-area">
+  const invoiceSheetBody = (
+    <>
           {/* Provider Lookup Info Bar (hidden on print) */}
           {invoice.providerInfo && (
             <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/75 text-xs flex flex-wrap items-center justify-between gap-3 print:hidden">
@@ -1002,9 +889,160 @@ export const InvoicePresentationModal: React.FC<Props> = ({
               )}
             </div>
           </div>
+    </>
+  );
+
+  return (
+    <>
+      <style>{`@media print { @page { size: A4 portrait; margin: 10mm; } }`}</style>
+
+      <div
+        className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 print:hidden"
+        role="dialog"
+        aria-modal="true"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-xl overflow-hidden">
+          {/* Toolbar */}
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-slate-900 truncate">
+                Bản thể hiện hóa đơn điện tử · {invoice.serialNo}-{invoice.invoiceNo}
+              </div>
+              <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
+                <span>{invoice.type === 'PURCHASE' ? 'Hóa đơn mua vào' : 'Hóa đơn bán ra'}</span>
+                <span aria-hidden="true">·</span>
+                <span>{getGdtStatusLabel(invoice.gdtStatus)}</span>
+                <span aria-hidden="true">·</span>
+                <span>{invoice.source === 'XML_UPLOAD' ? 'Nguồn file XML' : 'Nguồn cổng GDT'}</span>
+                {invoice.providerInfo?.providerName && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-slate-700">{invoice.providerInfo.providerName}</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {needsDetailRefresh && canUseGdtOnline && onFetchDetailFromGdt && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onFetchDetailFromGdt(invoice)}
+                  title="Đồng bộ đầy đủ thông tin người mua, hình thức thanh toán và chi tiết dòng hàng từ cổng Tổng cục Thuế"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  {invoice.hasDetailLines ? 'Cập nhật đầy đủ GDT' : 'Tải chi tiết dòng'}
+                </button>
+              )}
+
+              {onExportA4Pdf && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onExportA4Pdf(invoice)}
+                  title="Xuất trực tiếp bản PDF khổ A4 chuẩn tiếng Việt có hình ảnh chữ ký số hợp lệ"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Xuất PDF A4 (CKS)
+                </button>
+              )}
+
+              {onDownloadPdf && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onDownloadPdf(invoice)}
+                  title="Tải & lưu file PDF gốc trực tiếp từ nhà cung cấp HĐĐT nếu NCC hỗ trợ"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  {hasBackupFolder ? 'Lưu PDF gốc (NCC)' : 'Tải PDF gốc (NCC)'}
+                </button>
+              )}
+
+              {onDownloadNotice04 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onDownloadNotice04(invoice)}
+                  title="Tra cứu & tải Thông báo Mẫu 04/SS-HĐĐT thật trên cổng Tổng cục Thuế (không tự sinh file)"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border disabled:opacity-50 whitespace-nowrap ${
+                    needsNotice04
+                      ? 'text-amber-900 bg-amber-50 border-amber-300 hover:bg-amber-100'
+                      : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <FileWarning className={`w-3.5 h-3.5 ${needsNotice04 ? 'text-amber-600' : 'text-slate-500'}`} />
+                  Mẫu 04/SS
+                </button>
+              )}
+
+              {invoice.rawXml ? (
+                <button
+                  type="button"
+                  onClick={() => onDownloadXml(invoice)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  Tải XML gốc
+                </button>
+              ) : (
+                canUseGdtOnline &&
+                onFetchXmlFromGdt && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onFetchXmlFromGdt(invoice)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
+                    {busy ? 'Đang tải XML...' : 'Tải XML từ GDT'}
+                  </button>
+                )
+              )}
+
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                In
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded"
+                aria-label="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* On-screen Printable Electronic Invoice Preview */}
+          <div className="p-6 sm:p-8 overflow-y-auto space-y-5 bg-white">
+            {invoiceSheetBody}
+          </div>
         </div>
       </div>
-    </div>
+
+      {/* Direct document.body Print Portal for multi-page-safe A4 printing */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div className="hidden print:block invoice-doc-print-portal space-y-5 bg-white" aria-hidden="true">
+            {invoiceSheetBody}
+          </div>,
+          document.body
+        )}
+    </>
   );
 };
 

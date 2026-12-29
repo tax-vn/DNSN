@@ -248,12 +248,27 @@
   color: #991b1b;
 }
 
-@media print {
-  @page {
-    size: A4 portrait;
-    margin: 16mm 16mm 16mm 22mm;
-  }
+@page hr-portrait {
+  size: A4 portrait;
+  margin: 16mm 16mm 16mm 22mm;
+}
 
+@page payroll-landscape {
+  size: A4 landscape;
+  margin: 8mm;
+}
+
+@page payroll-portrait {
+  size: A4 portrait;
+  margin: 8mm;
+}
+
+@page invoice-portrait {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+@media print {
   /* Dedicated multi-page-safe print portal for HR Contracts, Addenda & Dossiers */
   body.hr-doc-printing {
     background: #ffffff !important;
@@ -265,6 +280,7 @@
     display: none !important;
   }
   body.hr-doc-printing > .hr-doc-print-portal {
+    page: hr-portrait;
     display: block !important;
     visibility: visible !important;
     position: static !important;
@@ -278,34 +294,63 @@
     visibility: visible !important;
   }
 
-  body:not(.hr-doc-printing) * {
-    visibility: hidden;
-  }
-  body:not(.hr-doc-printing) .invoice-print-area,
-  body:not(.hr-doc-printing) .invoice-print-area *,
-  body:not(.hr-doc-printing) .payroll-print-area,
-  body:not(.hr-doc-printing) .payroll-print-area * {
-    visibility: visible;
-  }
-  .invoice-print-area {
-    position: absolute;
-    inset: 0;
-    padding: 16px !important;
+  /* Dedicated multi-page-safe print portal for Payroll, Timesheet, Payslips & 05/QTT */
+  body.payroll-doc-printing {
     background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
   }
-  .payroll-print-area {
-    position: fixed;
-    left: 0;
-    top: 0;
-    width: 100%;
-    padding: 8mm !important;
+  body.payroll-doc-printing > *:not(.payroll-doc-print-portal) {
+    display: none !important;
+  }
+  body.payroll-doc-printing > .payroll-doc-print-portal {
+    display: block !important;
+    visibility: visible !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
     background: #ffffff !important;
     color: #0f172a !important;
     overflow: visible !important;
-    max-height: none !important;
-    box-shadow: none !important;
-    border: none !important;
   }
+  body.payroll-doc-printing > .payroll-doc-print-portal.payroll-print-landscape {
+    page: payroll-landscape;
+  }
+  body.payroll-doc-printing > .payroll-doc-print-portal.payroll-print-portrait {
+    page: payroll-portrait;
+  }
+  body.payroll-doc-printing > .payroll-doc-print-portal * {
+    visibility: visible !important;
+  }
+
+  /* Dedicated multi-page-safe print portal for Electronic Invoices */
+  body.invoice-doc-printing {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  body.invoice-doc-printing > *:not(.invoice-doc-print-portal) {
+    display: none !important;
+  }
+  body.invoice-doc-printing > .invoice-doc-print-portal {
+    page: invoice-portrait;
+    display: block !important;
+    visibility: visible !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+  }
+  body.invoice-doc-printing > .invoice-doc-print-portal * {
+    visibility: visible !important;
+  }
+
   .payroll-page-break {
     page-break-after: always;
     break-after: page;

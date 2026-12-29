@@ -187,11 +187,15 @@ export function isEmployeeActiveInMonth(
   year: number,
   month: number
 ): boolean {
-  if (!employee.active) return false;
+  const effectiveEndDate = employee.endDate || employee.resignationDate || '';
+  // If archived/resigned without any endDate, exclude from all payroll months.
+  // If archived/resigned WITH an endDate/resignationDate, preserve historical worked months up to that date
+  // for accurate 05/KK-TNCN & 05/QTT-TNCN reconciliation, while automatically excluding all months thereafter.
+  if (!employee.active && !effectiveEndDate) return false;
   const monthStart = formatIsoDate(year, month, 1);
   const monthEnd = formatIsoDate(year, month, getDaysInMonth(year, month));
   if (employee.startDate && employee.startDate > monthEnd) return false;
-  if (employee.endDate && employee.endDate < monthStart) return false;
+  if (effectiveEndDate && effectiveEndDate < monthStart) return false;
   return true;
 }
 

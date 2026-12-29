@@ -1,19 +1,23 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Download,
   FileSignature,
   FileSpreadsheet,
   Plus,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Trash2,
   Upload,
+  UserMinus,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import {
+  LaborContract,
   PayrollContractType,
   PayrollEmployee,
   PayrollPitMode,
@@ -24,17 +28,27 @@ import {
   parseEmployeeExcelFile,
 } from '../../utils/payrollExcel';
 import { getDaysInMonth } from '../../engines/vietnamHolidays';
+import { formatDateVN } from '../../utils/hrDocuments';
 import { formatVND } from '../../utils/decimal';
 import { createId, normalizeMatchKey } from '../../utils/normalize';
+import { EmployeeResignModal } from './EmployeeResignModal';
 
 interface PayrollEmployeesTabProps {
   companyId: string;
   year: number;
   effectivePitTariff: 'TIER_5' | 'TIER_7';
   employees: PayrollEmployee[];
+  contracts?: LaborContract[];
   onSaveEmployee: (emp: PayrollEmployee, options?: { silent?: boolean }) => Promise<void>;
   onSaveEmployeesBulk: (emps: PayrollEmployee[]) => Promise<void>;
   onDeleteEmployee: (id: string) => Promise<void>;
+  onToggleResignEmployee: (params: {
+    employeeId: string;
+    resign: boolean;
+    resignationDate?: string;
+    resignationReason?: string;
+    terminateActiveContracts?: boolean;
+  }) => Promise<void>;
   onLoadSampleEmployees: () => Promise<void>;
   onOpenHrContracts?: (employeeId: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -118,27 +132,38 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
   year,
   effectivePitTariff,
   employees,
+  contracts = [],
   onSaveEmployee,
   onSaveEmployeesBulk,
   onDeleteEmployee,
+  onToggleResignEmployee,
   onLoadSampleEmployees,
   onOpenHrContracts,
   onNotify,
 }) => {
   const pitLabels = useMemo(() => getPitLabels(effectivePitTariff), [effectivePitTariff]);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ACTIVE' | 'RESIGNED' | 'ALL'>('ACTIVE');
   const [editing, setEditing] = useState<PayrollEmployee | null>(null);
+  const [resignTarget, setResignTarget] = useState<PayrollEmployee | null>(null);
   const [importPreview, setImportPreview] = useState<EmployeeExcelImportPreview | null>(null);
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const activeCount = useMemo(() => employees.filter((e) => e.active !== false).length, [employees]);
+  const resignedCount = useMemo(() => employees.filter((e) => e.active === false).length, [employees]);
+
   const filtered = useMemo(() => {
     const q = normalizeMatchKey(search);
-    if (!q) return employees;
-    return employees.filter((e) =>
-      normalizeMatchKey(`${e.code} ${e.fullName} ${e.position} ${e.department} ${e.cccd} ${e.taxCode}`).includes(q)
-    );
-  }, [employees, search]);
+    return employees.filter((e) => {
+      if (statusFilter === 'ACTIVE' && e.active === false) return false;
+      if (statusFilter === 'RESIGNED' && e.active !== false) return false;
+      if (!q) return true;
+      return normalizeMatchKey(
+        `${e.code} ${e.fullName} ${e.position} ${e.department} ${e.cccd} ${e.taxCode}`
+      ).includes(q);
+    });
+  }, [employees, search, statusFilter]);
 
   const moneyClean = (raw: string) => raw.replace(/[^0-9]/g, '') || '0';
 
@@ -224,10 +249,11 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
         <div className="px-4 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              Danh sách nhân sự ({employees.length})
+              Danh sách nhân sự ({activeCount} đang làm
+              {resignedCount > 0 ? ` · ${resignedCount} đã nghỉ việc` : ''})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Sửa trực tiếp từng ô thông tin, mức lương đóng BHXH riêng và chế độ thuế TNCN. Sau khi chỉnh hệ số chức danh, bấm &ldquo;Tự động phân bổ 12 tháng&rdquo;.
+              Sửa trực tiếp từng ô thông tin, mức lương đóng BHXH và thuế TNCN. Khi nhân sự nghỉ việc, bấm nút <strong>Nghỉ việc (Lưu trữ)</strong> để lưu hồ sơ lâu dài thay vì xóa.
             </p>
           </div>
 
@@ -277,21 +303,61 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
           </div>
         </div>
 
-        {/* Optional quick filter bar when there are employees */}
+        {/* Filter & Status Tabs Bar */}
         {employees.length > 0 && (
-          <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-3">
-            <div className="relative flex-1 max-w-xs">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Lọc nhanh tên, mã NV, CCCD, chức danh..."
-                className="w-full h-7 pl-8 pr-2.5 rounded-md border border-slate-200 bg-white text-xs focus:outline-none focus:border-blue-600"
-              />
+          <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('ACTIVE')}
+                  className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    statusFilter === 'ACTIVE'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Đang làm việc ({activeCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('RESIGNED')}
+                  className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
+                    statusFilter === 'RESIGNED'
+                      ? 'bg-amber-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Archive className="w-3 h-3" />
+                  Đã nghỉ việc · Lưu trữ ({resignedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('ALL')}
+                  className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    statusFilter === 'ALL'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tất cả ({employees.length})
+                </button>
+              </div>
+
+              <div className="relative min-w-[200px] sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Lọc nhanh tên, mã NV, CCCD..."
+                  className="w-full h-7 pl-8 pr-2.5 rounded-md border border-slate-200 bg-white text-xs focus:outline-none focus:border-blue-600"
+                />
+              </div>
             </div>
-            <div className="text-[11px] text-slate-500 hidden sm:block">
-              Mẹo: Có thể chỉnh mức lương &amp; lương đóng BHXH riêng từng tháng tại tab <strong>4. Bảng lương &amp; Phiếu lương</strong>.
+
+            <div className="text-[11px] text-slate-500 hidden xl:block">
+              Mẹo: Nhân sự <strong>Đã nghỉ việc</strong> vẫn giữ nguyên bảng lương &amp; 05/QTT cũ nhưng tự động ngừng theo dõi hồ sơ.
             </div>
           </div>
         )}
@@ -346,11 +412,26 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80">
-                {filtered.map((emp) => {
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={11} className="px-4 py-10 text-center text-xs text-slate-500">
+                      {statusFilter === 'RESIGNED'
+                        ? 'Chưa có nhân sự nào ở trạng thái Đã nghỉ việc (Lưu trữ).'
+                        : 'Không tìm thấy nhân sự phù hợp với bộ lọc hiện tại.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map((emp) => {
                   const startM = getStartMonthForYear(emp, year);
                   const endM = getEndMonthForYear(emp, year);
+                  const isResigned = emp.active === false;
                   return (
-                    <tr key={emp.id} className="align-top hover:bg-slate-50/50">
+                    <tr
+                      key={emp.id}
+                      className={`align-top ${
+                        isResigned ? 'bg-slate-50/85 text-slate-600' : 'hover:bg-slate-50/50'
+                      }`}
+                    >
                       {/* 1. Mã / Họ và tên */}
                       <td className="px-3 py-2.5 space-y-1.5">
                         <input
@@ -360,13 +441,26 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                           placeholder="Họ và tên"
                           className="w-full h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-600"
                         />
-                        <input
-                          type="text"
-                          value={emp.code}
-                          onChange={(e) => patchEmployeeInline(emp, { code: e.target.value.toUpperCase() })}
-                          placeholder="Mã NV"
-                          className="w-24 h-7 px-2 rounded-md border border-slate-200 bg-slate-50/70 text-[11px] num text-slate-600 focus:outline-none focus:border-blue-600 focus:bg-white"
-                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={emp.code}
+                            onChange={(e) => patchEmployeeInline(emp, { code: e.target.value.toUpperCase() })}
+                            placeholder="Mã NV"
+                            className="w-20 h-7 px-2 rounded-md border border-slate-200 bg-slate-50/70 text-[11px] num text-slate-600 focus:outline-none focus:border-blue-600 focus:bg-white"
+                          />
+                          {isResigned && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 text-[10px] font-semibold"
+                              title={emp.resignationReason || 'Đã nghỉ việc — lưu trữ lâu dài, không theo dõi hồ sơ'}
+                            >
+                              Đã nghỉ
+                              {emp.resignationDate || emp.endDate
+                                ? ` · ${formatDateVN(emp.resignationDate || emp.endDate)}`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* 2. CCCD / MST */}
@@ -596,7 +690,7 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                         </div>
                       </td>
 
-                      {/* 11. Chi tiết / Xóa */}
+                      {/* 11. Chi tiết / Nghỉ việc / Xóa */}
                       <td className="px-2 py-2.5 text-center">
                         <div className="flex flex-col items-center gap-1.5 pt-0.5">
                           <button
@@ -611,16 +705,37 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                             <button
                               type="button"
                               onClick={() => onOpenHrContracts(emp.id)}
-                              title="Lập Hợp đồng lao động / Hồ sơ nhân sự chi tiết"
+                              title="Hồ sơ nhân sự & Hợp đồng lao động"
                               className="p-1.5 rounded-md border border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100"
                             >
                               <FileSignature className="w-3.5 h-3.5" />
                             </button>
                           )}
+                          {isResigned ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onToggleResignEmployee({ employeeId: emp.id, resign: false })
+                              }
+                              title="Khôi phục trạng thái Đang làm việc"
+                              className="p-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setResignTarget(emp)}
+                              title="Chuyển trạng thái Đã nghỉ việc (lưu trữ lâu dài, ngừng theo dõi hồ sơ)"
+                              className="p-1.5 rounded-md border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void onDeleteEmployee(emp.id)}
-                            title="Xóa nhân sự"
+                            title="Xóa vĩnh viễn nhân sự (chỉ dùng khi nhập nhầm; nếu đã nghỉ việc hãy dùng nút Lưu trữ phía trên)"
                             className="p-1.5 rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -629,7 +744,7 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                       </td>
                     </tr>
                   );
-                })}
+                }))}
               </tbody>
             </table>
           </div>
@@ -692,10 +807,54 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                   <input
                     type="date"
                     value={editing.endDate}
-                    onChange={(e) => setEditing({ ...editing, endDate: e.target.value })}
+                    onChange={(e) =>
+                      setEditing({
+                        ...editing,
+                        endDate: e.target.value,
+                        resignationDate: editing.active === false ? e.target.value : editing.resignationDate,
+                      })
+                    }
                     className="w-full h-8 px-2.5 rounded border border-slate-300 num"
                   />
                 </label>
+
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="text-slate-700 font-medium block">Trạng thái theo dõi hồ sơ</span>
+                  <select
+                    value={editing.active === false ? 'RESIGNED' : 'ACTIVE'}
+                    onChange={(e) => {
+                      const nextActive = e.target.value === 'ACTIVE';
+                      const todayIso = new Date().toISOString().slice(0, 10);
+                      setEditing({
+                        ...editing,
+                        active: nextActive,
+                        endDate: nextActive ? '' : editing.endDate || editing.resignationDate || todayIso,
+                        resignationDate: nextActive
+                          ? ''
+                          : editing.resignationDate || editing.endDate || todayIso,
+                      });
+                    }}
+                    className="w-full h-8 px-2 rounded border border-slate-300 bg-white"
+                  >
+                    <option value="ACTIVE">Đang làm việc — Theo dõi hồ sơ &amp; Hợp đồng</option>
+                    <option value="RESIGNED">Đã nghỉ việc — Lưu trữ lâu dài, ngừng theo dõi hồ sơ</option>
+                  </select>
+                </label>
+
+                {editing.active === false && (
+                  <label className="space-y-1">
+                    <span className="text-slate-700 block">Lý do nghỉ việc</span>
+                    <input
+                      type="text"
+                      value={editing.resignationReason || ''}
+                      onChange={(e) =>
+                        setEditing({ ...editing, resignationReason: e.target.value })
+                      }
+                      placeholder="VD: Thỏa thuận chấm dứt HĐLĐ"
+                      className="w-full h-8 px-2.5 rounded border border-slate-300"
+                    />
+                  </label>
+                )}
 
                 <label className="space-y-1">
                   <span className="text-slate-700 block">Ngày sinh</span>
@@ -909,6 +1068,19 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Resign & Long-term Archive Modal */}
+      <EmployeeResignModal
+        employee={resignTarget}
+        defaultYear={year}
+        activeContractCount={
+          resignTarget
+            ? contracts.filter((c) => c.employeeId === resignTarget.id && c.status === 'ACTIVE').length
+            : 0
+        }
+        onClose={() => setResignTarget(null)}
+        onConfirm={onToggleResignEmployee}
+      />
     </div>
   );
 };

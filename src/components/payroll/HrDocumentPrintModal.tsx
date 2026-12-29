@@ -183,6 +183,7 @@ export const HrDocumentPrintModal: React.FC<HrDocumentPrintModalProps> = ({
 
   return (
     <>
+      <style>{`@media print { @page { size: A4 portrait; margin: 16mm 16mm 16mm 22mm; } }`}</style>
       <div
         className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-2 sm:p-5 print:hidden"
         role="dialog"

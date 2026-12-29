@@ -292,6 +292,8 @@ export function detectPendingSalaryChanges(params: {
   const sortedMonths = [...months].filter((m) => m.year === year).sort((a, b) => a.month - b.month);
 
   for (const emp of employees) {
+    // Ngừng theo dõi & không cảnh báo lập Phụ lục đối với nhân sự đã nghỉ việc (lưu trữ)
+    if (emp.active === false) continue;
     const activeContract = getActiveContractForEmployee(emp.id, contracts);
     if (!activeContract || activeContract.status === 'TERMINATED') continue;
 
@@ -1223,6 +1225,20 @@ export function buildEmployeeDossierBodyHtml(params: {
           <td colspan="3">${escapeHtml(employee.address || '—')}</td>
         </tr>
         <tr>
+          <td class="bold">Trạng thái làm việc</td>
+          <td colspan="3">
+            ${
+              employee.active === false
+                ? `<strong class="badge-miss">Đã nghỉ việc (Lưu trữ lâu dài — ngừng theo dõi hồ sơ)</strong>${
+                    employee.resignationDate || employee.endDate
+                      ? ` · Ngày nghỉ: <strong>${escapeHtml(formatDateVN(employee.resignationDate || employee.endDate))}</strong>`
+                      : ''
+                  }${employee.resignationReason ? ` · Lý do: ${escapeHtml(employee.resignationReason)}` : ''}`
+                : '<strong class="badge-ok">Đang làm việc</strong>'
+            }
+          </td>
+        </tr>
+        <tr>
           <td class="bold">Tài khoản nhận lương</td>
           <td colspan="3">${escapeHtml(employee.bankAccount ? `${employee.bankAccount} — ${employee.bankName}` : '—')}</td>
         </tr>
@@ -1382,10 +1398,18 @@ export function exportHrContractsExcel(params: {
       'Trình độ': e.education || '',
       'Chức danh': e.position,
       'Phòng ban': e.department,
+      'Trạng thái': e.active === false ? 'Đã nghỉ việc (Lưu trữ)' : 'Đang làm việc',
       'Ngày vào làm': formatDateVN(e.startDate),
-      'HĐLĐ hiện hành': activeContract ? activeContract.contractNumber : 'Chưa có',
+      'Ngày nghỉ việc': e.active === false ? formatDateVN(e.resignationDate || e.endDate) : '',
+      'Lý do nghỉ việc': e.active === false ? e.resignationReason || '' : '',
+      'HĐLĐ hiện hành':
+        e.active === false
+          ? 'Đã ngừng theo dõi'
+          : activeContract
+          ? activeContract.contractNumber
+          : 'Chưa có',
       'Loại HĐ': activeContract ? CONTRACT_KIND_SHORT[activeContract.contractKind] : '',
-      'Hạn HĐ': warn.label,
+      'Hạn HĐ': e.active === false ? 'Lưu trữ' : warn.label,
       'Lương cơ bản': Number(D(e.baseSalary || '0').toFixed(0)),
       'Lương đóng BHXH': e.enableInsurance ? Number(D(e.insuranceSalary || e.baseSalary || '0').toFixed(0)) : 0,
       'Hồ sơ giấy tờ': `${countDossierCompleted(e.dossierChecklist)}/${DOSSIER_CHECKLIST_ITEMS.length}`,

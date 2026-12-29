@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { CompanyProfile } from '../../types/inventory';
 import {
@@ -64,10 +65,21 @@ export const PayrollPrintModal: React.FC<PayrollPrintModalProps> = ({
     return pairs;
   }, [payslipRows]);
 
+  useEffect(() => {
+    if (!open) return;
+    document.body.classList.add('payroll-doc-printing');
+    return () => {
+      document.body.classList.remove('payroll-doc-printing');
+    };
+  }, [open]);
+
   if (!open) return null;
 
   const handlePrint = () => {
-    window.print();
+    document.body.classList.add('payroll-doc-printing');
+    window.requestAnimationFrame(() => {
+      window.print();
+    });
   };
 
   const mm = monthRecord ? String(monthRecord.month).padStart(2, '0') : '01';
@@ -113,95 +125,8 @@ export const PayrollPrintModal: React.FC<PayrollPrintModalProps> = ({
 
   const qttRows = qttTable === '05-1BK' ? qttSummary.bk051Rows : qttSummary.bk052Rows;
 
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5"
-      role="dialog"
-      aria-modal="true"
-    >
-      {/* Dynamic @page orientation for crisp A4 PDF export */}
-      <style>{`@media print { @page { size: A4 ${isLandscape ? 'landscape' : 'portrait'}; margin: 8mm; } }`}</style>
-
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
-        {/* Toolbar (hidden during print) */}
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: 'PAYROLL', label: 'Bảng lương tháng (A4 ngang)' },
-                { id: 'TIMESHEET', label: 'Bảng chấm công (A4 ngang)' },
-                { id: 'PAYSLIP', label: 'Phiếu lương ký nhận (A4 dọc)' },
-                { id: 'FORM_05_QTT', label: 'Tổng hợp 05/QTT (A4 ngang)' },
-              ] as { id: PayrollPrintMode; label: string }[]
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setMode(tab.id)}
-                className={`h-8 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                  mode === tab.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-
-            {mode === 'PAYSLIP' && monthRecord && (
-              <select
-                value={selectedEmpId}
-                onChange={(e) => setSelectedEmpId(e.target.value)}
-                className="h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800"
-              >
-                <option value="ALL">In tất cả ({monthRecord.rows.length} phiếu lương)</option>
-                {monthRecord.rows.map((r) => (
-                  <option key={r.employeeId} value={r.employeeId}>
-                    {r.employeeCode} — {r.fullName}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {mode === 'FORM_05_QTT' && (
-              <select
-                value={qttTable}
-                onChange={(e) => setQttTable(e.target.value as '05-1BK' | '05-2BK')}
-                className="h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800"
-              >
-                <option value="05-1BK">Bảng kê 05-1/BK (Lũy tiến — {qttSummary.bk051Rows.length} NV)</option>
-                <option value="05-2BK">Bảng kê 05-2/BK (Khấu trừ 10% — {qttSummary.bk052Rows.length} NV)</option>
-              </select>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              In / Lưu PDF A4
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-              title="Đóng"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Printable A4 Preview Area */}
-        <div className="flex-1 overflow-auto bg-slate-200/70 p-4 sm:p-6">
-          <div
-            className={`payroll-print-area bg-white mx-auto shadow-sm border border-slate-300 text-slate-900 ${
-              isLandscape ? 'max-w-[1060px] p-6' : 'max-w-[780px] p-6'
-            }`}
-          >
+  const printableBody = (
+    <>
             {/* ==================== MODE 1: MONTHLY PAYROLL SHEET ==================== */}
             {mode === 'PAYROLL' && monthRecord && monthTotals && (
               <div className="space-y-4">
@@ -742,9 +667,121 @@ export const PayrollPrintModal: React.FC<PayrollPrintModalProps> = ({
                 </div>
               </div>
             )}
+    </>
+  );
+
+  return (
+    <>
+      {/* Dynamic @page orientation for crisp A4 PDF export across all browsers */}
+      <style>{`@media print { @page { size: A4 ${isLandscape ? 'landscape' : 'portrait'}; margin: 8mm; } }`}</style>
+
+      <div
+        className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5 print:hidden"
+        role="dialog"
+        aria-modal="true"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="bg-white border border-slate-200 rounded-xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+          {/* Toolbar */}
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'PAYROLL', label: 'Bảng lương tháng (A4 ngang)' },
+                  { id: 'TIMESHEET', label: 'Bảng chấm công (A4 ngang)' },
+                  { id: 'PAYSLIP', label: 'Phiếu lương ký nhận (A4 dọc)' },
+                  { id: 'FORM_05_QTT', label: 'Tổng hợp 05/QTT (A4 ngang)' },
+                ] as { id: PayrollPrintMode; label: string }[]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMode(tab.id)}
+                  className={`h-8 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    mode === tab.id
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+
+              {mode === 'PAYSLIP' && monthRecord && (
+                <select
+                  value={selectedEmpId}
+                  onChange={(e) => setSelectedEmpId(e.target.value)}
+                  className="h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800"
+                >
+                  <option value="ALL">In tất cả ({monthRecord.rows.length} phiếu lương)</option>
+                  {monthRecord.rows.map((r) => (
+                    <option key={r.employeeId} value={r.employeeId}>
+                      {r.employeeCode} — {r.fullName}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {mode === 'FORM_05_QTT' && (
+                <select
+                  value={qttTable}
+                  onChange={(e) => setQttTable(e.target.value as '05-1BK' | '05-2BK')}
+                  className="h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800"
+                >
+                  <option value="05-1BK">Bảng kê 05-1/BK (Lũy tiến — {qttSummary.bk051Rows.length} NV)</option>
+                  <option value="05-2BK">Bảng kê 05-2/BK (Khấu trừ 10% — {qttSummary.bk052Rows.length} NV)</option>
+                </select>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                In / Lưu PDF A4
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                title="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* On-screen A4 Preview Area */}
+          <div className="flex-1 overflow-auto bg-slate-200/70 p-4 sm:p-6">
+            <div
+              className={`bg-white mx-auto shadow-sm border border-slate-300 text-slate-900 ${
+                isLandscape ? 'max-w-[1060px] p-6' : 'max-w-[780px] p-6'
+              }`}
+            >
+              {printableBody}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+
+      {/* Direct document.body Print Portal (multi-page safe, never clipped by modal overflow/fixed positioning) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`hidden print:block payroll-doc-print-portal ${
+              isLandscape ? 'payroll-print-landscape' : 'payroll-print-portrait'
+            }`}
+            aria-hidden="true"
+          >
+            {printableBody}
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

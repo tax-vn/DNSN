@@ -1229,7 +1229,29 @@ export async function savePayrollEmployeesBulk(employees: PayrollEmployee[]): Pr
 
 export async function deletePayrollEmployee(employeeId: string): Promise<void> {
   const db = await getDb();
-  await db.delete('payrollEmployees', employeeId);
+  const tx = db.transaction(
+    ['payrollEmployees', 'laborContracts', 'laborContractAddenda'],
+    'readwrite'
+  );
+  await tx.objectStore('payrollEmployees').delete(employeeId);
+
+  const contractKeys = await tx
+    .objectStore('laborContracts')
+    .index('by-employee')
+    .getAllKeys(employeeId);
+  for (const key of contractKeys) {
+    await tx.objectStore('laborContracts').delete(key);
+  }
+
+  const addendumKeys = await tx
+    .objectStore('laborContractAddenda')
+    .index('by-employee')
+    .getAllKeys(employeeId);
+  for (const key of addendumKeys) {
+    await tx.objectStore('laborContractAddenda').delete(key);
+  }
+
+  await tx.done;
 }
 
 export async function savePayrollYearPlan(plan: PayrollYearPlan): Promise<void> {
@@ -1287,7 +1309,18 @@ export async function saveLaborContract(contract: LaborContract): Promise<void> 
 
 export async function deleteLaborContract(contractId: string): Promise<void> {
   const db = await getDb();
-  await db.delete('laborContracts', contractId);
+  const tx = db.transaction(['laborContracts', 'laborContractAddenda'], 'readwrite');
+  await tx.objectStore('laborContracts').delete(contractId);
+
+  const addendumKeys = await tx
+    .objectStore('laborContractAddenda')
+    .index('by-contract')
+    .getAllKeys(contractId);
+  for (const key of addendumKeys) {
+    await tx.objectStore('laborContractAddenda').delete(key);
+  }
+
+  await tx.done;
 }
 
 export async function saveLaborContractAddendum(addendum: LaborContractAddendum): Promise<void> {

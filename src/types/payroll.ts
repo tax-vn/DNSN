@@ -49,7 +49,9 @@ export interface PayrollEmployee {
   nationality?: string;
   workPlace?: string;
   dossierChecklist?: EmployeeDossierChecklist;
-  active: boolean;
+  active: boolean; // true = Đang làm việc; false = Đã nghỉ việc (lưu trữ lâu dài, ngừng theo dõi hồ sơ)
+  resignationDate?: string; // YYYY-MM-DD (ngày nghỉ việc chính thức)
+  resignationReason?: string; // Lý do nghỉ việc / thanh lý HĐLĐ
   note: string;
   createdAt: string;
   updatedAt: string;

@@ -493,14 +493,104 @@ export const PayrollView: React.FC = () => {
       const target = employees.find((e) => e.id === id);
       const nextList = employees.filter((e) => e.id !== id);
       setEmployees(nextList);
+      setLaborContracts((prev) => prev.filter((c) => c.employeeId !== id));
+      setLaborAddenda((prev) => prev.filter((a) => a.employeeId !== id));
       await db.deletePayrollEmployee(id);
       markSessionDirty();
       if (monthsForYear.some((m) => m.rows.length > 0)) {
         await recomputeOpenMonths(nextList, yearPlan, monthsForYear);
       }
-      notify(`Đã xóa nhân sự ${target?.fullName ?? ''}.`, 'info');
+      notify(`Đã xóa nhân sự ${target?.fullName ?? ''} cùng hợp đồng & phụ lục liên quan.`, 'info');
     },
     [employees, monthsForYear, yearPlan, markSessionDirty, recomputeOpenMonths, notify]
+  );
+
+  const handleToggleResignEmployee = useCallback(
+    async (params: {
+      employeeId: string;
+      resign: boolean;
+      resignationDate?: string;
+      resignationReason?: string;
+      terminateActiveContracts?: boolean;
+    }) => {
+      const target = employees.find((e) => e.id === params.employeeId);
+      if (!target) return;
+      const now = new Date().toISOString();
+
+      let updatedEmp: PayrollEmployee;
+      if (params.resign) {
+        const resDate = params.resignationDate || target.endDate || now.slice(0, 10);
+        updatedEmp = {
+          ...target,
+          active: false,
+          endDate: resDate,
+          resignationDate: resDate,
+          resignationReason: params.resignationReason ?? target.resignationReason ?? '',
+          updatedAt: now,
+        };
+      } else {
+        updatedEmp = {
+          ...target,
+          active: true,
+          endDate: '',
+          resignationDate: '',
+          resignationReason: '',
+          updatedAt: now,
+        };
+      }
+
+      const nextList = employees
+        .map((e) => (e.id === updatedEmp.id ? updatedEmp : e))
+        .sort((a, b) => a.code.localeCompare(b.code));
+      setEmployees(nextList);
+      await db.savePayrollEmployee(updatedEmp);
+
+      let terminatedCount = 0;
+      if (params.resign && params.terminateActiveContracts) {
+        const toTerminate = laborContracts.filter(
+          (c) => c.employeeId === target.id && c.status === 'ACTIVE'
+        );
+        if (toTerminate.length > 0) {
+          const updatedContracts = toTerminate.map((c) => ({
+            ...c,
+            status: 'TERMINATED' as const,
+            updatedAt: now,
+          }));
+          const updatedMap = new Map(updatedContracts.map((c) => [c.id, c]));
+          setLaborContracts((prev) => prev.map((c) => updatedMap.get(c.id) ?? c));
+          for (const c of updatedContracts) {
+            await db.saveLaborContract(c);
+          }
+          terminatedCount = updatedContracts.length;
+        }
+      }
+
+      markSessionDirty();
+
+      if (monthsForYear.some((m) => m.rows.length > 0)) {
+        await recomputeOpenMonths(nextList, yearPlan, monthsForYear);
+      }
+
+      if (params.resign) {
+        notify(
+          terminatedCount > 0
+            ? `Đã chuyển ${target.fullName} sang "Đã nghỉ việc (Lưu trữ lâu dài)", ngừng theo dõi hồ sơ và thanh lý ${terminatedCount} HĐLĐ đang hiệu lực.`
+            : `Đã chuyển ${target.fullName} sang "Đã nghỉ việc (Lưu trữ lâu dài)" và ngừng theo dõi hồ sơ.`,
+          'success'
+        );
+      } else {
+        notify(`Đã khôi phục ${target.fullName} về trạng thái "Đang làm việc".`, 'success');
+      }
+    },
+    [
+      employees,
+      laborContracts,
+      monthsForYear,
+      yearPlan,
+      markSessionDirty,
+      recomputeOpenMonths,
+      notify,
+    ]
   );
 
   const handleLoadSampleEmployees = useCallback(async () => {
@@ -820,12 +910,19 @@ export const PayrollView: React.FC = () => {
   const handleDeleteContract = useCallback(
     async (contractId: string) => {
       const target = laborContracts.find((c) => c.id === contractId);
+      const linkedAddendaCount = laborAddenda.filter((a) => a.contractId === contractId).length;
       setLaborContracts((prev) => prev.filter((c) => c.id !== contractId));
+      setLaborAddenda((prev) => prev.filter((a) => a.contractId !== contractId));
       await db.deleteLaborContract(contractId);
       markSessionDirty();
-      notify(`Đã xóa Hợp đồng ${target?.contractNumber ?? ''}.`, 'info');
+      notify(
+        linkedAddendaCount > 0
+          ? `Đã xóa Hợp đồng ${target?.contractNumber ?? ''} và ${linkedAddendaCount} phụ lục đính kèm.`
+          : `Đã xóa Hợp đồng ${target?.contractNumber ?? ''}.`,
+        'info'
+      );
     },
-    [laborContracts, markSessionDirty, notify]
+    [laborContracts, laborAddenda, markSessionDirty, notify]
   );
 
   const handleSaveAddendum = useCallback(
@@ -842,42 +939,110 @@ export const PayrollView: React.FC = () => {
       await db.saveLaborContractAddendum(addendum);
       markSessionDirty();
 
-      if (options.syncEmployeeProfile) {
-        const emp = employees.find((e) => e.id === addendum.employeeId);
-        if (emp) {
-          await handleSaveEmployee(
-            {
-              ...emp,
-              position: addendum.newPosition,
-              department: addendum.newDepartment,
-              baseSalary: addendum.newBaseSalary,
-              insuranceSalary: addendum.newInsuranceSalary,
-              lunchAllowance: addendum.newLunchAllowance,
-              phoneAllowance: addendum.newPhoneAllowance,
-              uniformAllowance: addendum.newUniformAllowance,
-              transportAllowance: addendum.newTransportAllowance,
-              positionAllowance: addendum.newPositionAllowance,
-              otherAllowance: addendum.newOtherAllowance,
-              updatedAt: new Date().toISOString(),
-            },
-            { silent: true }
-          );
+      let nextEmployees = employees;
+      const existingEmp = employees.find((e) => e.id === addendum.employeeId);
+
+      if (options.syncEmployeeProfile && existingEmp) {
+        const updatedEmp: PayrollEmployee = {
+          ...existingEmp,
+          position: addendum.newPosition,
+          department: addendum.newDepartment,
+          baseSalary: addendum.newBaseSalary,
+          insuranceSalary: addendum.newInsuranceSalary,
+          lunchAllowance: addendum.newLunchAllowance,
+          phoneAllowance: addendum.newPhoneAllowance,
+          uniformAllowance: addendum.newUniformAllowance,
+          transportAllowance: addendum.newTransportAllowance,
+          positionAllowance: addendum.newPositionAllowance,
+          otherAllowance: addendum.newOtherAllowance,
+          updatedAt: new Date().toISOString(),
+        };
+        nextEmployees = employees
+          .map((e) => (e.id === updatedEmp.id ? updatedEmp : e))
+          .sort((a, b) => a.code.localeCompare(b.code));
+        setEmployees(nextEmployees);
+        await db.savePayrollEmployee(updatedEmp);
+      }
+
+      const fromMonth =
+        options.applyToPayrollFromMonth && options.applyToPayrollFromMonth >= 1
+          ? options.applyToPayrollFromMonth
+          : 0;
+
+      if (monthsForYear.some((m) => m.rows.length > 0) && (options.syncEmployeeProfile || fromMonth >= 1)) {
+        const updatedMonths: PayrollMonthRecord[] = [];
+        for (const m of monthsForYear) {
+          if (m.locked) continue;
+          const hasEmpRow = m.rows.some((r) => r.employeeId === addendum.employeeId);
+          if (!hasEmpRow) {
+            if (options.syncEmployeeProfile) {
+              updatedMonths.push(recomputeMonthRecord(m, nextEmployees, yearPlan));
+            }
+            continue;
+          }
+
+          const prevAdj = m.adjustments[addendum.employeeId] ?? {
+            employeeId: addendum.employeeId,
+            bonus: '0',
+            extraAllowanceTaxable: '0',
+            extraAllowanceExempt: '0',
+            otherDeduction: '0',
+            note: '',
+          };
+
+          if (fromMonth >= 1 && m.month >= fromMonth) {
+            const nextMonth: PayrollMonthRecord = {
+              ...m,
+              adjustments: {
+                ...m.adjustments,
+                [addendum.employeeId]: {
+                  ...prevAdj,
+                  baseSalaryOverride: addendum.newBaseSalary,
+                  manualBaseSalary: true,
+                  insuranceSalaryOverride: addendum.newInsuranceSalary,
+                },
+              },
+            };
+            updatedMonths.push(recomputeMonthRecord(nextMonth, nextEmployees, yearPlan));
+          } else if (options.syncEmployeeProfile && fromMonth > 1 && m.month < fromMonth) {
+            // Preserve pre-raise salary on earlier unlocked months so a mid-year raise never overwrites prior months
+            const preservedAdj: EmployeeMonthAdjustment = {
+              ...prevAdj,
+              baseSalaryOverride: prevAdj.manualBaseSalary
+                ? prevAdj.baseSalaryOverride
+                : addendum.oldBaseSalary,
+              manualBaseSalary: true,
+              insuranceSalaryOverride:
+                prevAdj.insuranceSalaryOverride !== undefined
+                  ? prevAdj.insuranceSalaryOverride
+                  : addendum.oldInsuranceSalary,
+            };
+            const nextMonth: PayrollMonthRecord = {
+              ...m,
+              adjustments: {
+                ...m.adjustments,
+                [addendum.employeeId]: preservedAdj,
+              },
+            };
+            updatedMonths.push(recomputeMonthRecord(nextMonth, nextEmployees, yearPlan));
+          } else if (options.syncEmployeeProfile) {
+            updatedMonths.push(recomputeMonthRecord(m, nextEmployees, yearPlan));
+          }
+        }
+
+        if (updatedMonths.length > 0) {
+          await persistMonthRecords(updatedMonths);
         }
       }
 
-      if (options.applyToPayrollFromMonth && options.applyToPayrollFromMonth >= 1) {
-        handleApplySalaryForward({
-          fromMonth: options.applyToPayrollFromMonth,
-          employeeId: addendum.employeeId,
-          baseSalaryOverride: addendum.newBaseSalary,
-          manualBaseSalary: true,
-          insuranceSalaryOverride: addendum.newInsuranceSalary,
-        });
-      }
-
-      notify(`Đã lưu Phụ lục Hợp đồng số ${addendum.addendumNumber}.`, 'success');
+      notify(
+        fromMonth >= 1
+          ? `Đã lưu Phụ lục số ${addendum.addendumNumber} và áp dụng mức lương mới từ Tháng ${fromMonth}/${selectedYear}.`
+          : `Đã lưu Phụ lục Hợp đồng số ${addendum.addendumNumber}.`,
+        'success'
+      );
     },
-    [employees, handleSaveEmployee, handleApplySalaryForward, markSessionDirty, notify]
+    [employees, monthsForYear, yearPlan, selectedYear, persistMonthRecords, markSessionDirty, notify]
   );
 
   const handleDeleteAddendum = useCallback(
@@ -950,7 +1115,13 @@ export const PayrollView: React.FC = () => {
               </h2>
               <p className="text-xs text-slate-500">
                 Đơn vị: <strong className="text-slate-700">{dataset?.company.name}</strong> ·{' '}
-                <span className="num">{employees.length}</span> nhân sự
+                <span className="num">{employees.filter((e) => e.active !== false).length}</span> nhân sự đang làm
+                {employees.some((e) => e.active === false) && (
+                  <>
+                    {' '}
+                    · <span className="num">{employees.filter((e) => e.active === false).length}</span> đã nghỉ việc (lưu trữ)
+                  </>
+                )}
               </p>
             </div>
 
@@ -1063,7 +1234,11 @@ export const PayrollView: React.FC = () => {
         {(
           [
             { id: 'budget', label: '1. Quỹ lương & Thông số', icon: SlidersHorizontal },
-            { id: 'employees', label: `2. Hồ sơ nhân sự (${employees.length})`, icon: Users },
+            {
+              id: 'employees',
+              label: `2. Hồ sơ nhân sự (${employees.filter((e) => e.active !== false).length})`,
+              icon: Users,
+            },
             { id: 'timesheet', label: '3. Bảng chấm công 12T', icon: CalendarDays },
             { id: 'payroll', label: '4. Bảng lương & Phiếu lương', icon: Wallet },
             { id: 'qtt05', label: '5. Thuế TNCN (05/KK & 05/QTT)', icon: Scale },
@@ -1134,9 +1309,11 @@ export const PayrollView: React.FC = () => {
           year={selectedYear}
           effectivePitTariff={effectivePitTariff}
           employees={employees}
+          contracts={laborContracts}
           onSaveEmployee={handleSaveEmployee}
           onSaveEmployeesBulk={handleSaveEmployeesBulk}
           onDeleteEmployee={handleDeleteEmployee}
+          onToggleResignEmployee={handleToggleResignEmployee}
           onLoadSampleEmployees={handleLoadSampleEmployees}
           onOpenHrContracts={(employeeId) => {
             setActiveTab('hr-contracts');
@@ -1220,6 +1397,7 @@ export const PayrollView: React.FC = () => {
           customTemplates={customTemplates}
           quickDraftTrigger={hrQuickTrigger}
           onSaveEmployee={handleSaveEmployee}
+          onToggleResignEmployee={handleToggleResignEmployee}
           onSaveContract={handleSaveContract}
           onDeleteContract={handleDeleteContract}
           onSaveAddendum={handleSaveAddendum}
