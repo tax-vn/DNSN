@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Copy,
   Database,
+  FileSignature,
   FileText,
   Lock,
   Printer,
@@ -44,6 +45,12 @@ interface PayrollSheetTabProps {
   onOpenPrintPayroll: () => void;
   onOpenPrintPayslips: (employeeId?: string) => void;
   onOpenMisaExport: () => void;
+  onOpenSalaryAddendum?: (params: {
+    employeeId: string;
+    month: number;
+    newBaseSalary: string;
+    newInsuranceSalary: string;
+  }) => void;
 }
 
 interface RowEditModalState {
@@ -72,6 +79,7 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
   onOpenPrintPayroll,
   onOpenPrintPayslips,
   onOpenMisaExport,
+  onOpenSalaryAddendum,
 }) => {
   const [editModal, setEditModal] = useState<RowEditModalState | null>(null);
   const effectiveTariff = resolveEffectivePitTariff(
@@ -799,13 +807,37 @@ export const PayrollSheetTab: React.FC<PayrollSheetTabProps> = ({
             </div>
 
             <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setEditModal(null)}
-                className="h-8 px-3 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100"
-              >
-                Hủy
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditModal(null)}
+                  className="h-8 px-3 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  Hủy
+                </button>
+                {onOpenSalaryAddendum && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const empId = editModal.row.employeeId;
+                      const newBase = editModal.baseSalary;
+                      const newIns = editModal.insuranceSalary;
+                      handleSaveModal(selectedMonth < 12);
+                      onOpenSalaryAddendum({
+                        employeeId: empId,
+                        month: selectedMonth,
+                        newBaseSalary: newBase,
+                        newInsuranceSalary: newIns,
+                      });
+                    }}
+                    title="Lưu mức lương mới và mở ngay mẫu Phụ lục Hợp đồng điều chỉnh lương"
+                    className="inline-flex items-center gap-1 h-8 px-3 rounded-md border border-blue-200 bg-blue-50 text-xs font-medium text-blue-800 hover:bg-blue-100"
+                  >
+                    <FileSignature className="w-3.5 h-3.5" />
+                    Lưu &amp; Lập Phụ lục HĐ
+                  </button>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"

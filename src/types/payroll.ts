@@ -38,10 +38,31 @@ export interface PayrollEmployee {
   bankName: string;
   bankAccount: string;
   address: string;
+  // Extended HR dossier fields (optional for backward compatibility)
+  cccdIssueDate?: string; // YYYY-MM-DD
+  cccdIssuePlace?: string;
+  phone?: string;
+  email?: string;
+  permanentAddress?: string;
+  education?: string;
+  socialInsuranceNo?: string;
+  nationality?: string;
+  workPlace?: string;
+  dossierChecklist?: EmployeeDossierChecklist;
   active: boolean;
   note: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface EmployeeDossierChecklist {
+  resume?: boolean; // Sơ yếu lý lịch
+  cccdCopy?: boolean; // Bản sao CCCD công chứng
+  degreeCopy?: boolean; // Bằng cấp / chứng chỉ
+  healthCert?: boolean; // Giấy khám sức khỏe
+  photo?: boolean; // Ảnh 3x4 / 4x6
+  socialBook?: boolean; // Sổ BHXH / Tờ rời
+  taxDependentDocs?: boolean; // Hồ sơ người phụ thuộc / MST
 }
 
 export interface PayrollInsuranceRates {
@@ -297,4 +318,133 @@ export interface Form05KkQuarterSummary {
 
 export type MisaAccountingStandard = 'TT133' | 'TT200';
 export type MisaExportGrouping = 'MONTHLY_SUMMARY' | 'BY_EMPLOYEE';
+
+// --- HR Dossier, Labor Contract & Salary Addendum Types ---
+
+export type LaborContractKind =
+  | 'INDEFINITE'
+  | 'DEFINITE_12M'
+  | 'DEFINITE_24M'
+  | 'DEFINITE_36M'
+  | 'PROBATION'
+  | 'SEASONAL';
+
+export type LaborContractStatus = 'ACTIVE' | 'EXPIRED' | 'TERMINATED' | 'DRAFT';
+
+export interface HrCompanySignatory {
+  companyId: string;
+  representativeName: string; // Đại diện Bên A (VD: Nguyễn Văn Minh)
+  representativeTitle: string; // Chức vụ đại diện (VD: Giám đốc)
+  representativeNationality: string; // Quốc tịch (VD: Việt Nam)
+  companyPhone: string;
+  defaultWorkPlace: string; // Địa điểm làm việc mặc định
+  defaultPayDay: number; // Ngày trả lương hằng tháng (VD: 5)
+  updatedAt: string;
+}
+
+export interface LaborContract {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  contractNumber: string; // VD: 01/2026/HĐLĐ-NV01
+  contractKind: LaborContractKind;
+  status: LaborContractStatus;
+  signedDate: string; // YYYY-MM-DD
+  effectiveDate: string; // YYYY-MM-DD
+  expiryDate: string; // YYYY-MM-DD or '' for INDEFINITE
+  // Party A snapshot
+  representativeName: string;
+  representativeTitle: string;
+  workPlace: string;
+  // Job & schedule
+  department: string;
+  position: string;
+  jobDescription: string;
+  workingHours: string; // VD: 08 giờ/ngày, từ Thứ 2 đến Thứ 7 (nghỉ Chủ nhật)
+  payDay: number; // Ngày trả lương hàng tháng
+  payMethod: 'BANK_TRANSFER' | 'CASH';
+  probationSalaryPercent?: number; // VD: 85 nếu thử việc, 100 nếu chính thức
+  // Compensation at signing
+  baseSalary: string;
+  insuranceSalary: string;
+  lunchAllowance: string;
+  phoneAllowance: string;
+  uniformAllowance: string;
+  transportAllowance: string;
+  positionAllowance: string;
+  otherAllowance: string;
+  enableInsurance: boolean;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AddendumChangeReason =
+  | 'SALARY_ADJUSTMENT'
+  | 'INSURANCE_ADJUSTMENT'
+  | 'POSITION_AND_SALARY'
+  | 'ALLOWANCE_ADJUSTMENT'
+  | 'CONTRACT_EXTENSION'
+  | 'OTHER';
+
+export interface LaborContractAddendum {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  contractId: string;
+  contractNumberRef: string; // Snapshot số HĐ gốc
+  contractSignedDateRef: string; // Snapshot ngày ký HĐ gốc
+  addendumNumber: string; // VD: PL01/01-2026-HĐLĐ
+  signedDate: string; // YYYY-MM-DD
+  effectiveDate: string; // YYYY-MM-DD
+  reasonType: AddendumChangeReason;
+  reasonText: string; // Lý do chi tiết hiển thị trên văn bản
+  // Old values snapshot
+  oldPosition: string;
+  oldDepartment: string;
+  oldBaseSalary: string;
+  oldInsuranceSalary: string;
+  oldLunchAllowance: string;
+  oldPhoneAllowance: string;
+  oldUniformAllowance: string;
+  oldTransportAllowance: string;
+  oldPositionAllowance: string;
+  oldOtherAllowance: string;
+  // New values
+  newPosition: string;
+  newDepartment: string;
+  newBaseSalary: string;
+  newInsuranceSalary: string;
+  newLunchAllowance: string;
+  newPhoneAllowance: string;
+  newUniformAllowance: string;
+  newTransportAllowance: string;
+  newPositionAllowance: string;
+  newOtherAllowance: string;
+  // Party A snapshot
+  representativeName: string;
+  representativeTitle: string;
+  otherTerms: string; // Điều khoản bổ sung khác (nếu có)
+  appliedToPayroll: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type HrCustomTemplateKind = 'CONTRACT' | 'ADDENDUM';
+
+export interface HrCustomTemplateItem {
+  name: string;
+  sourceFileName: string;
+  htmlContent: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface HrCustomTemplates {
+  companyId: string;
+  contractTemplate?: HrCustomTemplateItem;
+  addendumTemplate?: HrCustomTemplateItem;
+  updatedAt: string;
+}
+
 

@@ -823,6 +823,48 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                       </li>
                     </ul>
                   </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">
+                      10.7. Tab 6 — Quản lý Hồ sơ nhân sự, Hợp đồng lao động &amp; Phụ lục điều chỉnh lương
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1.5">
+                      <li>
+                        <strong>Hồ sơ nhân sự chi tiết &amp; Checklist 7 giấy tờ:</strong> Quản lý đầy đủ thông tin cá nhân
+                        (ngày/nơi cấp CCCD, SĐT, email, trình độ, mã số BHXH, hộ khẩu thường trú, chỗ ở hiện tại) và theo
+                        dõi tình trạng tiếp nhận 7 loại giấy tờ hồ sơ nhân sự; hỗ trợ in <strong>Phiếu Hồ sơ nhân sự</strong>{' '}
+                        kèm lịch sử hợp đồng – lương.
+                      </li>
+                      <li>
+                        <strong>Lập Hợp đồng lao động (chuẩn Bộ luật Lao động 2019):</strong> Hỗ trợ đầy đủ các loại HĐ
+                        (<em>Không XĐTH, XĐTH 12/24/36 tháng, Thử việc, Thời vụ &lt;3 tháng</em>), tự điền thông tin từ Hồ
+                        sơ nhân sự, tự tính ngày hết hạn &amp; cảnh báo sắp hết hạn trước 30 ngày, cấu hình <strong>Đại diện
+                        Bên A</strong> dùng chung, đồng bộ ngược lương &amp; chức danh về Hồ sơ nhân sự.
+                      </li>
+                      <li>
+                        <strong>Lập Phụ lục Hợp đồng tự động khi thay đổi mức lương:</strong> Hệ thống tự đối chiếu giữa
+                        HĐLĐ hiện hành và Bảng lương 12 tháng để <strong>cảnh báo ngay các thay đổi lương/BHXH chưa lập
+                        Phụ lục</strong> (kèm nút <strong>Lưu &amp; Lập Phụ lục HĐ</strong> ngay khi sửa lương tháng ở Tab 4).
+                        Khi lập Phụ lục mới, có bảng đối chiếu <em>Mức cũ → Mức mới → Chênh lệch</em> và tùy chọn{' '}
+                        <strong>tự động áp dụng mức lương &amp; BHXH mới từ Tháng hiệu lực → T12</strong> vào Bảng lương.
+                      </li>
+                      <li>
+                        <strong>Nhập form Hợp đồng lao động riêng của Công ty &amp; Địa chỉ trụ sở:</strong> Bấm nút{' '}
+                        <strong>Bên A &amp; Địa chỉ</strong> (hoặc mục <em>Doanh nghiệp &amp; Sao lưu</em>) để cập nhật Địa chỉ
+                        trụ sở công ty đồng bộ lên mọi hợp đồng. Bấm <strong>Mẫu HĐ riêng</strong> để tải lên file Word{' '}
+                        (<code>.docx</code>), <code>.html</code> hoặc <code>.txt</code> theo mẫu riêng của Công ty có gắn biến
+                        trộn tự động (như <code>{'{{TEN_CONG_TY}}'}</code>, <code>{'{{HO_TEN_NLD}}'}</code>,{' '}
+                        <code>{'{{LUONG_CO_BAN}}'}</code>, <code>{'{{BANG_LUONG_PHU_CAP}}'}</code>) và chuyển đổi nhanh giữa{' '}
+                        <em>Mẫu chuẩn</em> / <em>Mẫu Công ty</em> ngay khi xem trước bản in.
+                      </li>
+                      <li>
+                        <strong>In PDF A4, Tải file Word (.doc) &amp; Xuất Excel:</strong> Mọi Hợp đồng lao động, Phụ lục
+                        điều chỉnh lương và Phiếu hồ sơ nhân sự đều hỗ trợ xem trước đúng khổ giấy A4, <strong>In / Lưu PDF A4</strong>{' '}
+                        nhiều trang chuẩn thể thức văn bản Việt Nam (có sẵn số tiền bằng chữ), <strong>Tải file Word (.doc)</strong>{' '}
+                        để chỉnh sửa thêm trong MS Word, và <strong>Xuất Excel HĐ &amp; Phụ lục</strong> 3 sheet để theo dõi tập trung.
+                      </li>
+                    </ul>
+                  </div>
                 </div>
               </>
             )}

@@ -141,6 +141,7 @@ export const SettingsView: React.FC = () => {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newName, setNewName] = useState('');
   const [newMst, setNewMst] = useState('');
+  const [newAddress, setNewAddress] = useState('');
   const [newIndustry, setNewIndustry] = useState<IndustryType>('TRADE');
   const [newVatMethod, setNewVatMethod] = useState<VatMethod>('DEDUCTION');
   const [replaceAllOnRestore, setReplaceAllOnRestore] = useState(false);
@@ -221,6 +222,7 @@ export const SettingsView: React.FC = () => {
     await updateCompany({
       ...form,
       name: form.name.trim() || 'Doanh nghiệp chưa đặt tên',
+      address: (form.address || '').trim(),
       codePrefix: form.codePrefix.trim().toUpperCase() || preset.defaultCodePrefix,
       referenceLabel: form.referenceLabel.trim() || preset.defaultReferenceLabel,
       referencePatterns: patterns,
@@ -237,6 +239,7 @@ export const SettingsView: React.FC = () => {
       id: createId('comp'),
       name: newName.trim(),
       mst: newMst.trim(),
+      address: newAddress.trim(),
       industryType: newIndustry,
       vatMethod: newVatMethod,
       costingMethod: 'WEIGHTED_END',
@@ -244,6 +247,7 @@ export const SettingsView: React.FC = () => {
     await createCompany(created);
     setNewName('');
     setNewMst('');
+    setNewAddress('');
     setShowCreateModal(false);
   };
 
@@ -416,6 +420,14 @@ export const SettingsView: React.FC = () => {
                       <span className="num">MST: {c.mst || 'Chưa nhập'}</span>
                       <span aria-hidden="true">·</span>
                       <span>Thuế: {c.vatMethod === 'DIRECT' ? 'Trực tiếp' : 'Khấu trừ'}</span>
+                      {c.address ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate max-w-[360px]" title={c.address}>
+                            {c.address}
+                          </span>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                 </div>
@@ -477,6 +489,18 @@ export const SettingsView: React.FC = () => {
               value={form.mst}
               onChange={(e) => setForm({ ...form, mst: e.target.value })}
               className="w-full text-xs num border border-slate-300 rounded-md px-3 py-2"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Địa chỉ trụ sở công ty (hiển thị trên Hợp đồng lao động, Phụ lục &amp; Chứng từ in)
+            </label>
+            <input
+              type="text"
+              value={form.address || ''}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
+              placeholder="VD: Số 123 Đường Nguyễn Huệ, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh"
+              className="w-full text-xs border border-slate-300 rounded-md px-3 py-2"
             />
           </div>
         </div>
@@ -1391,6 +1415,16 @@ export const SettingsView: React.FC = () => {
                   onChange={(e) => setNewMst(e.target.value)}
                   placeholder="VD: 0312345678"
                   className="w-full text-xs num border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Địa chỉ trụ sở công ty</label>
+                <input
+                  type="text"
+                  value={newAddress}
+                  onChange={(e) => setNewAddress(e.target.value)}
+                  placeholder="VD: Số 123 Lê Lợi, Quận 1, TP. Hồ Chí Minh"
+                  className="w-full text-xs border border-slate-300 rounded-md px-3 py-2"
                 />
               </div>
               <div>

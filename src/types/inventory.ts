@@ -1,4 +1,12 @@
-import { PayrollEmployee, PayrollMonthRecord, PayrollYearPlan } from './payroll';
+import {
+  HrCompanySignatory,
+  HrCustomTemplates,
+  LaborContract,
+  LaborContractAddendum,
+  PayrollEmployee,
+  PayrollMonthRecord,
+  PayrollYearPlan,
+} from './payroll';
 
 export type IndustryType =
   | 'AUTO'
@@ -350,6 +358,10 @@ export interface CompanyDataset {
   payrollEmployees?: PayrollEmployee[];
   payrollYearPlans?: PayrollYearPlan[];
   payrollMonthRecords?: PayrollMonthRecord[];
+  laborContracts?: LaborContract[];
+  laborContractAddenda?: LaborContractAddendum[];
+  hrSignatory?: HrCompanySignatory;
+  hrCustomTemplates?: HrCustomTemplates;
 }
 
 export interface UiAppearanceSettings {

@@ -19,7 +19,15 @@ import {
   UiAppearanceSettings,
   UomConversion,
 } from '../types/inventory';
-import { PayrollEmployee, PayrollMonthRecord, PayrollYearPlan } from '../types/payroll';
+import {
+  HrCompanySignatory,
+  HrCustomTemplates,
+  LaborContract,
+  LaborContractAddendum,
+  PayrollEmployee,
+  PayrollMonthRecord,
+  PayrollYearPlan,
+} from '../types/payroll';
 import { enrichTaxInvoiceFromRawXml, getDisplayPartnerName } from '../engines/taxInvoiceEngine';
 import { createDefaultCompany } from '../utils/industryPresets';
 import { createId, normalizeMatchKey, normalizeSpaces } from '../utils/normalize';
@@ -118,7 +126,7 @@ function mergeTaxInvoiceRecord(existing: TaxInvoiceRecord, incoming: TaxInvoiceR
 }
 
 const DB_NAME = 'SoKhoVietDB';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 export const BACKUP_SCHEMA_VERSION = 1;
 
 interface SoKhoDBSchema extends DBSchema {
@@ -209,6 +217,16 @@ interface SoKhoDBSchema extends DBSchema {
     key: string;
     value: PayrollMonthRecord;
     indexes: { 'by-company': string };
+  };
+  laborContracts: {
+    key: string;
+    value: LaborContract;
+    indexes: { 'by-company': string; 'by-employee': string };
+  };
+  laborContractAddenda: {
+    key: string;
+    value: LaborContractAddendum;
+    indexes: { 'by-company': string; 'by-employee': string; 'by-contract': string };
   };
 }
 
@@ -325,6 +343,17 @@ export function getDb(): Promise<IDBPDatabase<SoKhoDBSchema>> {
           const store = db.createObjectStore('payrollMonthRecords', { keyPath: 'id' });
           store.createIndex('by-company', 'companyId');
         }
+        if (!db.objectStoreNames.contains('laborContracts')) {
+          const store = db.createObjectStore('laborContracts', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-employee', 'employeeId');
+        }
+        if (!db.objectStoreNames.contains('laborContractAddenda')) {
+          const store = db.createObjectStore('laborContractAddenda', { keyPath: 'id' });
+          store.createIndex('by-company', 'companyId');
+          store.createIndex('by-employee', 'employeeId');
+          store.createIndex('by-contract', 'contractId');
+        }
       },
     });
   }
@@ -377,6 +406,8 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
       'payrollEmployees',
       'payrollYearPlans',
       'payrollMonthRecords',
+      'laborContracts',
+      'laborContractAddenda',
     ],
     'readwrite'
   );
@@ -399,6 +430,8 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
     'payrollEmployees',
     'payrollYearPlans',
     'payrollMonthRecords',
+    'laborContracts',
+    'laborContractAddenda',
   ] as const;
 
   for (const storeName of companyStores) {
@@ -410,6 +443,8 @@ export async function deleteCompanyAndData(companyId: string): Promise<void> {
 
   await tx.done;
   await db.delete('appMeta', `gdtLocalCred:${companyId}`);
+  await db.delete('appMeta', `hrSignatory:${companyId}`);
+  await db.delete('appMeta', `hrCustomTemplates:${companyId}`);
 }
 
 export async function loadCompanyDataset(companyId: string): Promise<CompanyDataset | null> {
@@ -433,6 +468,10 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     payrollEmployees,
     payrollYearPlans,
     payrollMonthRecords,
+    laborContracts,
+    laborContractAddenda,
+    hrSignatoryMeta,
+    hrCustomTemplatesMeta,
   ] = await Promise.all([
     db.getAllFromIndex('importBatches', 'by-company', companyId),
     db.getAllFromIndex('invoices', 'by-company', companyId),
@@ -449,6 +488,10 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     db.getAllFromIndex('payrollEmployees', 'by-company', companyId),
     db.getAllFromIndex('payrollYearPlans', 'by-company', companyId),
     db.getAllFromIndex('payrollMonthRecords', 'by-company', companyId),
+    db.getAllFromIndex('laborContracts', 'by-company', companyId),
+    db.getAllFromIndex('laborContractAddenda', 'by-company', companyId),
+    db.get('appMeta', `hrSignatory:${companyId}`),
+    db.get('appMeta', `hrCustomTemplates:${companyId}`),
   ]);
 
   const enrichedTaxInvoices = taxInvoices
@@ -491,6 +534,10 @@ export async function loadCompanyDataset(companyId: string): Promise<CompanyData
     payrollEmployees: payrollEmployees.sort((a, b) => a.code.localeCompare(b.code)),
     payrollYearPlans: payrollYearPlans.sort((a, b) => b.year - a.year),
     payrollMonthRecords: payrollMonthRecords.sort((a, b) => a.year - b.year || a.month - b.month),
+    laborContracts: laborContracts.sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate)),
+    laborContractAddenda: laborContractAddenda.sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate)),
+    hrSignatory: (hrSignatoryMeta?.value as HrCompanySignatory | undefined) ?? undefined,
+    hrCustomTemplates: (hrCustomTemplatesMeta?.value as HrCustomTemplates | undefined) ?? undefined,
   };
 }
 
@@ -842,6 +889,8 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
     'payrollEmployees',
     'payrollYearPlans',
     'payrollMonthRecords',
+    'laborContracts',
+    'laborContractAddenda',
   ] as const;
 
   if (replaceAll) {
@@ -879,8 +928,19 @@ export async function restoreBackup(payload: BackupPayload, replaceAll: boolean)
     for (const item of ds.payrollEmployees ?? []) await tx.objectStore('payrollEmployees').put(item);
     for (const item of ds.payrollYearPlans ?? []) await tx.objectStore('payrollYearPlans').put(item);
     for (const item of ds.payrollMonthRecords ?? []) await tx.objectStore('payrollMonthRecords').put(item);
+    for (const item of ds.laborContracts ?? []) await tx.objectStore('laborContracts').put(item);
+    for (const item of ds.laborContractAddenda ?? []) await tx.objectStore('laborContractAddenda').put(item);
   }
   await tx.done;
+
+  for (const ds of payload.datasets) {
+    if (ds.company?.id && ds.hrSignatory) {
+      await saveHrCompanySignatory(ds.hrSignatory);
+    }
+    if (ds.company?.id && ds.hrCustomTemplates) {
+      await saveHrCustomTemplates(ds.hrCustomTemplates);
+    }
+  }
 
   if (
     payload.gdtProxyConfig &&
@@ -1191,5 +1251,72 @@ export async function savePayrollMonthRecordsBulk(records: PayrollMonthRecord[])
   }
   await tx.done;
 }
+
+// --- HR Dossier, Labor Contracts & Addenda CRUD ---
+
+export async function getHrContractsDataForCompany(companyId: string): Promise<{
+  contracts: LaborContract[];
+  addenda: LaborContractAddendum[];
+  signatory: HrCompanySignatory | null;
+  customTemplates: HrCustomTemplates | null;
+}> {
+  if (!companyId) return { contracts: [], addenda: [], signatory: null, customTemplates: null };
+  const db = await getDb();
+  const [contracts, addenda, sigMeta, tplMeta] = await Promise.all([
+    db.getAllFromIndex('laborContracts', 'by-company', companyId),
+    db.getAllFromIndex('laborContractAddenda', 'by-company', companyId),
+    db.get('appMeta', `hrSignatory:${companyId}`),
+    db.get('appMeta', `hrCustomTemplates:${companyId}`),
+  ]);
+  return {
+    contracts: contracts.sort(
+      (a, b) => b.effectiveDate.localeCompare(a.effectiveDate) || b.updatedAt.localeCompare(a.updatedAt)
+    ),
+    addenda: addenda.sort(
+      (a, b) => b.effectiveDate.localeCompare(a.effectiveDate) || b.updatedAt.localeCompare(a.updatedAt)
+    ),
+    signatory: (sigMeta?.value as HrCompanySignatory | undefined) ?? null,
+    customTemplates: (tplMeta?.value as HrCustomTemplates | undefined) ?? null,
+  };
+}
+
+export async function saveLaborContract(contract: LaborContract): Promise<void> {
+  const db = await getDb();
+  await db.put('laborContracts', contract);
+}
+
+export async function deleteLaborContract(contractId: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('laborContracts', contractId);
+}
+
+export async function saveLaborContractAddendum(addendum: LaborContractAddendum): Promise<void> {
+  const db = await getDb();
+  await db.put('laborContractAddenda', addendum);
+}
+
+export async function deleteLaborContractAddendum(addendumId: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('laborContractAddenda', addendumId);
+}
+
+export async function saveHrCompanySignatory(signatory: HrCompanySignatory): Promise<void> {
+  const db = await getDb();
+  await db.put('appMeta', {
+    key: `hrSignatory:${signatory.companyId}`,
+    value: signatory,
+    updatedAt: signatory.updatedAt || new Date().toISOString(),
+  });
+}
+
+export async function saveHrCustomTemplates(templates: HrCustomTemplates): Promise<void> {
+  const db = await getDb();
+  await db.put('appMeta', {
+    key: `hrCustomTemplates:${templates.companyId}`,
+    value: templates,
+    updatedAt: templates.updatedAt || new Date().toISOString(),
+  });
+}
+
 
 

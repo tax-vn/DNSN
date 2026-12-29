@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
   Database,
+  FileSignature,
   FileSpreadsheet,
   Scale,
   SlidersHorizontal,
@@ -15,6 +16,10 @@ import * as db from '../db/indexedDb';
 import {
   AttendanceCode,
   EmployeeMonthAdjustment,
+  HrCompanySignatory,
+  HrCustomTemplates,
+  LaborContract,
+  LaborContractAddendum,
   MisaAccountingStandard,
   MisaExportGrouping,
   PayrollEmployee,
@@ -52,8 +57,14 @@ import { PayrollTimesheetTab } from '../components/payroll/PayrollTimesheetTab';
 import { PayrollSheetTab } from '../components/payroll/PayrollSheetTab';
 import { PayrollQtt05Tab } from '../components/payroll/PayrollQtt05Tab';
 import { PayrollPrintModal, PayrollPrintMode } from '../components/payroll/PayrollPrintModal';
+import {
+  HrQuickDraftTrigger,
+  mapContractKindToPayrollType,
+  PayrollHrContractsTab,
+} from '../components/payroll/PayrollHrContractsTab';
+import { buildDefaultSignatory, detectPendingSalaryChanges } from '../utils/hrDocuments';
 
-type PayrollTabId = 'budget' | 'employees' | 'timesheet' | 'payroll' | 'qtt05';
+type PayrollTabId = 'budget' | 'employees' | 'timesheet' | 'payroll' | 'qtt05' | 'hr-contracts';
 
 const CURRENT_YEAR = new Date().getFullYear();
 const AVAILABLE_YEARS = [
@@ -151,7 +162,7 @@ function buildSampleEmployees(companyId: string, year: number): PayrollEmployee[
 }
 
 export const PayrollView: React.FC = () => {
-  const { activeCompanyId, dataset, notify, markSessionDirty } = useApp();
+  const { activeCompanyId, dataset, updateCompany, notify, markSessionDirty } = useApp();
   const [activeTab, setActiveTab] = useState<PayrollTabId>('budget');
   const [selectedYear, setSelectedYear] = useState<number>(CURRENT_YEAR);
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth() + 1);
@@ -160,6 +171,11 @@ export const PayrollView: React.FC = () => {
   const [employees, setEmployees] = useState<PayrollEmployee[]>([]);
   const [allYearPlans, setAllYearPlans] = useState<PayrollYearPlan[]>([]);
   const [allMonthRecords, setAllMonthRecords] = useState<PayrollMonthRecord[]>([]);
+  const [laborContracts, setLaborContracts] = useState<LaborContract[]>([]);
+  const [laborAddenda, setLaborAddenda] = useState<LaborContractAddendum[]>([]);
+  const [savedSignatory, setSavedSignatory] = useState<HrCompanySignatory | null>(null);
+  const [customTemplates, setCustomTemplates] = useState<HrCustomTemplates | null>(null);
+  const [hrQuickTrigger, setHrQuickTrigger] = useState<HrQuickDraftTrigger | null>(null);
 
   const [printModalState, setPrintModalState] = useState<{
     open: boolean;
@@ -176,7 +192,10 @@ export const PayrollView: React.FC = () => {
     if (!activeCompanyId) return;
     setLoading(true);
     try {
-      const data = await db.getPayrollDataForCompany(activeCompanyId);
+      const [data, hrData] = await Promise.all([
+        db.getPayrollDataForCompany(activeCompanyId),
+        db.getHrContractsDataForCompany(activeCompanyId),
+      ]);
 
       // Auto-upgrade any legacy saved >= 2026 plan that was created before 5-tier / 15.5tr-6.2tr defaults
       const upgradedPlans: PayrollYearPlan[] = [];
@@ -230,6 +249,10 @@ export const PayrollView: React.FC = () => {
       setEmployees(data.employees);
       setAllYearPlans(normalizedPlans);
       setAllMonthRecords(normalizedMonths);
+      setLaborContracts(hrData.contracts);
+      setLaborAddenda(hrData.addenda);
+      setSavedSignatory(hrData.signatory);
+      setCustomTemplates(hrData.customTemplates);
     } catch (err) {
       notify(
         `Không tải được dữ liệu Bảng lương: ${err instanceof Error ? err.message : 'Lỗi cục bộ'}`,
@@ -286,6 +309,33 @@ export const PayrollView: React.FC = () => {
   const qttSummary = useMemo(
     () => buildForm05QttSummary(employees, yearPlan, monthsForYear),
     [employees, yearPlan, monthsForYear]
+  );
+
+  const effectiveSignatory = useMemo<HrCompanySignatory>(() => {
+    if (savedSignatory && savedSignatory.companyId === activeCompanyId) return savedSignatory;
+    if (dataset?.company) return buildDefaultSignatory(dataset.company, employees);
+    return {
+      companyId: activeCompanyId,
+      representativeName: '',
+      representativeTitle: 'Giám đốc',
+      representativeNationality: 'Việt Nam',
+      companyPhone: '',
+      defaultWorkPlace: '',
+      defaultPayDay: 5,
+      updatedAt: '',
+    };
+  }, [savedSignatory, activeCompanyId, dataset?.company, employees]);
+
+  const pendingAddendaCount = useMemo(
+    () =>
+      detectPendingSalaryChanges({
+        year: yearPlan.year,
+        employees,
+        contracts: laborContracts,
+        addenda: laborAddenda,
+        months: monthsForYear,
+      }).length,
+    [yearPlan.year, employees, laborContracts, laborAddenda, monthsForYear]
   );
 
   const persistYearPlan = useCallback(
@@ -725,6 +775,150 @@ export const PayrollView: React.FC = () => {
     notify,
   ]);
 
+  const handleSaveContract = useCallback(
+    async (contract: LaborContract, syncEmployeeProfile: boolean) => {
+      setLaborContracts((prev) => {
+        const rest = prev.filter((c) => c.id !== contract.id);
+        return [...rest, contract].sort(
+          (a, b) => b.effectiveDate.localeCompare(a.effectiveDate) || b.updatedAt.localeCompare(a.updatedAt)
+        );
+      });
+      await db.saveLaborContract(contract);
+      markSessionDirty();
+
+      if (syncEmployeeProfile) {
+        const emp = employees.find((e) => e.id === contract.employeeId);
+        if (emp) {
+          await handleSaveEmployee(
+            {
+              ...emp,
+              position: contract.position,
+              department: contract.department,
+              contractType: mapContractKindToPayrollType(contract.contractKind),
+              startDate: contract.effectiveDate || emp.startDate,
+              baseSalary: contract.baseSalary,
+              insuranceSalary: contract.insuranceSalary,
+              lunchAllowance: contract.lunchAllowance,
+              phoneAllowance: contract.phoneAllowance,
+              uniformAllowance: contract.uniformAllowance,
+              transportAllowance: contract.transportAllowance,
+              positionAllowance: contract.positionAllowance,
+              otherAllowance: contract.otherAllowance,
+              enableInsurance: contract.enableInsurance,
+              workPlace: contract.workPlace || emp.workPlace,
+              updatedAt: new Date().toISOString(),
+            },
+            { silent: true }
+          );
+        }
+      }
+      notify(`Đã lưu Hợp đồng lao động số ${contract.contractNumber}.`, 'success');
+    },
+    [employees, handleSaveEmployee, markSessionDirty, notify]
+  );
+
+  const handleDeleteContract = useCallback(
+    async (contractId: string) => {
+      const target = laborContracts.find((c) => c.id === contractId);
+      setLaborContracts((prev) => prev.filter((c) => c.id !== contractId));
+      await db.deleteLaborContract(contractId);
+      markSessionDirty();
+      notify(`Đã xóa Hợp đồng ${target?.contractNumber ?? ''}.`, 'info');
+    },
+    [laborContracts, markSessionDirty, notify]
+  );
+
+  const handleSaveAddendum = useCallback(
+    async (
+      addendum: LaborContractAddendum,
+      options: { applyToPayrollFromMonth?: number; syncEmployeeProfile?: boolean }
+    ) => {
+      setLaborAddenda((prev) => {
+        const rest = prev.filter((a) => a.id !== addendum.id);
+        return [...rest, addendum].sort(
+          (a, b) => b.effectiveDate.localeCompare(a.effectiveDate) || b.updatedAt.localeCompare(a.updatedAt)
+        );
+      });
+      await db.saveLaborContractAddendum(addendum);
+      markSessionDirty();
+
+      if (options.syncEmployeeProfile) {
+        const emp = employees.find((e) => e.id === addendum.employeeId);
+        if (emp) {
+          await handleSaveEmployee(
+            {
+              ...emp,
+              position: addendum.newPosition,
+              department: addendum.newDepartment,
+              baseSalary: addendum.newBaseSalary,
+              insuranceSalary: addendum.newInsuranceSalary,
+              lunchAllowance: addendum.newLunchAllowance,
+              phoneAllowance: addendum.newPhoneAllowance,
+              uniformAllowance: addendum.newUniformAllowance,
+              transportAllowance: addendum.newTransportAllowance,
+              positionAllowance: addendum.newPositionAllowance,
+              otherAllowance: addendum.newOtherAllowance,
+              updatedAt: new Date().toISOString(),
+            },
+            { silent: true }
+          );
+        }
+      }
+
+      if (options.applyToPayrollFromMonth && options.applyToPayrollFromMonth >= 1) {
+        handleApplySalaryForward({
+          fromMonth: options.applyToPayrollFromMonth,
+          employeeId: addendum.employeeId,
+          baseSalaryOverride: addendum.newBaseSalary,
+          manualBaseSalary: true,
+          insuranceSalaryOverride: addendum.newInsuranceSalary,
+        });
+      }
+
+      notify(`Đã lưu Phụ lục Hợp đồng số ${addendum.addendumNumber}.`, 'success');
+    },
+    [employees, handleSaveEmployee, handleApplySalaryForward, markSessionDirty, notify]
+  );
+
+  const handleDeleteAddendum = useCallback(
+    async (addendumId: string) => {
+      const target = laborAddenda.find((a) => a.id === addendumId);
+      setLaborAddenda((prev) => prev.filter((a) => a.id !== addendumId));
+      await db.deleteLaborContractAddendum(addendumId);
+      markSessionDirty();
+      notify(`Đã xóa Phụ lục ${target?.addendumNumber ?? ''}.`, 'info');
+    },
+    [laborAddenda, markSessionDirty, notify]
+  );
+
+  const handleSaveSignatory = useCallback(
+    async (signatory: HrCompanySignatory, companyAddress?: string) => {
+      setSavedSignatory(signatory);
+      await db.saveHrCompanySignatory(signatory);
+      if (dataset?.company && typeof companyAddress === 'string') {
+        const trimmed = companyAddress.trim();
+        if (trimmed !== (dataset.company.address || '').trim()) {
+          await updateCompany({
+            ...dataset.company,
+            address: trimmed,
+          });
+        }
+      }
+      markSessionDirty();
+      notify('Đã lưu thông tin Bên A & địa chỉ trụ sở công ty.', 'success');
+    },
+    [dataset?.company, updateCompany, markSessionDirty, notify]
+  );
+
+  const handleSaveCustomTemplates = useCallback(
+    async (next: HrCustomTemplates) => {
+      setCustomTemplates(next);
+      await db.saveHrCustomTemplates(next);
+      markSessionDirty();
+    },
+    [markSessionDirty]
+  );
+
   const actualMetric =
     yearPlan.budgetTargetMode === 'EMPLOYER_TOTAL_COST'
       ? D(annualTotals.totalEmployerCost)
@@ -864,7 +1058,7 @@ export const PayrollView: React.FC = () => {
         </div>
       </div>
 
-      {/* 5 Sub-Tabs Navigation */}
+      {/* 6 Sub-Tabs Navigation */}
       <div className="bg-white border border-slate-200 rounded-lg p-1.5 flex flex-wrap items-center gap-1">
         {(
           [
@@ -873,7 +1067,18 @@ export const PayrollView: React.FC = () => {
             { id: 'timesheet', label: '3. Bảng chấm công 12T', icon: CalendarDays },
             { id: 'payroll', label: '4. Bảng lương & Phiếu lương', icon: Wallet },
             { id: 'qtt05', label: '5. Thuế TNCN (05/KK & 05/QTT)', icon: Scale },
-          ] as { id: PayrollTabId; label: string; icon: React.ComponentType<{ className?: string }> }[]
+            {
+              id: 'hr-contracts',
+              label: `6. Hồ sơ & Hợp đồng LĐ (${laborContracts.length})`,
+              icon: FileSignature,
+              badgeCount: pendingAddendaCount,
+            },
+          ] as {
+            id: PayrollTabId;
+            label: string;
+            icon: React.ComponentType<{ className?: string }>;
+            badgeCount?: number;
+          }[]
         ).map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -889,7 +1094,19 @@ export const PayrollView: React.FC = () => {
               }`}
             >
               <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-              {tab.label}
+              <span>{tab.label}</span>
+              {tab.badgeCount && tab.badgeCount > 0 ? (
+                <span
+                  className={`ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold num ${
+                    isActive
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-amber-100 text-amber-800 border border-amber-200'
+                  }`}
+                  title={`${tab.badgeCount} thay đổi mức lương chưa lập Phụ lục HĐLĐ`}
+                >
+                  {tab.badgeCount}
+                </span>
+              ) : null}
             </button>
           );
         })}
@@ -921,6 +1138,10 @@ export const PayrollView: React.FC = () => {
           onSaveEmployeesBulk={handleSaveEmployeesBulk}
           onDeleteEmployee={handleDeleteEmployee}
           onLoadSampleEmployees={handleLoadSampleEmployees}
+          onOpenHrContracts={(employeeId) => {
+            setActiveTab('hr-contracts');
+            setHrQuickTrigger({ type: 'NEW_CONTRACT', employeeId, nonce: Date.now() });
+          }}
           onNotify={notify}
         />
       )}
@@ -958,6 +1179,17 @@ export const PayrollView: React.FC = () => {
             setPrintModalState({ open: true, mode: 'PAYSLIP', employeeId })
           }
           onOpenMisaExport={() => setMisaModalOpen(true)}
+          onOpenSalaryAddendum={({ employeeId, month, newBaseSalary, newInsuranceSalary }) => {
+            setActiveTab('hr-contracts');
+            setHrQuickTrigger({
+              type: 'NEW_ADDENDUM',
+              employeeId,
+              month,
+              newBaseSalary,
+              newInsuranceSalary,
+              nonce: Date.now(),
+            });
+          }}
         />
       )}
 
@@ -973,6 +1205,28 @@ export const PayrollView: React.FC = () => {
           onPrintQtt={() =>
             setPrintModalState({ open: true, mode: 'FORM_05_QTT' })
           }
+        />
+      )}
+
+      {activeTab === 'hr-contracts' && dataset?.company && (
+        <PayrollHrContractsTab
+          company={dataset.company}
+          yearPlan={yearPlan}
+          employees={employees}
+          months={monthsForYear}
+          contracts={laborContracts}
+          addenda={laborAddenda}
+          signatory={effectiveSignatory}
+          customTemplates={customTemplates}
+          quickDraftTrigger={hrQuickTrigger}
+          onSaveEmployee={handleSaveEmployee}
+          onSaveContract={handleSaveContract}
+          onDeleteContract={handleDeleteContract}
+          onSaveAddendum={handleSaveAddendum}
+          onDeleteAddendum={handleDeleteAddendum}
+          onSaveSignatory={handleSaveSignatory}
+          onSaveCustomTemplates={handleSaveCustomTemplates}
+          onNotify={notify}
         />
       )}
 

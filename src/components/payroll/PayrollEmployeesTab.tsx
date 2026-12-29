@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Download,
+  FileSignature,
   FileSpreadsheet,
   Plus,
   Search,
@@ -35,6 +36,7 @@ interface PayrollEmployeesTabProps {
   onSaveEmployeesBulk: (emps: PayrollEmployee[]) => Promise<void>;
   onDeleteEmployee: (id: string) => Promise<void>;
   onLoadSampleEmployees: () => Promise<void>;
+  onOpenHrContracts?: (employeeId: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -120,6 +122,7 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
   onSaveEmployeesBulk,
   onDeleteEmployee,
   onLoadSampleEmployees,
+  onOpenHrContracts,
   onNotify,
 }) => {
   const pitLabels = useMemo(() => getPitLabels(effectivePitTariff), [effectivePitTariff]);
@@ -604,6 +607,16 @@ export const PayrollEmployeesTab: React.FC<PayrollEmployeesTabProps> = ({
                           >
                             <SlidersHorizontal className="w-3.5 h-3.5" />
                           </button>
+                          {onOpenHrContracts && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenHrContracts(emp.id)}
+                              title="Lập Hợp đồng lao động / Hồ sơ nhân sự chi tiết"
+                              className="p-1.5 rounded-md border border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100"
+                            >
+                              <FileSignature className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void onDeleteEmployee(emp.id)}
