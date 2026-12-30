@@ -9,6 +9,7 @@ import {
   Cloud,
   CloudDownload,
   CloudUpload,
+  Cpu,
   Download,
   ExternalLink,
   Eye,
@@ -61,6 +62,8 @@ import {
   UI_BG_PRESETS,
   UI_FONT_OPTIONS,
 } from '../utils/uiAppearance';
+import { AiAdminPanel } from '../components/settings/AiAdminPanel';
+import { isAiAdminEmail } from '../utils/aiClient';
 
 const TRIGGER_LABELS: Record<BackupTriggerType, string> = {
   EXIT_SESSION: 'Thoát phiên',
@@ -162,6 +165,14 @@ export const SettingsView: React.FC = () => {
 
   // Local editable brand name state
   const [brandNameDraft, setBrandNameDraft] = useState(uiAppearance.brandName || 'Quản Lý Doanh Nghiệp');
+  const isAiAdmin = useMemo(() => isAiAdminEmail(user?.email), [user?.email]);
+  const [settingsTab, setSettingsTab] = useState<'GENERAL' | 'AI_ADMIN'>('GENERAL');
+
+  useEffect(() => {
+    if (!isAiAdmin && settingsTab !== 'GENERAL') {
+      setSettingsTab('GENERAL');
+    }
+  }, [isAiAdmin, settingsTab]);
 
   useEffect(() => {
     setBrandNameDraft(uiAppearance.brandName || 'Quản Lý Doanh Nghiệp');
@@ -354,6 +365,40 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="space-y-3.5">
+      {/* Admin-only Tab Switcher — completely hidden for regular users */}
+      {isAiAdmin && (
+        <div className="bg-white border border-slate-200 rounded-lg p-1.5 inline-flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSettingsTab('GENERAL')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors ${
+              settingsTab === 'GENERAL'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            Cài đặt doanh nghiệp &amp; Hệ thống
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsTab('AI_ADMIN')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors ${
+              settingsTab === 'AI_ADMIN'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-700 hover:bg-indigo-50 hover:text-indigo-800'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            Quản trị AI (3 Tầng)
+          </button>
+        </div>
+      )}
+
+      {isAiAdmin && settingsTab === 'AI_ADMIN' ? (
+        <AiAdminPanel adminEmail={user?.email || PRIMARY_ADMIN_EMAIL} onNotify={notify} />
+      ) : (
+        <>
       {/* Multi-Company Switcher & Creation */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -1724,6 +1769,8 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

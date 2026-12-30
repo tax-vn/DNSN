@@ -5,6 +5,8 @@ import http from 'http';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { handleAiApiRequest } from './worker/index';
+import type { WorkerEnv } from './worker/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -160,7 +162,66 @@ function handleUpstreamError(res: Response, err: unknown) {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '8mb' }));
+
+  const buildLocalWorkerEnv = (): WorkerEnv => ({
+    ADMIN_EMAILS: process.env.ADMIN_EMAILS || process.env.VITE_ADMIN_EMAILS || 'thongbao.khaithue@gmail.com',
+    AI_ADMIN_ONLY: process.env.AI_ADMIN_ONLY || 'false',
+    ADMIN_API_SECRET: process.env.ADMIN_API_SECRET,
+    FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0331175774',
+    FIREBASE_WEB_API_KEY: process.env.FIREBASE_WEB_API_KEY || process.env.VITE_FIREBASE_API_KEY,
+    ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
+    APP_URL: process.env.APP_URL,
+    CF_AI_MODELS: process.env.CF_AI_MODELS,
+    CF_AI_VISION_MODELS: process.env.CF_AI_VISION_MODELS,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+    GROQ_API_KEYS: process.env.GROQ_API_KEYS,
+    GROQ_MODELS: process.env.GROQ_MODELS,
+    GROQ_VISION_MODELS: process.env.GROQ_VISION_MODELS,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GEMINI_API_KEYS: process.env.GEMINI_API_KEYS,
+    GEMINI_MODELS: process.env.GEMINI_MODELS,
+  });
+
+  // 0. 3-Tier AI Pipeline routes (mirrors Cloudflare Worker /api/ai-health, /api/ai-test, /api/ai/generate, /api/ai)
+  const bridgeWorkerAiRoute = async (req: Request, res: Response) => {
+    try {
+      const protocol = req.protocol || 'http';
+      const host = req.get('host') || `localhost:${PORT}`;
+      const fullUrl = `${protocol}://${host}${req.originalUrl}`;
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v) && v.length > 0) headers.set(k, v.join(', '));
+      }
+      const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
+      const webReq = new globalThis.Request(fullUrl, {
+        method: req.method,
+        headers,
+        body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+      });
+      const workerRes = await handleAiApiRequest(webReq, buildLocalWorkerEnv());
+      if (!workerRes) {
+        res.status(404).json({ ok: false, error: 'Không tìm thấy endpoint AI.' });
+        return;
+      }
+      res.status(workerRes.status);
+      workerRes.headers.forEach((value, key) => {
+        res.setHeader(key, value);
+      });
+      const text = await workerRes.text();
+      res.send(text);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: `Lỗi xử lý tầng AI cục bộ: ${err instanceof Error ? err.message : 'Không xác định'}`,
+      });
+    }
+  };
+
+  app.all(['/api/ai-health', '/api/ai-test', '/api/ai/generate', '/api/ai'], (req, res) => {
+    void bridgeWorkerAiRoute(req, res);
+  });
 
   // 1. Health check for frontend proxy auto-detection
   app.get('/api/gdt/health', (_req, res) => {
