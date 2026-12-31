@@ -1,4 +1,3 @@
-import { buildCorsHeaders } from './auth';
 import { WorkerEnv } from './types';
 
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
@@ -108,15 +107,26 @@ function resolveGdtRoute(pathname: string): string | null {
   return null;
 }
 
+function buildGdtCorsHeaders(request: Request): Record<string, string> {
+  const origin = (request.headers.get('Origin') || '').trim();
+  return {
+    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Key, Cache-Control, Pragma',
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin',
+  };
+}
+
 export async function handleGdtProxyRequest(
   request: Request,
-  env: WorkerEnv
+  _env: WorkerEnv
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const p = resolveGdtRoute(url.pathname);
   if (!p) return null;
 
-  const cors = buildCorsHeaders(request, env);
+  const cors = buildGdtCorsHeaders(request);
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: cors });
   }

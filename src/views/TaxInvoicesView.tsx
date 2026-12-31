@@ -153,11 +153,13 @@ export const TaxInvoicesView: React.FC = () => {
     checked: boolean;
     ok: boolean;
     outdatedWorker?: boolean;
+    builtinAvailable?: boolean;
     message: string;
   }>({
     checked: false,
     ok: false,
     outdatedWorker: false,
+    builtinAvailable: false,
     message: '',
   });
   const [testingProxy, setTestingProxy] = useState(false);
@@ -336,16 +338,39 @@ export const TaxInvoicesView: React.FC = () => {
     setProxyDraft(gdtProxyConfig);
   }, [gdtProxyConfig]);
 
-  // Auto-check proxy availability on mount / config change
+  // Auto-check proxy availability on mount / config change; auto-switch to built-in proxy if custom Worker is unreachable while /api/gdt works
   useEffect(() => {
     let active = true;
     const run = async () => {
       const res = await checkGdtProxyHealth(gdtProxyConfig);
       if (!active) return;
+      if (!res.ok && gdtProxyConfig.mode === 'CUSTOM_PROXY' && res.builtinAvailable) {
+        const nextConfig: GdtProxyConfig = {
+          ...gdtProxyConfig,
+          mode: 'BUILTIN_PROXY',
+        };
+        await updateGdtProxyConfig(nextConfig);
+        if (!active) return;
+        const builtinRes = await checkGdtProxyHealth(nextConfig);
+        if (!active) return;
+        setProxyStatus({
+          checked: true,
+          ok: builtinRes.ok,
+          outdatedWorker: builtinRes.outdatedWorker,
+          builtinAvailable: true,
+          message: builtinRes.message,
+        });
+        notify(
+          'Không kết nối được link Worker riêng (có thể bị nhà mạng chặn *.workers.dev) — đã tự động chuyển sang Proxy tích hợp (/api/gdt) sẵn có.',
+          'info'
+        );
+        return;
+      }
       setProxyStatus({
         checked: true,
         ok: res.ok,
         outdatedWorker: res.outdatedWorker,
+        builtinAvailable: res.builtinAvailable,
         message: res.message,
       });
     };
@@ -353,7 +378,7 @@ export const TaxInvoicesView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [gdtProxyConfig]);
+  }, [gdtProxyConfig, notify, updateGdtProxyConfig]);
 
   const taxInvoices = useMemo(
     () => (dataset?.taxInvoices ?? []).map((inv) => enrichTaxInvoiceFromRawXml(inv)),
@@ -1686,15 +1711,37 @@ export const TaxInvoicesView: React.FC = () => {
         checked: true,
         ok: res.ok,
         outdatedWorker: res.outdatedWorker,
+        builtinAvailable: res.builtinAvailable,
         message: res.message,
       });
       notify(res.message, res.ok ? 'success' : 'error');
     } catch (err) {
       const msg = (err as Error).message;
-      setProxyStatus({ checked: true, ok: false, message: msg });
+      setProxyStatus({ checked: true, ok: false, builtinAvailable: false, message: msg });
       notify(msg, 'error');
     } finally {
       setTestingProxy(false);
+    }
+  };
+
+  const handleQuickSwitchToBuiltinProxy = async () => {
+    const nextConfig: GdtProxyConfig = {
+      ...proxyDraft,
+      mode: 'BUILTIN_PROXY',
+    };
+    setProxyDraft(nextConfig);
+    await updateGdtProxyConfig(nextConfig);
+    const res = await checkGdtProxyHealth(nextConfig);
+    setProxyStatus({
+      checked: true,
+      ok: res.ok,
+      outdatedWorker: res.outdatedWorker,
+      builtinAvailable: true,
+      message: res.message,
+    });
+    notify(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) {
+      setShowProxyModal(false);
     }
   };
 
@@ -5142,13 +5189,22 @@ export const TaxInvoicesView: React.FC = () => {
 
               {proxyStatus.checked && (
                 <div
-                  className={`p-3 rounded-md border text-xs ${
+                  className={`p-3 rounded-md border text-xs space-y-2 ${
                     proxyStatus.ok
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                       : 'bg-amber-50 border-amber-200 text-amber-900'
                   }`}
                 >
-                  {proxyStatus.message}
+                  <div>{proxyStatus.message}</div>
+                  {!proxyStatus.ok && proxyStatus.builtinAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickSwitchToBuiltinProxy()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-md hover:bg-emerald-800"
+                    >
+                      Chuyển ngay sang Proxy tích hợp (/api/gdt)
+                    </button>
+                  )}
                 </div>
               )}
             </div>

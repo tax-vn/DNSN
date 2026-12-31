@@ -450,6 +450,7 @@ function isOriginAllowed(origin: string, requestUrl: string, env: WorkerEnv): bo
   }
 
   for (const allowed of explicitOrigins) {
+    if (allowed === '*') return true;
     try {
       if (new URL(allowed).origin === parsedOrigin.origin) return true;
     } catch {
@@ -467,7 +468,13 @@ function isOriginAllowed(origin: string, requestUrl: string, env: WorkerEnv): bo
     (host.endsWith('.workers.dev') ||
       host.endsWith('.pages.dev') ||
       host.endsWith('.run.app') ||
-      host.endsWith('.github.io'))
+      host.endsWith('.github.io') ||
+      host.endsWith('.usercontent.goog') ||
+      host.endsWith('.googleusercontent.com') ||
+      host.endsWith('.web.app') ||
+      host.endsWith('.firebaseapp.com') ||
+      host.endsWith('.vercel.app') ||
+      host.endsWith('.netlify.app'))
   ) {
     return true;
   }
@@ -478,7 +485,7 @@ function isOriginAllowed(origin: string, requestUrl: string, env: WorkerEnv): bo
 export function buildCorsHeaders(request: Request, env: WorkerEnv): Record<string, string> {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Key',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Key, Cache-Control, Pragma',
     'Access-Control-Expose-Headers': 'X-AI-Provider',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',

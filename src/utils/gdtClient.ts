@@ -347,7 +347,7 @@ export function validateCustomProxyUrl(raw: string): string {
   if (!isHttps && !isLocalHttp) {
     throw new Error('Proxy phải dùng giao thức https:// (hoặc http://localhost khi chạy trên máy tính).');
   }
-  return trimmed;
+  return trimmed.replace(/\/(?:api\/gdt|health)$/i, '');
 }
 
 function getProxyBaseUrl(config: GdtProxyConfig): string {
@@ -599,12 +599,31 @@ function formatGdtGatewayStatusMessage(status: number, actionLabel: string): str
   return null;
 }
 
+async function probeBuiltinProxyAvailable(): Promise<boolean> {
+  try {
+    const res = await fetchWithTimeout(
+      `/api/gdt/health?_t=${Date.now()}`,
+      { method: 'GET', cache: 'no-store' },
+      4000
+    );
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  }
+}
+
 export async function checkGdtProxyHealth(
   config: GdtProxyConfig
-): Promise<{ ok: boolean; outdatedWorker?: boolean; message: string }> {
+): Promise<{ ok: boolean; outdatedWorker?: boolean; builtinAvailable?: boolean; message: string }> {
   try {
     const base = getProxyBaseUrl(config);
-    const res = await fetchWithTimeout(`${base}/health`, { method: 'GET' }, 10000);
+    const res = await fetchWithTimeout(
+      `${base}/health?_t=${Date.now()}`,
+      { method: 'GET', cache: 'no-store' },
+      10000
+    );
     if (!res.ok) {
       return {
         ok: false,
@@ -621,7 +640,7 @@ export async function checkGdtProxyHealth(
           ok: false,
           outdatedWorker: true,
           message:
-            'Cloudflare Worker của bạn đang chạy phiên bản cũ. Hãy nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v6 mới và nhấn Deploy lại trên Cloudflare!',
+            'Cloudflare Worker của bạn đang chạy phiên bản cũ. Hãy nhấn "Cấu hình Proxy / Worker", sao chép mã Worker v7 mới và nhấn Deploy lại trên Cloudflare!',
         };
       }
       const verLabel = `v${data.version || 4}`;
@@ -632,12 +651,26 @@ export async function checkGdtProxyHealth(
     }
     return { ok: false, message: 'Cổng trung chuyển trả về phản hồi không hợp lệ.' };
   } catch (err) {
+    if (config.mode === 'BUILTIN_PROXY') {
+      return {
+        ok: false,
+        message:
+          'Không tìm thấy Proxy tích hợp (trên GitHub Pages hãy dùng link Cloudflare Worker riêng hoặc nạp file XML/ZIP).',
+      };
+    }
+    const builtinAvailable = await probeBuiltinProxyAvailable();
+    if (builtinAvailable) {
+      return {
+        ok: false,
+        builtinAvailable: true,
+        message:
+          'Không thể gọi trực tiếp tới link Worker riêng (có thể do nhà mạng VN chặn *.workers.dev hoặc khác tên miền). Tuy nhiên, Proxy tích hợp (/api/gdt) trên máy chủ hiện tại ĐANG SẴN SÀNG — bấm "Chuyển sang Proxy tích hợp" để kết nối ngay!',
+      };
+    }
     return {
       ok: false,
-      message:
-        config.mode === 'BUILTIN_PROXY'
-          ? 'Không tìm thấy Proxy tích hợp (trên GitHub Pages hãy dùng link Cloudflare Worker riêng hoặc nạp file XML/ZIP).'
-          : `Không thể kết nối Proxy riêng: ${(err as Error).message}`,
+      builtinAvailable: false,
+      message: `Không thể kết nối Proxy riêng (${(err as Error).message}). Nếu dùng mạng VNPT/Viettel/FPT bị chặn *.workers.dev, hãy thử đổi DNS sang 1.1.1.1 / 8.8.8.8 hoặc gắn tên miền riêng cho Worker trên Cloudflare.`,
     };
   }
 }
