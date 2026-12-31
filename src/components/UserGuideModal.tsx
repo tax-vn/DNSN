@@ -409,8 +409,9 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                     <ul className="list-disc pl-5 space-y-1.5">
                       <li>
                         <strong>Quản trị Hệ thống:</strong> Hiển thị trên menu trái đối với tài khoản Admin. Cho phép thêm
-                        hoặc thu hồi email Gmail được phép đăng nhập, phân quyền <em>Thành viên / Admin</em>, theo dõi bảng
-                        đo dung lượng Cloud &amp; kho máy từng email, xuất JSON Cloud hoặc dọn dữ liệu Cloud khi cần.
+                        hoặc thu hồi email Gmail được phép đăng nhập, phân quyền <em>Thành viên / Admin</em>,{' '}
+                        <strong>Bật / Tắt Quyền AI (3 Tầng) theo từng email</strong>, theo dõi bảng đo dung lượng Cloud
+                        &amp; kho máy từng email, xuất JSON Cloud hoặc dọn dữ liệu Cloud khi cần.
                       </li>
                       <li>
                         <strong>Thoát &amp; Đăng xuất an toàn:</strong> Bấm nút <strong>Thoát</strong> ở góc trên bên phải
@@ -1052,6 +1053,12 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                         Bấm <strong>Kiểm tra kết nối 3 tầng</strong> để xem trạng thái Tầng 1–2–3, sau đó bấm{' '}
                         <strong>Chạy thử AI ngay</strong> (khi thành công sẽ hiện nhãn xanh{' '}
                         <code>X-AI-Provider: workers-ai:@cf/google/gemma-4-26b-a4b-it</code>).
+                      </li>
+                      <li>
+                        <strong>Kiểm soát Quyền AI cho từng người dùng:</strong> Bấm nút{' '}
+                        <strong>Phân quyền AI theo người dùng</strong> (hoặc mở <em>Quản trị Hệ thống → Danh sách Email cấp phép</em>)
+                        để bật/tắt <strong>Quyền AI</strong> cho từng tài khoản thành viên; máy chủ Worker xác thực trực tiếp
+                        quyền này trước khi xử lý mọi yêu cầu AI.
                       </li>
                       <li>
                         <strong>Gắn khóa dự phòng Groq / Gemini (an toàn):</strong> Vào{' '}

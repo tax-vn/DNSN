@@ -13,6 +13,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  UserCheck,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -37,6 +38,7 @@ interface AiAdminPanelProps {
   adminEmail: string;
   defaultWorkerUrl?: string;
   onNotify?: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  onOpenUserPermissions?: () => void;
 }
 
 const DEFAULT_TEST_PROMPT =
@@ -76,7 +78,12 @@ function formatTierLabel(tier?: string): string {
   return tier || '—';
 }
 
-export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, defaultWorkerUrl, onNotify }) => {
+export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({
+  adminEmail,
+  defaultWorkerUrl,
+  onNotify,
+  onOpenUserPermissions,
+}) => {
   const isGitHubPagesHost =
     typeof window !== 'undefined' && window.location.hostname.toLowerCase().endsWith('.github.io');
   const initialWorkerUrl =
@@ -219,7 +226,17 @@ export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, defaultW
               Backend Worker/Cloudflare Secret, không bao giờ gửi xuống trình duyệt.
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenUserPermissions && (
+              <button
+                type="button"
+                onClick={onOpenUserPermissions}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 whitespace-nowrap"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                Phân quyền AI theo người dùng
+              </button>
+            )}
             <button
               type="button"
               disabled={healthLoading}

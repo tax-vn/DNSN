@@ -565,9 +565,11 @@
               Quản trị viên (Admin).
             </li>
             <li>
-              <strong>Danh sách Email cấp phép:</strong> Thêm hoặc thu hồi quyền đăng nhập cho các tài khoản Gmail nhân
-              viên, phân vai trò (<em>Thành viên</em> hoặc <em>Admin</em>). Tài khoản Quản trị viên chính được bảo vệ cố
-              định, không thể tự thu hồi quyền.
+              <strong>Danh sách Email cấp phép &amp; Quyền AI từng người dùng:</strong> Thêm hoặc thu hồi quyền đăng nhập cho
+              các tài khoản Gmail nhân viên, phân vai trò (<em>Thành viên</em> hoặc <em>Admin</em>) và <strong>Bật / Tắt
+              Quyền sử dụng AI (3 Tầng)</strong> cho từng email ngay tại cột <em>Quyền AI</em> (tài khoản Admin luôn bật
+              mặc định; máy chủ Cloudflare Worker kiểm tra trực tiếp quyền này nên tài khoản chưa bật AI sẽ không thể gọi
+              API AI). Tài khoản Quản trị viên chính được bảo vệ cố định, không thể tự thu hồi quyền.
             </li>
             <li>
               <strong>Bảng đo dữ liệu &amp; Tra cứu Cloud:</strong> Theo dõi số cấu hình đơn vị, dung lượng Cloud và dung
@@ -1367,10 +1369,11 @@
 
           <h3>11.4. Khu vực Quản trị AI 3 Tầng (Chỉ dành cho Quản trị viên — Admin)</h3>
           <div class="callout callout-info">
-            <strong>Phân quyền hiển thị:</strong> Tab <strong>Quản trị AI (3 Tầng)</strong> trong mục
-            <strong>Doanh nghiệp &amp; Sao lưu</strong> chỉ hiển thị đối với tài khoản <strong>Quản trị viên (Admin)</strong>
-            khi đã đăng nhập Online (Luồng 2). Nhân viên thông thường vẫn sử dụng bình thường cả 4 tính năng AI nghiệp vụ mà
-            không cần cấu hình kỹ thuật.
+            <strong>Phân quyền hiển thị &amp; Kiểm soát quyền AI:</strong> Tab <strong>Quản trị AI (3 Tầng)</strong> trong
+            mục <strong>Doanh nghiệp &amp; Sao lưu</strong> chỉ hiển thị đối với tài khoản <strong>Quản trị viên (Admin)</strong>
+            khi đã đăng nhập Online (Luồng 2). Quản trị viên có thể bấm nút <strong>Phân quyền AI theo người dùng</strong>
+            (hoặc mở <em>Quản trị Hệ thống</em>) để <strong>Bật / Tắt quyền AI</strong> cho từng tài khoản thành viên; các
+            email đã bật AI sẽ sử dụng đầy đủ 4 tính năng AI nghiệp vụ mà không cần cấu hình kỹ thuật.
           </div>
           <ol>
             <li>

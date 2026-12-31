@@ -166,7 +166,10 @@ export const SettingsView: React.FC = () => {
 
   // Local editable brand name state
   const [brandNameDraft, setBrandNameDraft] = useState(uiAppearance.brandName || 'Quản Lý Doanh Nghiệp');
-  const isAiAdmin = useMemo(() => isAiAdminEmail(user?.email), [user?.email]);
+  const isAiAdmin = useMemo(
+    () => userRole === 'admin' || isAiAdminEmail(user?.email),
+    [userRole, user?.email]
+  );
   const [settingsTab, setSettingsTab] = useState<'GENERAL' | 'AI_ADMIN'>('GENERAL');
 
   useEffect(() => {
@@ -401,6 +404,7 @@ export const SettingsView: React.FC = () => {
           adminEmail={user?.email || PRIMARY_ADMIN_EMAIL}
           defaultWorkerUrl={gdtProxyConfig.customProxyUrl}
           onNotify={notify}
+          onOpenUserPermissions={openAdminModal}
         />
       ) : (
         <>

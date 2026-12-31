@@ -53,12 +53,13 @@ export const DEFAULT_CF_VISION_MODELS = [
 ];
 
 export const DEFAULT_GROQ_TEXT_MODELS = [
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
   'openai/gpt-oss-20b',
-  'qwen/qwen3.8-27b',
 ];
 
 export const DEFAULT_GROQ_VISION_MODELS = [
-  'qwen/qwen3.8-27b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
 ];
 
 export const DEFAULT_GEMINI_MODELS = [

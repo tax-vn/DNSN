@@ -78,6 +78,7 @@ export const adminService = {
           photoURL: String(x.photoURL || ''),
           role: x.role === 'admin' ? 'admin' : 'member',
           active: Boolean(x.active),
+          aiEnabled: x.role === 'admin' ? true : x.aiEnabled === true,
           note: String(x.note || ''),
           quotaLimitMB: Number(x.quotaLimitMB || 50),
           addedBy: String(x.addedBy || ''),
@@ -101,6 +102,7 @@ export const adminService = {
     email: string;
     role: 'admin' | 'member';
     active: boolean;
+    aiEnabled?: boolean;
     note: string;
     quotaLimitMB: number;
     addedBy: string;
@@ -113,6 +115,7 @@ export const adminService = {
     const isPrimary = emailLower === PRIMARY_ADMIN_EMAIL;
     const safeRole: 'admin' | 'member' = isPrimary ? 'admin' : params.role;
     const safeActive = isPrimary ? true : Boolean(params.active);
+    const safeAiEnabled = safeRole === 'admin' ? true : Boolean(params.aiEnabled);
     const safeNote = (params.note || '').trim().slice(0, 300);
     const safeQuota = Math.max(1, Math.min(10240, Number(params.quotaLimitMB) || 50));
 
@@ -134,6 +137,7 @@ export const adminService = {
           photoURL: '',
           role: safeRole,
           active: safeActive,
+          aiEnabled: safeAiEnabled,
           note: safeNote,
           quotaLimitMB: safeQuota,
           addedBy: normalizeAllowedEmail(params.addedBy) || PRIMARY_ADMIN_EMAIL,
@@ -149,6 +153,7 @@ export const adminService = {
         await updateDoc(ref, {
           role: safeRole,
           active: safeActive,
+          aiEnabled: safeAiEnabled,
           note: safeNote,
           quotaLimitMB: safeQuota,
           updatedAt: serverTimestamp(),
@@ -168,6 +173,22 @@ export const adminService = {
     try {
       await updateDoc(doc(db, 'allowedUsers', emailLower), {
         active: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  },
+
+  async toggleAllowedUserAi(email: string, nextAiEnabled: boolean): Promise<void> {
+    const emailLower = normalizeAllowedEmail(email);
+    if (emailLower === PRIMARY_ADMIN_EMAIL && !nextAiEnabled) {
+      throw new Error('Không thể tắt quyền AI của Quản trị viên chính tối cao (thongbao.khaithue@gmail.com).');
+    }
+    const path = `allowedUsers/${emailLower}`;
+    try {
+      await updateDoc(doc(db, 'allowedUsers', emailLower), {
+        aiEnabled: Boolean(nextAiEnabled),
         updatedAt: serverTimestamp(),
       });
     } catch (error) {

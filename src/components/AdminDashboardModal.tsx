@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Sparkles,
   Trash2,
   UserCheck,
   UserX,
@@ -52,8 +53,10 @@ export const AdminDashboardModal: React.FC = () => {
   const [formQuotaMB, setFormQuotaMB] = useState<number>(50);
   const [formNote, setFormNote] = useState('');
   const [formActive, setFormActive] = useState(true);
+  const [formAiEnabled, setFormAiEnabled] = useState(false);
   const [editingEmail, setEditingEmail] = useState<string | null>(null);
   const [savingForm, setSavingForm] = useState(false);
+  const [togglingAiEmail, setTogglingAiEmail] = useState<string | null>(null);
   const [confirmDeleteEmail, setConfirmDeleteEmail] = useState<string | null>(null);
 
   // Usage meter state
@@ -104,6 +107,7 @@ export const AdminDashboardModal: React.FC = () => {
     setFormQuotaMB(50);
     setFormNote('');
     setFormActive(true);
+    setFormAiEnabled(false);
   };
 
   const handleStartEdit = (item: AllowedUserRecord) => {
@@ -113,6 +117,7 @@ export const AdminDashboardModal: React.FC = () => {
     setFormQuotaMB(item.quotaLimitMB || 50);
     setFormNote(item.note || '');
     setFormActive(item.active);
+    setFormAiEnabled(item.role === 'admin' ? true : item.aiEnabled);
     setTab('whitelist');
   };
 
@@ -125,6 +130,7 @@ export const AdminDashboardModal: React.FC = () => {
         email: formEmail,
         role: formRole,
         active: formActive,
+        aiEnabled: formRole === 'admin' ? true : formAiEnabled,
         note: formNote,
         quotaLimitMB: formQuotaMB,
         addedBy: user?.email || PRIMARY_ADMIN_EMAIL,
@@ -156,6 +162,26 @@ export const AdminDashboardModal: React.FC = () => {
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể thay đổi trạng thái email.');
+    }
+  };
+
+  const handleToggleAi = async (item: AllowedUserRecord) => {
+    if (item.email === PRIMARY_ADMIN_EMAIL || item.role === 'admin') return;
+    setTogglingAiEmail(item.email);
+    setError(null);
+    try {
+      const nextAi = !item.aiEnabled;
+      await adminService.toggleAllowedUserAi(item.email, nextAi);
+      notify(
+        nextAi
+          ? `Đã bật Quyền sử dụng AI (3 Tầng) cho ${item.email}.`
+          : `Đã tắt Quyền sử dụng AI của ${item.email} (có hiệu lực tối đa sau 60 giây trên máy chủ).`
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể cập nhật quyền AI cho email này.');
+    } finally {
+      setTogglingAiEmail(null);
     }
   };
 
@@ -282,6 +308,8 @@ export const AdminDashboardModal: React.FC = () => {
       u.note.toLowerCase().includes(q)
     );
   });
+
+  const aiEnabledCount = allowedUsers.filter((u) => u.active && (u.role === 'admin' || u.aiEnabled)).length;
 
   const usageRows = usageSummary?.rows ?? [];
 
@@ -424,7 +452,13 @@ export const AdminDashboardModal: React.FC = () => {
                     <select
                       value={formRole}
                       disabled={formEmail.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL}
-                      onChange={(e) => setFormRole(e.target.value === 'admin' ? 'admin' : 'member')}
+                      onChange={(e) => {
+                        const nextRole = e.target.value === 'admin' ? 'admin' : 'member';
+                        setFormRole(nextRole);
+                        if (nextRole === 'admin') {
+                          setFormAiEnabled(true);
+                        }
+                      }}
                       className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs disabled:bg-slate-100"
                     >
                       <option value="member">Thành viên (member)</option>
@@ -455,16 +489,37 @@ export const AdminDashboardModal: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={formActive}
-                      disabled={formEmail.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL}
-                      onChange={(e) => setFormActive(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600"
-                    />
-                    Kích hoạt quyền đăng nhập ngay
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formActive}
+                        disabled={formEmail.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL}
+                        onChange={(e) => setFormActive(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600"
+                      />
+                      Kích hoạt quyền đăng nhập ngay
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formRole === 'admin' ? true : formAiEnabled}
+                        disabled={
+                          formRole === 'admin' ||
+                          formEmail.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL
+                        }
+                        onChange={(e) => setFormAiEnabled(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600"
+                      />
+                      <span className="inline-flex items-center gap-1 font-medium text-indigo-800">
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                        Cấp quyền sử dụng AI (3 Tầng)
+                      </span>
+                      {formRole === 'admin' && (
+                        <span className="text-[11px] text-slate-500">(Admin luôn bật)</span>
+                      )}
+                    </label>
+                  </div>
 
                   <button
                     type="submit"
@@ -490,8 +545,14 @@ export const AdminDashboardModal: React.FC = () => {
                       className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                     />
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    Quản trị viên chính <strong className="text-slate-700">{PRIMARY_ADMIN_EMAIL}</strong> được khóa bảo vệ cứng.
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                      <Sparkles className="w-3 h-3" />
+                      Được dùng AI: {aiEnabledCount}/{allowedUsers.length}
+                    </span>
+                    <span>
+                      Quản trị viên chính <strong className="text-slate-700">{PRIMARY_ADMIN_EMAIL}</strong> được khóa bảo vệ cứng.
+                    </span>
                   </div>
                 </div>
 
@@ -502,6 +563,7 @@ export const AdminDashboardModal: React.FC = () => {
                         <th className="text-left font-medium px-4 py-2.5">Email / Tên</th>
                         <th className="text-left font-medium px-3 py-2.5">Vai trò</th>
                         <th className="text-left font-medium px-3 py-2.5">Trạng thái</th>
+                        <th className="text-left font-medium px-3 py-2.5">Quyền AI</th>
                         <th className="text-right font-medium px-3 py-2.5">Hạn mức</th>
                         <th className="text-left font-medium px-3 py-2.5">Ghi chú</th>
                         <th className="text-left font-medium px-3 py-2.5">Đăng nhập gần nhất</th>
@@ -511,6 +573,8 @@ export const AdminDashboardModal: React.FC = () => {
                     <tbody className="divide-y divide-slate-100">
                       {filteredAllowed.map((item) => {
                         const isPrimary = item.email === PRIMARY_ADMIN_EMAIL;
+                        const isAdminRow = isPrimary || item.role === 'admin';
+                        const isTogglingAi = togglingAiEmail === item.email;
                         return (
                           <tr key={item.email} className="hover:bg-slate-50">
                             <td className="px-4 py-2.5">
@@ -544,6 +608,40 @@ export const AdminDashboardModal: React.FC = () => {
                                 <span className="inline-flex items-center gap-1 text-rose-600 font-medium">
                                   <UserX className="w-3.5 h-3.5" /> Tạm khóa
                                 </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {isAdminRow ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                  title="Tài khoản Quản trị viên luôn được bật quyền AI"
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  Mặc định bật
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isTogglingAi}
+                                  onClick={() => void handleToggleAi(item)}
+                                  title={
+                                    item.aiEnabled
+                                      ? 'Bấm để tắt quyền sử dụng AI của tài khoản này'
+                                      : 'Bấm để bật quyền sử dụng AI (3 Tầng) cho tài khoản này'
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors disabled:opacity-50 ${
+                                    item.aiEnabled
+                                      ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                                      : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-400 hover:text-indigo-700'
+                                  }`}
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  {isTogglingAi
+                                    ? 'Đang lưu...'
+                                    : item.aiEnabled
+                                    ? 'Đang bật AI'
+                                    : 'Chưa bật AI'}
+                                </button>
                               )}
                             </td>
                             <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-700">
@@ -627,7 +725,7 @@ export const AdminDashboardModal: React.FC = () => {
                       })}
                       {filteredAllowed.length === 0 && (
                         <tr>
-                          <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                          <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                             {loading ? 'Đang tải danh sách...' : 'Chưa có email nào khớp bộ lọc.'}
                           </td>
                         </tr>

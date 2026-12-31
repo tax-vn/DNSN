@@ -24,6 +24,7 @@ export interface WorkerEnv {
   AI_ADMIN_ONLY?: string;
   ADMIN_API_SECRET?: string;
   FIREBASE_PROJECT_ID?: string;
+  FIREBASE_DATABASE_ID?: string;
   FIREBASE_WEB_API_KEY?: string;
   ALLOWED_ORIGINS?: string;
   APP_URL?: string;
@@ -90,6 +91,7 @@ export type AiPipelineResult = AiPipelineSuccess | AiPipelineFailure;
 export interface VerifiedCaller {
   authenticated: boolean;
   isAdmin: boolean;
+  aiAllowed: boolean;
   email: string | null;
   authMethod: 'firebase' | 'admin-key' | 'none';
   error?: string;

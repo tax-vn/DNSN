@@ -169,6 +169,10 @@ async function startServer() {
     AI_ADMIN_ONLY: process.env.AI_ADMIN_ONLY || 'false',
     ADMIN_API_SECRET: process.env.ADMIN_API_SECRET,
     FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0331175774',
+    FIREBASE_DATABASE_ID:
+      process.env.FIREBASE_DATABASE_ID ||
+      process.env.VITE_FIREBASE_DATABASE_ID ||
+      'ai-studio-qunldoanhnghipsi-142da569-f498-4090-8602-06e696ed680b',
     FIREBASE_WEB_API_KEY: process.env.FIREBASE_WEB_API_KEY || process.env.VITE_FIREBASE_API_KEY,
     ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
     APP_URL: process.env.APP_URL,

@@ -91,6 +91,12 @@ service cloud.firestore {
         || data[field] is timestamp;
     }
 
+    function isOptionalBool(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is bool;
+    }
+
     // Master Gate Parent Ownership Check
     function hasParentUser(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
@@ -119,6 +125,7 @@ service cloud.firestore {
           'photoURL',
           'role',
           'active',
+          'aiEnabled',
           'note',
           'quotaLimitMB',
           'addedBy',
@@ -134,6 +141,7 @@ service cloud.firestore {
         && isOptionalString(data, 'photoURL', 1000)
         && data.role in ['admin', 'member']
         && data.active is bool
+        && isOptionalBool(data, 'aiEnabled')
         && data.note is string && data.note.size() <= 300
         && (data.quotaLimitMB is int || data.quotaLimitMB is float)
         && data.quotaLimitMB >= 1 && data.quotaLimitMB <= 10240
@@ -142,7 +150,8 @@ service cloud.firestore {
         && isOptionalTimestamp(data, 'lastLoginAt')
         && data.updatedAt is timestamp
         // Hard protection for Primary Admin
-        && (emailId != 'thongbao.khaithue@gmail.com' || (data.role == 'admin' && data.active == true));
+        && (emailId != 'thongbao.khaithue@gmail.com'
+          || (data.role == 'admin' && data.active == true && (!('aiEnabled' in data) || data.aiEnabled == true)));
     }
 
     function isValidLocalStorageSummary(m) {
@@ -363,19 +372,24 @@ service cloud.firestore {
             'photoURL',
             'role',
             'active',
+            'aiEnabled',
             'note',
             'quotaLimitMB',
             'lastLoginAt',
             'updatedAt'
           ]))
           ||
-          // Tier 2: Verified active member syncing ONLY their own login identity fields
+          // Tier 2: Verified active member syncing ONLY their own login identity fields (never aiEnabled/role/active)
           (
             isVerifiedUser()
             && callerEmail() == emailId
             && existing().active == true
             && incoming().role == existing().role
             && incoming().active == existing().active
+            && (
+              (!('aiEnabled' in incoming()) && !('aiEnabled' in existing()))
+              || (('aiEnabled' in incoming()) && ('aiEnabled' in existing()) && incoming().aiEnabled == existing().aiEnabled)
+            )
             && incoming().note == existing().note
             && incoming().quotaLimitMB == existing().quotaLimitMB
             && incoming().addedBy == existing().addedBy

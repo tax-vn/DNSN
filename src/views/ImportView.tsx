@@ -7,12 +7,14 @@ import {
   Download,
   FileSpreadsheet,
   Loader2,
+  Lock,
   RotateCcw,
   Sparkles,
   Upload,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../contexts/AuthContext';
 import {
   downloadSampleBangkeExcel,
   parseBangkeExcel,
@@ -116,11 +118,21 @@ export const ImportView: React.FC = () => {
     }
   };
 
+  const { user, aiAllowed } = useAuth();
   const activeWorkerBaseUrl =
     gdtProxyConfig.mode === 'CUSTOM_PROXY' ? gdtProxyConfig.customProxyUrl : undefined;
 
+  const aiBlockedMessage = !user
+    ? 'Vui lòng đăng nhập tài khoản Google được cấp phép để sử dụng tính năng AI.'
+    : 'Tài khoản của bạn chưa được Quản trị viên bật Quyền AI trong mục Quản trị Hệ thống.';
+
   const handleInvoiceImageSelected = async (file: File | null) => {
     if (!file) return;
+    if (!aiAllowed) {
+      notify(aiBlockedMessage, 'info');
+      if (imageInputRef.current) imageInputRef.current.value = '';
+      return;
+    }
     setAiScanningImage(true);
     try {
       const res = await extractInvoiceFromImageWithAi({
@@ -271,6 +283,10 @@ export const ImportView: React.FC = () => {
 
   const handleAiClassifyLines = async () => {
     if (!preview || preview.fatalError || preview.lines.length === 0) return;
+    if (!aiAllowed) {
+      notify(aiBlockedMessage, 'info');
+      return;
+    }
     setAiClassifying(true);
     try {
       const candidateLines =
@@ -769,17 +785,31 @@ export const ImportView: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={parsing || aiScanningImage}
+              disabled={parsing || aiScanningImage || !aiAllowed}
               onClick={() => imageInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
-              title="Chụp hoặc tải ảnh hóa đơn (.jpg, .png, .webp) để AI Vision tự bóc tách vào bảng xem trước"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium rounded-md disabled:opacity-50 transition-colors whitespace-nowrap border ${
+                aiAllowed
+                  ? 'text-indigo-800 bg-indigo-50 border-indigo-200 hover:bg-indigo-100'
+                  : 'text-slate-500 bg-slate-100 border-slate-200 cursor-not-allowed'
+              }`}
+              title={
+                aiAllowed
+                  ? 'Chụp hoặc tải ảnh hóa đơn (.jpg, .png, .webp) để AI Vision tự bóc tách vào bảng xem trước'
+                  : aiBlockedMessage
+              }
             >
               {aiScanningImage ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
+              ) : aiAllowed ? (
                 <Camera className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
               )}
-              {aiScanningImage ? 'AI đang đọc ảnh hóa đơn...' : 'Đọc ảnh hóa đơn (AI Vision)'}
+              {aiScanningImage
+                ? 'AI đang đọc ảnh hóa đơn...'
+                : aiAllowed
+                ? 'Đọc ảnh hóa đơn (AI Vision)'
+                : 'Đọc ảnh hóa đơn (Chưa bật AI)'}
             </button>
             {preview && (
               <span className="text-xs text-slate-600 truncate">
@@ -953,18 +983,30 @@ export const ImportView: React.FC = () => {
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
-                    disabled={aiClassifying || committing || preview.lines.length === 0}
+                    disabled={aiClassifying || committing || preview.lines.length === 0 || !aiAllowed}
                     onClick={() => void handleAiClassifyLines()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
-                    title="Dùng AI 3 tầng phân loại Hàng tồn kho / Chi phí / Dịch vụ và ghép mã hàng tương tự"
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md disabled:opacity-50 transition-colors whitespace-nowrap border ${
+                      aiAllowed
+                        ? 'text-indigo-800 bg-indigo-50 border-indigo-200 hover:bg-indigo-100'
+                        : 'text-slate-500 bg-slate-100 border-slate-200 cursor-not-allowed'
+                    }`}
+                    title={
+                      aiAllowed
+                        ? 'Dùng AI 3 tầng phân loại Hàng tồn kho / Chi phí / Dịch vụ và ghép mã hàng tương tự'
+                        : aiBlockedMessage
+                    }
                   >
                     {aiClassifying ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
+                    ) : aiAllowed ? (
                       <Sparkles className="w-3.5 h-3.5" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5" />
                     )}
                     {aiClassifying
                       ? 'AI đang phân loại...'
+                      : !aiAllowed
+                      ? 'AI phân loại (Chưa bật AI)'
                       : selectedRowNumbers.size > 0
                       ? `AI phân loại (${selectedRowNumbers.size} dòng chọn)`
                       : 'AI phân loại & ghép mã'}

@@ -36,6 +36,10 @@
           "type": "boolean",
           "description": "Whether this email is currently permitted to sign in to Stream 2."
         },
+        "aiEnabled": {
+          "type": "boolean",
+          "description": "Whether Admin has granted this email permission to use 3-Tier AI features (always true for Primary Admin)."
+        },
         "note": {
           "type": "string",
           "description": "Admin note identifying department, person, or customer.",

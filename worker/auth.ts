@@ -2,9 +2,13 @@ import { VerifiedCaller, WorkerEnv } from './types';
 
 export const PRIMARY_ADMIN_EMAIL = 'thongbao.khaithue@gmail.com';
 const DEFAULT_FIREBASE_PROJECT_ID = 'gen-lang-client-0331175774';
+const DEFAULT_FIREBASE_DATABASE_ID = 'ai-studio-qunldoanhnghipsi-142da569-f498-4090-8602-06e696ed680b';
 const FIREBASE_JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const AUTH_FETCH_TIMEOUT_MS = 12000;
+const ALLOWED_USER_CACHE_TTL_MS = 60_000;
+const ALLOWED_USER_MISSING_TTL_MS = 30_000;
+const MAX_ALLOWED_USER_CACHE_SIZE = 500;
 
 interface JwkKey extends JsonWebKey {
   kid?: string;
@@ -18,7 +22,18 @@ interface CachedJwks {
   expiresAt: number;
 }
 
+interface AllowedUserAccess {
+  active: boolean;
+  role: 'admin' | 'member';
+  aiEnabled: boolean;
+}
+
+interface CachedAllowedUserAccess extends AllowedUserAccess {
+  expiresAt: number;
+}
+
 let cachedJwks: CachedJwks | null = null;
+const allowedUserAccessCache = new Map<string, CachedAllowedUserAccess>();
 
 export function parseAdminEmails(env: WorkerEnv): string[] {
   const raw = (env.ADMIN_EMAILS || '').trim();
@@ -243,6 +258,73 @@ export async function verifyFirebaseIdToken(
   }
 }
 
+async function lookupAllowedUserAccess(
+  emailLower: string,
+  idToken: string,
+  env: WorkerEnv
+): Promise<AllowedUserAccess> {
+  const now = Date.now();
+  const cached = allowedUserAccessCache.get(emailLower);
+  if (cached && cached.expiresAt > now) {
+    return { active: cached.active, role: cached.role, aiEnabled: cached.aiEnabled };
+  }
+
+  const projectId = (env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
+  const databaseId = (env.FIREBASE_DATABASE_ID || DEFAULT_FIREBASE_DATABASE_ID).trim() || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents/allowedUsers/${encodeURIComponent(emailLower)}`;
+
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          Accept: 'application/json',
+        },
+      },
+      8000
+    );
+
+    if (res.status === 404) {
+      const denied: AllowedUserAccess = { active: false, role: 'member', aiEnabled: false };
+      if (allowedUserAccessCache.size >= MAX_ALLOWED_USER_CACHE_SIZE) {
+        allowedUserAccessCache.clear();
+      }
+      allowedUserAccessCache.set(emailLower, { ...denied, expiresAt: now + ALLOWED_USER_MISSING_TTL_MS });
+      return denied;
+    }
+
+    if (!res.ok) {
+      // Fail closed without caching transient upstream errors
+      return { active: false, role: 'member', aiEnabled: false };
+    }
+
+    const doc = (await res.json()) as {
+      fields?: {
+        active?: { booleanValue?: boolean };
+        role?: { stringValue?: string };
+        aiEnabled?: { booleanValue?: boolean };
+      };
+    };
+
+    const active = doc?.fields?.active?.booleanValue === true;
+    const role: 'admin' | 'member' = doc?.fields?.role?.stringValue === 'admin' ? 'admin' : 'member';
+    const aiEnabled = role === 'admin' ? true : doc?.fields?.aiEnabled?.booleanValue === true;
+    const access: AllowedUserAccess = { active, role, aiEnabled };
+
+    if (allowedUserAccessCache.size >= MAX_ALLOWED_USER_CACHE_SIZE) {
+      allowedUserAccessCache.clear();
+    }
+    allowedUserAccessCache.set(emailLower, { ...access, expiresAt: now + ALLOWED_USER_CACHE_TTL_MS });
+    return access;
+  } catch {
+    return { active: false, role: 'member', aiEnabled: false };
+  }
+}
+
 export async function verifyRequestCaller(request: Request, env: WorkerEnv): Promise<VerifiedCaller> {
   const adminEmails = parseAdminEmails(env);
 
@@ -254,6 +336,7 @@ export async function verifyRequestCaller(request: Request, env: WorkerEnv): Pro
       return {
         authenticated: true,
         isAdmin: true,
+        aiAllowed: true,
         email: adminEmails[0] || PRIMARY_ADMIN_EMAIL,
         authMethod: 'admin-key',
       };
@@ -261,6 +344,7 @@ export async function verifyRequestCaller(request: Request, env: WorkerEnv): Pro
     return {
       authenticated: false,
       isAdmin: false,
+      aiAllowed: false,
       email: null,
       authMethod: 'none',
       error: 'Khóa quản trị X-Admin-Key không hợp lệ.',
@@ -273,6 +357,7 @@ export async function verifyRequestCaller(request: Request, env: WorkerEnv): Pro
     return {
       authenticated: false,
       isAdmin: false,
+      aiAllowed: false,
       email: null,
       authMethod: 'none',
     };
@@ -282,6 +367,7 @@ export async function verifyRequestCaller(request: Request, env: WorkerEnv): Pro
     return {
       authenticated: false,
       isAdmin: false,
+      aiAllowed: false,
       email: null,
       authMethod: 'none',
       error: 'Header Authorization phải dùng định dạng Bearer token.',
@@ -293,6 +379,7 @@ export async function verifyRequestCaller(request: Request, env: WorkerEnv): Pro
     return {
       authenticated: false,
       isAdmin: false,
+      aiAllowed: false,
       email: null,
       authMethod: 'none',
       error: 'Thiếu Firebase ID Token.',
@@ -304,16 +391,31 @@ export async function verifyRequestCaller(request: Request, env: WorkerEnv): Pro
     return {
       authenticated: false,
       isAdmin: false,
+      aiAllowed: false,
       email: null,
       authMethod: 'none',
       error: verified.error,
     };
   }
 
-  const isAdmin = adminEmails.includes(verified.email);
+  if (adminEmails.includes(verified.email)) {
+    return {
+      authenticated: true,
+      isAdmin: true,
+      aiAllowed: true,
+      email: verified.email,
+      authMethod: 'firebase',
+    };
+  }
+
+  const access = await lookupAllowedUserAccess(verified.email, token, env);
+  const isDelegatedAdmin = access.active && access.role === 'admin';
+  const aiAllowed = isDelegatedAdmin || (access.active && access.aiEnabled);
+
   return {
     authenticated: true,
-    isAdmin,
+    isAdmin: isDelegatedAdmin,
+    aiAllowed,
     email: verified.email,
     authMethod: 'firebase',
   };

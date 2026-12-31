@@ -123,6 +123,7 @@ export interface AllowedUserRecord {
   photoURL: string;
   role: 'admin' | 'member';
   active: boolean;
+  aiEnabled: boolean;
   note: string;
   quotaLimitMB: number;
   addedBy: string;

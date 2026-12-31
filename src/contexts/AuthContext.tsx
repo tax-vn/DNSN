@@ -26,6 +26,7 @@ import {
 import { handleFirestoreError, OperationType } from '../firebase/errors';
 import { assertNumbersOnlyPayload } from '../services/storage/cloud/numbersOnlyGuard';
 import { UserRole } from '../services/storage/types';
+import { clearAiCache, setAiClientScope } from '../utils/aiClient';
 
 export { PRIMARY_ADMIN_EMAIL };
 
@@ -36,6 +37,8 @@ interface AuthContextValue {
   user: User | null;
   userRole: UserRole;
   isPrimaryAdmin: boolean;
+  /** Whether the currently signed-in account is authorized to call 3-tier AI endpoints */
+  aiAllowed: boolean;
   authBusy: boolean;
   authDenialMessage: string | null;
   clearAuthDenial: () => void;
@@ -168,9 +171,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [userRole, setUserRole] = useState<UserRole>('guest');
   const [isPrimaryAdmin, setIsPrimaryAdmin] = useState(false);
+  const [aiAllowed, setAiAllowed] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authDenialMessage, setAuthDenialMessage] = useState<string | null>(null);
   const authSessionSeqRef = useRef(0);
+
+  useEffect(() => {
+    setAiClientScope(user?.email ?? null, aiAllowed);
+  }, [user?.email, aiAllowed]);
 
   const clearAuthDenial = useCallback(() => setAuthDenialMessage(null), []);
 
@@ -189,6 +197,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(null);
       setUserRole('guest');
       setIsPrimaryAdmin(false);
+      setAiAllowed(false);
       setAuthDenialMessage('Tài khoản không có địa chỉ Gmail hợp lệ.');
       return false;
     }
@@ -216,6 +225,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             photoURL,
             role: 'admin',
             active: true,
+            aiEnabled: true,
             note: emailLower === PRIMARY_ADMIN_EMAIL ? 'Quản trị viên chính tối cao' : 'Quản trị viên hệ thống',
             quotaLimitMB: 500,
             addedBy: PRIMARY_ADMIN_EMAIL,
@@ -234,6 +244,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             photoURL,
             role: 'admin',
             active: true,
+            aiEnabled: true,
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -248,6 +259,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(fbUser);
       setUserRole('admin');
       setIsPrimaryAdmin(emailLower === PRIMARY_ADMIN_EMAIL);
+      setAiAllowed(true);
       setAuthDenialMessage(null);
       return true;
     }
@@ -267,12 +279,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(null);
       setUserRole('guest');
       setIsPrimaryAdmin(false);
+      setAiAllowed(false);
       setAuthDenialMessage(buildUnauthorizedMessage(emailLower));
       return false;
     }
 
     const allowData = allowSnap.data();
     const grantedRole: UserRole = allowData.role === 'admin' ? 'admin' : 'member';
+    const grantedAi = grantedRole === 'admin' || allowData.aiEnabled === true;
 
     // Sync ONLY the 4 allowed login identity fields (+ updatedAt) back to allowedUsers/{emailLower}
     try {
@@ -293,6 +307,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(fbUser);
     setUserRole(grantedRole);
     setIsPrimaryAdmin(false);
+    setAiAllowed(grantedAi);
     setAuthDenialMessage(null);
     return true;
   }, []);
@@ -313,6 +328,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(null);
         setUserRole('guest');
         setIsPrimaryAdmin(false);
+        setAiAllowed(false);
         setAuthReady(true);
         return;
       }
@@ -328,6 +344,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser(null);
           setUserRole('guest');
           setIsPrimaryAdmin(false);
+          setAiAllowed(false);
           setAuthReady(true);
         }
         return;
@@ -340,6 +357,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser(null);
           setUserRole('guest');
           setIsPrimaryAdmin(false);
+          setAiAllowed(false);
           setAuthDenialMessage(
             err instanceof Error
               ? err.message
@@ -391,6 +409,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(null);
       setUserRole('guest');
       setIsPrimaryAdmin(false);
+      setAiAllowed(false);
+      setAiClientScope(null, false);
+      clearAiCache();
       setAuthDenialMessage(null);
       if (isFirebaseConfigured && auth) {
         await signOut(auth);
@@ -408,6 +429,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         userRole,
         isPrimaryAdmin,
+        aiAllowed,
         authBusy,
         authDenialMessage,
         clearAuthDenial,

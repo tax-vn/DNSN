@@ -120,7 +120,7 @@ export async function handleAiApiRequest(request: Request, env: WorkerEnv): Prom
     }
     if (!caller.isAdmin) {
       return jsonResponse(
-        { ok: false, error: 'Chỉ tài khoản quản trị AI (thongbao.khaithue@gmail.com) mới có quyền truy cập.' },
+        { ok: false, error: 'Chỉ tài khoản Quản trị viên hệ thống mới có quyền xem trạng thái AI.' },
         403,
         corsHeaders
       );
@@ -143,7 +143,7 @@ export async function handleAiApiRequest(request: Request, env: WorkerEnv): Prom
     }
     if (!caller.isAdmin) {
       return jsonResponse(
-        { ok: false, error: 'Chỉ tài khoản quản trị AI (thongbao.khaithue@gmail.com) mới có quyền kiểm thử tầng AI.' },
+        { ok: false, error: 'Chỉ tài khoản Quản trị viên hệ thống mới có quyền kiểm thử tầng AI.' },
         403,
         corsHeaders
       );
@@ -216,21 +216,37 @@ export async function handleAiApiRequest(request: Request, env: WorkerEnv): Prom
     const caller = await verifyRequestCaller(request, env);
     const adminOnly = isAiAdminOnlyEnabled(env);
 
-    if (adminOnly) {
-      if (!caller.authenticated) {
-        return jsonResponse(
-          { ok: false, error: caller.error || 'Chế độ AI_ADMIN_ONLY đang bật. Vui lòng đăng nhập tài khoản quản trị.' },
-          401,
-          corsHeaders
-        );
-      }
-      if (!caller.isAdmin) {
-        return jsonResponse(
-          { ok: false, error: 'Hệ thống đang giới hạn quyền gọi AI chỉ dành cho quản trị viên.' },
-          403,
-          corsHeaders
-        );
-      }
+    if (!caller.authenticated) {
+      return jsonResponse(
+        {
+          ok: false,
+          error:
+            caller.error ||
+            'Vui lòng đăng nhập tài khoản Google đã được cấp phép để sử dụng Trợ lý AI.',
+        },
+        401,
+        corsHeaders
+      );
+    }
+
+    if (adminOnly && !caller.isAdmin) {
+      return jsonResponse(
+        { ok: false, error: 'Hệ thống đang giới hạn quyền gọi AI chỉ dành cho Quản trị viên.' },
+        403,
+        corsHeaders
+      );
+    }
+
+    if (!caller.aiAllowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          error:
+            'Tài khoản của bạn chưa được Quản trị viên bật Quyền AI. Vui lòng liên hệ Quản trị viên trong mục Quản trị Hệ thống.',
+        },
+        403,
+        corsHeaders
+      );
     }
 
     const body = await parseJsonBody(request);

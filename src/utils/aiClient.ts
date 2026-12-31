@@ -18,6 +18,22 @@ const MAX_TTL_HOURS = 168; // 7 days
 const MAX_CACHE_ENTRIES = 80;
 const CLIENT_TIMEOUT_MS = 38000;
 
+let activeAiUserEmail: string | null = null;
+let activeAiPermissionHint = false;
+const inFlightAiRequests = new Map<string, Promise<AiInvokeResult>>();
+
+export function setAiClientScope(email: string | null, aiAllowed: boolean): void {
+  activeAiUserEmail = email ? email.trim().toLowerCase() : null;
+  activeAiPermissionHint = Boolean(aiAllowed);
+}
+
+export function getAiClientPermissionHint(): { email: string | null; aiAllowed: boolean } {
+  return {
+    email: activeAiUserEmail,
+    aiAllowed: activeAiPermissionHint,
+  };
+}
+
 export function normalizeWorkerBaseUrl(raw?: string | null): string {
   const trimmed = (raw || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '';
@@ -181,6 +197,7 @@ function buildPayloadCacheKey(payload: AiInvokePayload): string {
     ? `${img.length}:${img.slice(0, 128)}:${img.slice(-128)}`
     : '';
   const canonical = JSON.stringify({
+    u: activeAiUserEmail || 'guest',
     p: payload.prompt.trim(),
     s: (payload.systemPrompt || '').trim(),
     j: Boolean(payload.expectJson),
@@ -263,6 +280,7 @@ export function getAiCacheStats(): AiCacheStats {
 }
 
 export function clearAiCache(): void {
+  inFlightAiRequests.clear();
   try {
     window.localStorage.removeItem(AI_CACHE_STORAGE_KEY);
   } catch {
@@ -460,7 +478,8 @@ interface RawAiGenerateResponse {
 
 export async function invokeAi3Tier(payload: AiInvokePayload): Promise<AiInvokeResult> {
   const useCache = !payload.bypassCache && (!payload.forceTier || payload.forceTier === 'auto');
-  const cacheKey = useCache ? buildPayloadCacheKey(payload) : '';
+  const cacheKey = buildPayloadCacheKey(payload);
+  const inFlightKey = `${cacheKey}:${payload.forceTier || 'auto'}:${payload.bypassCache ? '1' : '0'}`;
 
   if (useCache) {
     const store = readCacheStore();
@@ -479,64 +498,79 @@ export async function invokeAi3Tier(payload: AiInvokePayload): Promise<AiInvokeR
     }
   }
 
-  const res = await safeFetchAiJson<RawAiGenerateResponse>(
-    resolveAiApiUrl('/api/ai/generate', payload.workerBaseUrl),
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-      prompt: payload.prompt,
-      systemPrompt: payload.systemPrompt,
-      expectJson: payload.expectJson,
-      imageBase64: payload.imageBase64,
-      imageMimeType: payload.imageMimeType,
-      cleanMode: payload.cleanMode,
-      temperature: payload.temperature,
-      maxTokens: payload.maxTokens,
-      forceTier: payload.forceTier,
-    }),
-  });
-
-  if (!res.ok || !res.data?.ok) {
-    return {
-      ok: false,
-      status: res.status,
-      isStaticPreviewUnavailable: res.isStaticPreviewUnavailable,
-      error: res.error || res.data?.error || 'Không thể xử lý yêu cầu AI.',
-      latencyMs: res.data?.latencyMs,
-      attempts: res.data?.attempts,
-    };
+  const existingInFlight = inFlightAiRequests.get(inFlightKey);
+  if (existingInFlight) {
+    return existingInFlight;
   }
 
-  const providerUsed = res.headerProvider || res.data.providerUsed || `${res.data.tier}:${res.data.model}`;
+  const requestPromise: Promise<AiInvokeResult> = (async () => {
+    const res = await safeFetchAiJson<RawAiGenerateResponse>(
+      resolveAiApiUrl('/api/ai/generate', payload.workerBaseUrl),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: payload.prompt,
+          systemPrompt: payload.systemPrompt,
+          expectJson: payload.expectJson,
+          imageBase64: payload.imageBase64,
+          imageMimeType: payload.imageMimeType,
+          cleanMode: payload.cleanMode,
+          temperature: payload.temperature,
+          maxTokens: payload.maxTokens,
+          forceTier: payload.forceTier,
+        }),
+      }
+    );
 
-  if (useCache && res.data.tier && res.data.model && typeof res.data.text === 'string') {
-    const ttlHours = payload.cacheTtlHours
-      ? Math.min(Math.max(payload.cacheTtlHours, MIN_TTL_HOURS), MAX_TTL_HOURS)
-      : getAiCacheTtlHours();
-    const store = readCacheStore();
-    store[cacheKey] = {
-      key: cacheKey,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + ttlHours * 3600 * 1000,
+    if (!res.ok || !res.data?.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        isStaticPreviewUnavailable: res.isStaticPreviewUnavailable,
+        error: res.error || res.data?.error || 'Không thể xử lý yêu cầu AI.',
+        latencyMs: res.data?.latencyMs,
+        attempts: res.data?.attempts,
+      };
+    }
+
+    const providerUsed = res.headerProvider || res.data.providerUsed || `${res.data.tier}:${res.data.model}`;
+
+    if (useCache && res.data.tier && res.data.model && typeof res.data.text === 'string') {
+      const ttlHours = payload.cacheTtlHours
+        ? Math.min(Math.max(payload.cacheTtlHours, MIN_TTL_HOURS), MAX_TTL_HOURS)
+        : getAiCacheTtlHours();
+      const store = readCacheStore();
+      store[cacheKey] = {
+        key: cacheKey,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + ttlHours * 3600 * 1000,
+        providerUsed,
+        tier: res.data.tier,
+        model: res.data.model,
+        text: res.data.text,
+        json: res.data.json,
+      };
+      writeCacheStore(store);
+    }
+
+    return {
+      ok: true,
+      fromCache: false,
       providerUsed,
       tier: res.data.tier,
       model: res.data.model,
       text: res.data.text,
       json: res.data.json,
+      latencyMs: res.data.latencyMs,
+      attempts: res.data.attempts,
     };
-    writeCacheStore(store);
-  }
+  })();
 
-  return {
-    ok: true,
-    fromCache: false,
-    providerUsed,
-    tier: res.data.tier,
-    model: res.data.model,
-    text: res.data.text,
-    json: res.data.json,
-    latencyMs: res.data.latencyMs,
-    attempts: res.data.attempts,
-  };
+  inFlightAiRequests.set(inFlightKey, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    inFlightAiRequests.delete(inFlightKey);
+  }
 }

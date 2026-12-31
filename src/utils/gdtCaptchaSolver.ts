@@ -1,5 +1,5 @@
 import { createWorker, PSM, Worker } from 'tesseract.js';
-import { invokeAi3Tier } from './aiClient';
+import { getAiClientPermissionHint, invokeAi3Tier } from './aiClient';
 
 export interface CaptchaSolveResult {
   code: string;
@@ -631,6 +631,7 @@ export async function solveCaptchaWithAiVision(
   workerBaseUrl?: string
 ): Promise<CaptchaSolveResult | null> {
   if (typeof document === 'undefined' || !imageDataUrl) return null;
+  if (!getAiClientPermissionHint().aiAllowed) return null;
   try {
     const canvas = await renderImageUrlToCanvas(imageDataUrl);
     const pngDataUrl = canvas.toDataURL('image/png');

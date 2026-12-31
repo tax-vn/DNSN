@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Loader2,
+  Lock,
   RefreshCw,
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../contexts/AuthContext';
 import {
   AiPeriodAuditReport,
   runPeriodAuditWithAi,
@@ -39,6 +41,7 @@ interface AiPeriodAuditCardProps {
 
 export const AiPeriodAuditCard: React.FC<AiPeriodAuditCardProps> = ({ activePeriod, metrics }) => {
   const { dataset, ledger, gdtProxyConfig, notify } = useApp();
+  const { user, aiAllowed } = useAuth();
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<AiPeriodAuditReport | null>(null);
   const [metaNote, setMetaNote] = useState<string>('');
@@ -68,6 +71,14 @@ export const AiPeriodAuditCard: React.FC<AiPeriodAuditCardProps> = ({ activePeri
   if (!dataset) return null;
 
   const handleAnalyze = async (bypassCache = false) => {
+    if (!aiAllowed) {
+      const msg = !user
+        ? 'Vui lòng đăng nhập tài khoản Google được cấp phép để sử dụng Trợ lý AI.'
+        : 'Tài khoản của bạn chưa được Quản trị viên bật Quyền AI trong mục Quản trị Hệ thống.';
+      setErrorMsg(msg);
+      notify(msg, 'info');
+      return;
+    }
     setLoading(true);
     setErrorMsg('');
     try {
@@ -145,31 +156,47 @@ export const AiPeriodAuditCard: React.FC<AiPeriodAuditCardProps> = ({ activePeri
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {report && (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void handleAnalyze(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-              title="Phân tích mới hoàn toàn (bỏ qua bộ nhớ đệm)"
+          {!aiAllowed ? (
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded-md whitespace-nowrap"
+              title={
+                !user
+                  ? 'Đăng nhập Online bằng tài khoản đã cấp phép để dùng Trợ lý AI'
+                  : 'Liên hệ Quản trị viên để bật Quyền AI cho email của bạn trong Quản trị Hệ thống'
+              }
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Phân tích lại
-            </button>
+              <Lock className="w-3.5 h-3.5 text-slate-500" />
+              {!user ? 'Cần đăng nhập để dùng AI' : 'Chưa bật quyền AI'}
+            </span>
+          ) : (
+            <>
+              {report && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleAnalyze(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  title="Phân tích mới hoàn toàn (bỏ qua bộ nhớ đệm)"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  Phân tích lại
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleAnalyze(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
+              >
+                {loading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {loading ? 'AI đang phân tích...' : report ? 'Cập nhật rà soát AI' : 'Phân tích kỳ này bằng AI'}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void handleAnalyze(false)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
-          >
-            {loading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            {loading ? 'AI đang phân tích...' : report ? 'Cập nhật rà soát AI' : 'Phân tích kỳ này bằng AI'}
-          </button>
         </div>
       </div>
 

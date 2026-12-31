@@ -87,6 +87,7 @@ export const usageMeterService = {
         photoURL: u.photoURL,
         role: 'member',
         active: false,
+        aiEnabled: false,
         note: 'Chưa có trong danh sách cấp phép',
         quotaLimitMB: 50,
         addedBy: '',

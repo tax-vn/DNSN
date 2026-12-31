@@ -62,10 +62,13 @@ export default defineConfig(() => {
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [
+            /^\/(?:api\/|health$|captcha$|authenticate$|invoices$|invoice-detail$|export-xml$|export-excel$|notice-04$|provider-pdf$)/i,
+          ],
           runtimeCaching: [
             {
-              urlPattern: /\/(?:api\/|captcha(?:\?|$)|authenticate(?:\?|$))/i,
+              urlPattern:
+                /\/(?:api\/|(?:health|captcha|authenticate|invoices|invoice-detail|export-xml|export-excel|notice-04|provider-pdf)(?:\?|$))/i,
               handler: 'NetworkOnly',
             },
             {
