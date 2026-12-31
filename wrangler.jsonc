@@ -30,7 +30,7 @@
     "ADMIN_EMAILS": "thongbao.khaithue@gmail.com",
     "AI_ADMIN_ONLY": "false",
     "FIREBASE_PROJECT_ID": "gen-lang-client-0331175774",
-    "CF_AI_MODELS": "@cf/qwen/qwen3-30b-a3b-fp8,@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "CF_AI_MODELS": "@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "CF_AI_VISION_MODELS": "@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-4-scout-17b-16e-instruct,@cf/meta/llama-3.2-11b-vision-instruct",
     "GROQ_MODELS": "openai/gpt-oss-20b,qwen/qwen3.8-27b",
     "GROQ_VISION_MODELS": "qwen/qwen3.8-27b",

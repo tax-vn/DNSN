@@ -85,6 +85,16 @@ export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, defaultW
   const [workerUrlDraft, setWorkerUrlDraft] = useState<string>(initialWorkerUrl);
   const [activeWorkerUrl, setActiveWorkerUrl] = useState<string>(initialWorkerUrl);
 
+  useEffect(() => {
+    if (!isGitHubPagesHost) return;
+    if (getSavedAiWorkerUrl() || activeWorkerUrl) return;
+    const normalizedDefault = normalizeWorkerBaseUrl(defaultWorkerUrl);
+    if (normalizedDefault) {
+      setWorkerUrlDraft(normalizedDefault);
+      setActiveWorkerUrl(normalizedDefault);
+    }
+  }, [isGitHubPagesHost, defaultWorkerUrl, activeWorkerUrl]);
+
   const [health, setHealth] = useState<AiHealthSnapshot | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string>('');
@@ -323,7 +333,6 @@ export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, defaultW
                 <ul className="space-y-0.5 text-slate-600 font-mono text-[10px]">
                   {(
                     health?.tiers.workersAI.textModels || [
-                      '@cf/qwen/qwen3-30b-a3b-fp8',
                       '@cf/google/gemma-4-26b-a4b-it',
                       '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
                     ]

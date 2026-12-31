@@ -12,10 +12,39 @@ import {
 export const AI_HTTP_TIMEOUT_MS = 12000;
 
 export const DEFAULT_CF_TEXT_MODELS = [
-  '@cf/qwen/qwen3-30b-a3b-fp8',
   '@cf/google/gemma-4-26b-a4b-it',
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
 ];
+
+const MODEL_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
+const badModelCooldownUntil = new Map<string, { until: number; reason: string }>();
+
+function getCooldownKey(tier: AiTierName, model: string): string {
+  return `${tier}:${model}`;
+}
+
+function getActiveModelCooldown(tier: AiTierName, model: string): string | null {
+  const key = getCooldownKey(tier, model);
+  const entry = badModelCooldownUntil.get(key);
+  if (!entry) return null;
+  if (entry.until <= Date.now()) {
+    badModelCooldownUntil.delete(key);
+    return null;
+  }
+  return entry.reason;
+}
+
+function maybeRecordModelCooldown(tier: AiTierName, model: string, status: number | undefined, message: string): void {
+  const isPermanentModelError =
+    status === 404 ||
+    /deprecated|decommissioned|model[_\s-]*not[_\s-]*found|no longer supported|5028/i.test(message);
+  if (isPermanentModelError) {
+    badModelCooldownUntil.set(getCooldownKey(tier, model), {
+      until: Date.now() + MODEL_COOLDOWN_MS,
+      reason: message,
+    });
+  }
+}
 
 export const DEFAULT_CF_VISION_MODELS = [
   '@cf/google/gemma-4-26b-a4b-it',
@@ -372,6 +401,19 @@ export async function callWorkersAI(
     : payload.prompt.trim();
 
   for (const model of models) {
+    const cooldownReason = getActiveModelCooldown('workers-ai', model);
+    if (cooldownReason) {
+      attempts.push({
+        tier: 'workers-ai',
+        model,
+        ok: false,
+        latencyMs: 0,
+        status: 503,
+        error: `Tạm bỏ qua (model đang ngừng hỗ trợ): ${cooldownReason}`,
+      });
+      continue;
+    }
+
     const started = Date.now();
     try {
       const messages: Array<Record<string, unknown>> = [];
@@ -416,12 +458,14 @@ export async function callWorkersAI(
     } catch (err) {
       const message = sanitizeErrorMessage(err, secrets);
       const isQuota = /429|quota|neuron|rate.?limit/i.test(message);
+      const errStatus = isQuota ? 429 : 503;
+      maybeRecordModelCooldown('workers-ai', model, errStatus, message);
       attempts.push({
         tier: 'workers-ai',
         model,
         ok: false,
         latencyMs: Date.now() - started,
-        status: isQuota ? 429 : 503,
+        status: errStatus,
         error: message,
       });
     }
@@ -481,6 +525,19 @@ export async function callGroqAI(
   }
 
   for (const model of models) {
+    const cooldownReason = getActiveModelCooldown('groq', model);
+    if (cooldownReason) {
+      attempts.push({
+        tier: 'groq',
+        model,
+        ok: false,
+        latencyMs: 0,
+        status: 404,
+        error: `Tạm bỏ qua (model đang ngừng hỗ trợ): ${cooldownReason}`,
+      });
+      continue;
+    }
+
     for (let keyIdx = 0; keyIdx < keys.length; keyIdx += 1) {
       const key = keys[keyIdx];
       const started = Date.now();
@@ -515,6 +572,8 @@ export async function callGroqAI(
           } catch {
             // Keep HTTP status detail
           }
+          const safeDetail = sanitizeErrorMessage(errDetail, secrets);
+          maybeRecordModelCooldown('groq', model, response.status, safeDetail);
           attempts.push({
             tier: 'groq',
             model,
@@ -522,7 +581,7 @@ export async function callGroqAI(
             ok: false,
             latencyMs: Date.now() - started,
             status: response.status,
-            error: sanitizeErrorMessage(errDetail, secrets),
+            error: safeDetail,
           });
           // On 404 model not found, rotating keys for the same model won't help -> try next model
           if (response.status === 404) {
@@ -613,6 +672,19 @@ export async function callGeminiAI(
   }
 
   for (const model of models) {
+    const cooldownReason = getActiveModelCooldown('gemini', model);
+    if (cooldownReason) {
+      attempts.push({
+        tier: 'gemini',
+        model,
+        ok: false,
+        latencyMs: 0,
+        status: 404,
+        error: `Tạm bỏ qua (model đang ngừng hỗ trợ): ${cooldownReason}`,
+      });
+      continue;
+    }
+
     for (let keyIdx = 0; keyIdx < keys.length; keyIdx += 1) {
       const key = keys[keyIdx];
       const started = Date.now();
@@ -653,6 +725,8 @@ export async function callGeminiAI(
           } catch {
             // Keep status
           }
+          const safeDetail = sanitizeErrorMessage(errDetail, secrets);
+          maybeRecordModelCooldown('gemini', model, response.status, safeDetail);
           attempts.push({
             tier: 'gemini',
             model,
@@ -660,7 +734,7 @@ export async function callGeminiAI(
             ok: false,
             latencyMs: Date.now() - started,
             status: response.status,
-            error: sanitizeErrorMessage(errDetail, secrets),
+            error: safeDetail,
           });
           if (response.status === 404) {
             break;
