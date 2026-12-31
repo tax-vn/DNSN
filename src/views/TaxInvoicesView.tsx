@@ -338,18 +338,32 @@ export const TaxInvoicesView: React.FC = () => {
     setProxyDraft(gdtProxyConfig);
   }, [gdtProxyConfig]);
 
-  // Auto-check proxy availability on mount / config change; auto-switch to built-in proxy if custom Worker is unreachable while /api/gdt works
+  const notifyRef = useRef(notify);
+  const updateGdtProxyConfigRef = useRef(updateGdtProxyConfig);
+  const fetchingRef = useRef(fetching);
   useEffect(() => {
+    notifyRef.current = notify;
+    updateGdtProxyConfigRef.current = updateGdtProxyConfig;
+    fetchingRef.current = fetching;
+  }, [notify, updateGdtProxyConfig, fetching]);
+
+  // Auto-check proxy availability on mount / proxy URL or mode change (never during active downloads)
+  useEffect(() => {
+    if (fetchingRef.current) return;
     let active = true;
+    const targetConfig: GdtProxyConfig = {
+      mode: gdtProxyConfig.mode,
+      customProxyUrl: gdtProxyConfig.customProxyUrl,
+    };
     const run = async () => {
-      const res = await checkGdtProxyHealth(gdtProxyConfig);
-      if (!active) return;
-      if (!res.ok && gdtProxyConfig.mode === 'CUSTOM_PROXY' && res.builtinAvailable) {
+      const res = await checkGdtProxyHealth(targetConfig);
+      if (!active || fetchingRef.current) return;
+      if (!res.ok && targetConfig.mode === 'CUSTOM_PROXY' && res.builtinAvailable) {
         const nextConfig: GdtProxyConfig = {
-          ...gdtProxyConfig,
+          ...targetConfig,
           mode: 'BUILTIN_PROXY',
         };
-        await updateGdtProxyConfig(nextConfig);
+        await updateGdtProxyConfigRef.current(nextConfig);
         if (!active) return;
         const builtinRes = await checkGdtProxyHealth(nextConfig);
         if (!active) return;
@@ -360,7 +374,7 @@ export const TaxInvoicesView: React.FC = () => {
           builtinAvailable: true,
           message: builtinRes.message,
         });
-        notify(
+        notifyRef.current(
           'Không kết nối được link Worker riêng (có thể bị nhà mạng chặn *.workers.dev) — đã tự động chuyển sang Proxy tích hợp (/api/gdt) sẵn có.',
           'info'
         );
@@ -378,7 +392,7 @@ export const TaxInvoicesView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [gdtProxyConfig, notify, updateGdtProxyConfig]);
+  }, [gdtProxyConfig.mode, gdtProxyConfig.customProxyUrl]);
 
   const taxInvoices = useMemo(
     () => (dataset?.taxInvoices ?? []).map((inv) => enrichTaxInvoiceFromRawXml(inv)),
@@ -389,6 +403,7 @@ export const TaxInvoicesView: React.FC = () => {
   // individual buyer name (HVTNMHang) or full ND123 fields, persist the enriched data so Reports & Vouchers also sync.
   const backfilledTaxIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
+    if (fetching) return;
     const rawList = dataset?.taxInvoices ?? [];
     if (rawList.length === 0) return;
     const toPersist: TaxInvoiceRecord[] = [];
@@ -411,7 +426,7 @@ export const TaxInvoicesView: React.FC = () => {
     if (toPersist.length > 0) {
       void upsertTaxInvoices(toPersist, true);
     }
-  }, [dataset?.taxInvoices, upsertTaxInvoices]);
+  }, [dataset?.taxInvoices, fetching, upsertTaxInvoices]);
 
   const availableYears = useMemo(() => {
     const years = new Set<number>();
@@ -777,6 +792,7 @@ export const TaxInvoicesView: React.FC = () => {
             allowAiFallback: true,
             workerBaseUrl:
               gdtProxyConfig.mode === 'CUSTOM_PROXY' ? gdtProxyConfig.customProxyUrl : undefined,
+            signal: options?.signal,
           });
           if (solved.code) {
             setCaptchaInput(solved.code);
@@ -1332,7 +1348,22 @@ export const TaxInvoicesView: React.FC = () => {
                 activeToken,
                 inv,
                 false,
-                controller.signal
+                controller.signal,
+                (status, waitSec, attempt, maxRetries) => {
+                  updateLock({
+                    stage: 'XML',
+                    stageLabel: 'Bước 3/5 · Tải toàn bộ file XML gốc từ cổng Thuế',
+                    detailText: `${inv.type === 'PURCHASE' ? 'Mua vào' : 'Bán ra'} · ${xmlName}`,
+                    statusNote:
+                      status === 429
+                        ? `Cổng Thuế giới hạn tốc độ tải XML (HTTP 429) — tự đợi ${waitSec}s (lần ${attempt}/${maxRetries})...`
+                        : `Cổng Thuế phản hồi chậm khi tải XML (HTTP ${status}) — tự thử lại sau ${waitSec}s...`,
+                    currentCount: xIdx + 1,
+                    totalCount: allFetched.length,
+                    fetchedInvoices: allFetched.length,
+                    percent: 35 + Math.round(((xIdx + 1) / Math.max(1, allFetched.length)) * 27),
+                  });
+                }
               );
               const withXml = enrichTaxInvoiceFromRawXml({
                 ...inv,
@@ -1354,7 +1385,7 @@ export const TaxInvoicesView: React.FC = () => {
             }
 
             if (!controller.signal.aborted && xIdx < allFetched.length - 1) {
-              await sleepAbortable(450);
+              await sleepAbortable(300);
             }
           }
 
@@ -1413,7 +1444,19 @@ export const TaxInvoicesView: React.FC = () => {
                 toDmy: job.chunk.toDmy,
                 sco: job.sco,
               },
-              controller.signal
+              controller.signal,
+              (status, waitSec, attempt, maxRetries) => {
+                updateLock({
+                  stage: 'EXCEL',
+                  stageLabel: 'Bước 4/5 · Tải bảng kê Excel gốc GDT & lập bảng kê chi tiết',
+                  detailText: `Tải Excel gốc từ GDT (${dirLabel}${job.sco ? ' - POS' : ''}) · ${job.chunk.fromDmy} – ${job.chunk.toDmy}`,
+                  statusNote: `Cổng Thuế phản hồi chậm khi tải Excel (HTTP ${status}) — thử lại sau ${waitSec}s (lần ${attempt}/${maxRetries})...`,
+                  currentCount: eIdx + 1,
+                  totalCount: Math.max(1, excelJobs.length),
+                  fetchedInvoices: allFetched.length,
+                  percent: 62 + Math.round(((eIdx + 1) / Math.max(1, excelJobs.length)) * 10),
+                });
+              }
             );
             if (origBlob) {
               gdtOriginalExcelCount++;
@@ -1496,7 +1539,19 @@ export const TaxInvoicesView: React.FC = () => {
                   activeToken,
                   inv,
                   false,
-                  controller.signal
+                  controller.signal,
+                  (status, waitSec) => {
+                    updateLock({
+                      stage: 'EXCEL',
+                      stageLabel: 'Bước 4/5 · Kiểm tra Thông báo Mẫu 04/SS-HĐĐT trên GDT',
+                      detailText: `Tra cứu 04/SS (${nIdx + 1}/${affectedIndices.length}): ${inv.serialNo}-${inv.invoiceNo}`,
+                      statusNote: `Cổng Thuế phản hồi chậm khi tra cứu 04/SS (HTTP ${status}) — đợi ${waitSec}s...`,
+                      currentCount: nIdx + 1,
+                      totalCount: affectedIndices.length,
+                      fetchedInvoices: allFetched.length,
+                      percent: 76,
+                    });
+                  }
                 );
                 const enriched: TaxInvoiceRecord = {
                   ...inv,
@@ -1585,7 +1640,13 @@ export const TaxInvoicesView: React.FC = () => {
             generatedA4PdfCount++;
 
             if (pIdx < allFetched.length - 1) {
-              await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+              await new Promise<void>((resolve) => {
+                if (typeof window.requestAnimationFrame === 'function') {
+                  window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+                } else {
+                  window.setTimeout(resolve, 16);
+                }
+              });
             }
           }
         }

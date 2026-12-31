@@ -439,7 +439,19 @@ export async function callWorkersAI(
         max_tokens: typeof payload.maxTokens === 'number' ? payload.maxTokens : 1024,
       };
 
-      const rawResult = await env.AI.run(model, input);
+      const runTimeoutMs = payload.cleanMode === 'captcha' ? 6000 : AI_HTTP_TIMEOUT_MS;
+      let runTimer: ReturnType<typeof setTimeout> | undefined;
+      const rawResult = await Promise.race([
+        env.AI.run(model, input),
+        new Promise<never>((_, reject) => {
+          runTimer = setTimeout(
+            () => reject(new Error(`Workers AI quá thời gian chờ (${Math.round(runTimeoutMs / 1000)}s).`)),
+            runTimeoutMs
+          );
+        }),
+      ]).finally(() => {
+        if (runTimer !== undefined) clearTimeout(runTimer);
+      });
       const rawText = extractWorkersAiText(rawResult);
       const finalized = finalizeOutput(rawText, payload);
 

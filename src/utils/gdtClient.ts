@@ -1299,15 +1299,36 @@ async function fetchGdtWithRetry(
   init: RequestInit,
   options?: {
     maxRetries?: number;
+    timeoutMs?: number;
     signal?: AbortSignal;
     onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void;
   }
 ): Promise<Response> {
-  const maxRetries = options?.maxRetries ?? 3;
+  const maxRetries = options?.maxRetries ?? 2;
+  const timeoutMs = options?.timeoutMs ?? 22000;
   const signal = options?.signal;
+  const reqInit: RequestInit = { cache: 'no-store', ...init };
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const res = await fetch(url, { ...init, signal });
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(url, reqInit, timeoutMs, signal);
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      if (attempt >= maxRetries) {
+        throw err;
+      }
+      const waitSec = Math.min(2 * Math.pow(2, attempt), 6);
+      options?.onRetryWait?.(504, waitSec, attempt + 1, maxRetries);
+      await sleepAbortable(waitSec * 1000, signal);
+      if (signal?.aborted) {
+        throw new Error('Đã hủy thao tác kết nối cổng Thuế theo yêu cầu.');
+      }
+      continue;
+    }
+
     const isRateLimited = res.status === 429;
     const isTransientGateway = res.status === 502 || res.status === 503 || res.status === 504;
 
@@ -1315,14 +1336,14 @@ async function fetchGdtWithRetry(
       return res;
     }
 
-    // Respect Retry-After header when provided, otherwise gentle exponential backoff (3s -> 6s -> 12s)
+    // Respect Retry-After header when provided, otherwise bounded backoff (2s–10s)
     const retryAfterRaw = res.headers.get('Retry-After');
     const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
     const baseDelaySec = isRateLimited ? 3 * Math.pow(2, attempt) : 2 * Math.pow(2, attempt);
     const waitSec =
       Number.isFinite(retryAfterSec) && retryAfterSec > 0
-        ? Math.min(Math.max(Math.ceil(retryAfterSec), 2), 15)
-        : Math.min(baseDelaySec, 15);
+        ? Math.min(Math.max(Math.ceil(retryAfterSec), 2), 12)
+        : Math.min(baseDelaySec, isRateLimited ? 10 : 6);
 
     options?.onRetryWait?.(res.status, waitSec, attempt + 1, maxRetries);
     await sleepAbortable(waitSec * 1000, signal);
@@ -1331,7 +1352,7 @@ async function fetchGdtWithRetry(
     }
   }
 
-  return fetch(url, { ...init, signal });
+  return fetchWithTimeout(url, reqInit, timeoutMs, signal);
 }
 
 export interface GdtInvoiceDetailResult {
@@ -1441,7 +1462,7 @@ export async function fetchGdtInvoiceDetail(
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
     },
-    { maxRetries: 3, signal, onRetryWait }
+    { maxRetries: 2, timeoutMs: 20000, signal, onRetryWait }
   );
   if (!res.ok) {
     if (res.status === 401) {
@@ -1507,7 +1528,8 @@ export async function fetchGdtNotice04(
   token: string,
   inv: TaxInvoiceRecord,
   sco = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void
 ): Promise<{ notice04: TaxInvoiceNotice04Info; providerInfo?: TaxInvoiceProviderInfo }> {
   const base = getProxyBaseUrl(config);
   const qs = new URLSearchParams({
@@ -1524,7 +1546,7 @@ export async function fetchGdtNotice04(
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
     },
-    { maxRetries: 2, signal }
+    { maxRetries: 1, timeoutMs: 18000, signal, onRetryWait }
   );
 
   if (res.status === 401) {
@@ -1607,7 +1629,8 @@ export async function fetchGdtInvoiceXml(
   token: string,
   inv: Pick<TaxInvoiceRecord, 'sellerMst' | 'serialNo' | 'invoiceNo' | 'templateCode'>,
   sco = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void
 ): Promise<string> {
   const base = getProxyBaseUrl(config);
   const qs = new URLSearchParams({
@@ -1624,7 +1647,7 @@ export async function fetchGdtInvoiceXml(
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
     },
-    { maxRetries: 3, signal }
+    { maxRetries: 1, timeoutMs: 18000, signal, onRetryWait }
   );
   if (!res.ok) {
     if (res.status === 401) {
@@ -1671,7 +1694,8 @@ export async function fetchGdtOriginalExcel(
     toDmy: string;
     sco?: boolean;
   },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onRetryWait?: (status: number, waitSec: number, attempt: number, maxRetries: number) => void
 ): Promise<Blob | null> {
   try {
     const base = getProxyBaseUrl(config);
@@ -1688,7 +1712,7 @@ export async function fetchGdtOriginalExcel(
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` },
       },
-      { maxRetries: 2, signal }
+      { maxRetries: 1, timeoutMs: 20000, signal, onRetryWait }
     );
 
     if (res.status === 401) {
@@ -1814,7 +1838,8 @@ export async function fetchGdtInvoicesRange(params: {
                 headers: { Authorization: `Bearer ${token}` },
               },
               {
-                maxRetries: 3,
+                maxRetries: 2,
+                timeoutMs: 24000,
                 signal,
                 onRetryWait: (status, waitSec, attempt, maxRetries) => {
                   onProgress?.({
@@ -1887,14 +1912,14 @@ export async function fetchGdtInvoicesRange(params: {
 
           if (data.state && items.length > 0) {
             stateCursor = data.state;
-            await sleepAbortable(650, signal);
+            await sleepAbortable(450, signal);
           } else {
             break;
           }
         }
 
         if (!aborted && chunks.length > 1) {
-          await sleepAbortable(700, signal);
+          await sleepAbortable(500, signal);
         }
       }
     }
@@ -1958,7 +1983,7 @@ export async function fetchGdtInvoicesRange(params: {
         }
         // Keep invoice header even if a single detail call fails transiently
       }
-      await sleepAbortable(450, signal);
+      await sleepAbortable(320, signal);
     }
   }
 

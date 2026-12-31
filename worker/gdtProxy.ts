@@ -1,8 +1,8 @@
 import { WorkerEnv } from './types';
 
 const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
-const GDT_TIMEOUT_MS = 25000;
-const PDF_TIMEOUT_MS = 18000;
+const GDT_TIMEOUT_MS = 20000;
+const PDF_TIMEOUT_MS = 16000;
 
 const ALLOWED_PDF_DOMAINS = [
   'meinvoice.vn',
@@ -403,9 +403,14 @@ export async function handleGdtProxyRequest(
       headers: { 'Content-Type': 'application/json', ...cors },
     });
   } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
     return new Response(
-      JSON.stringify({ error: `Lỗi kết nối cổng Thuế: ${err instanceof Error ? err.message : 'Lỗi mạng'}` }),
-      { status: 502, headers: { 'Content-Type': 'application/json', ...cors } }
+      JSON.stringify({
+        error: isTimeout
+          ? 'Cổng hoadondientu.gdt.gov.vn phản hồi quá chậm (quá 20 giây).'
+          : `Lỗi kết nối cổng Thuế: ${err instanceof Error ? err.message : 'Lỗi mạng'}`,
+      }),
+      { status: isTimeout ? 504 : 502, headers: { 'Content-Type': 'application/json', ...cors } }
     );
   }
 }

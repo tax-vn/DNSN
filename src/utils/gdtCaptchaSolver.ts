@@ -105,8 +105,46 @@ function getDecodedTemplates(): DecodedTemplate[] {
 }
 
 let cachedWorkerPromise: Promise<Worker> | null = null;
+const OCR_WORKER_TIMEOUT_MS = 6000;
+const AI_VISION_CAPTCHA_TIMEOUT_MS = 7000;
 
-async function getOcrWorker(): Promise<Worker> {
+function raceWithTimeoutAndSignal<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  timeoutMessage = 'Quá thời gian chờ nhận diện Captcha.'
+): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Đã hủy nhận diện Captcha.'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = () => finish(() => reject(new Error('Đã hủy nhận diện Captcha.')));
+    const timer = window.setTimeout(
+      () => finish(() => reject(new Error(timeoutMessage))),
+      timeoutMs
+    );
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    promise.then(
+      (val) => finish(() => resolve(val)),
+      (err) => finish(() => reject(err))
+    );
+  });
+}
+
+async function getOcrWorker(signal?: AbortSignal): Promise<Worker> {
+  if (signal?.aborted) {
+    throw new Error('Đã hủy nhận diện Captcha.');
+  }
   if (!cachedWorkerPromise) {
     cachedWorkerPromise = (async () => {
       const worker = await createWorker('eng');
@@ -119,7 +157,12 @@ async function getOcrWorker(): Promise<Worker> {
     })();
   }
   try {
-    return await cachedWorkerPromise;
+    return await raceWithTimeoutAndSignal(
+      cachedWorkerPromise,
+      OCR_WORKER_TIMEOUT_MS,
+      signal,
+      'Tải bộ nhận diện OCR cục bộ quá thời gian chờ.'
+    );
   } catch (err) {
     cachedWorkerPromise = null;
     throw err;
@@ -628,12 +671,18 @@ function sanitizeCaptchaChars(raw: string): string {
  */
 export async function solveCaptchaWithAiVision(
   imageDataUrl: string,
-  workerBaseUrl?: string
+  workerBaseUrl?: string,
+  signal?: AbortSignal
 ): Promise<CaptchaSolveResult | null> {
-  if (typeof document === 'undefined' || !imageDataUrl) return null;
+  if (typeof document === 'undefined' || !imageDataUrl || signal?.aborted) return null;
   if (!getAiClientPermissionHint().aiAllowed) return null;
   try {
-    const canvas = await renderImageUrlToCanvas(imageDataUrl);
+    const canvas = await raceWithTimeoutAndSignal(
+      renderImageUrlToCanvas(imageDataUrl),
+      3000,
+      signal
+    );
+    if (signal?.aborted) return null;
     const pngDataUrl = canvas.toDataURL('image/png');
     const res = await invokeAi3Tier({
       prompt:
@@ -645,6 +694,8 @@ export async function solveCaptchaWithAiVision(
       maxTokens: 32,
       bypassCache: true,
       workerBaseUrl,
+      timeoutMs: AI_VISION_CAPTCHA_TIMEOUT_MS,
+      signal,
     });
     if (!res.ok || !res.text) return null;
     const code = sanitizeCaptchaChars(res.text);
@@ -662,12 +713,12 @@ export async function solveCaptchaWithAiVision(
 }
 
 /**
- * Solves GDT's SVG captcha locally inside the browser using a 3-tier pipeline:
+ * Solves GDT's SVG captcha locally inside the browser using a fast 3-tier pipeline:
  * 1. Strips SVG noise strokes, hollow outlines, and 3D drop shadows to recover crisp solid front faces,
- *    then matches directly against GDT's 30-character consensus templates (< 1ms, ~100% accuracy, works offline).
- * 2. Automatically falls back to solid-filled Tesseract.js OCR for any unfamiliar glyph or non-SVG raster image.
- * 3. Automatically falls back to 3-Tier AI Vision (Workers AI -> Groq -> Gemini) whenever local OCR is uncertain
- *    or fails to read 6 characters, or when forceAiVision is requested (e.g. on retry attempts).
+ *    then matches directly against GDT's 30-character consensus templates (< 1ms, ~99% accuracy, works offline).
+ * 2. Falls back to bounded-timeout Tesseract.js OCR (max 6s) for any unfamiliar glyph or non-SVG raster image.
+ * 3. Falls back to bounded-timeout 3-Tier AI Vision (max 7s, cancellable via AbortSignal) only when local matching
+ *    is uncertain/incomplete or when retry requests AI verification on non-trivial captchas.
  */
 export async function solveGdtCaptcha(params: {
   rawSvg?: string;
@@ -675,12 +726,10 @@ export async function solveGdtCaptcha(params: {
   allowAiFallback?: boolean;
   forceAiVision?: boolean;
   workerBaseUrl?: string;
+  signal?: AbortSignal;
 }): Promise<CaptchaSolveResult> {
-  if (params.forceAiVision) {
-    const aiDirect = await solveCaptchaWithAiVision(params.imageDataUrl, params.workerBaseUrl);
-    if (aiDirect && aiDirect.code.length === 6) {
-      return aiDirect;
-    }
+  if (params.signal?.aborted) {
+    return { code: '', confidence: 0, glyphCount: 0, method: 'GDT_TEMPLATE' };
   }
 
   let localResult: CaptchaSolveResult | null = null;
@@ -701,24 +750,33 @@ export async function solveGdtCaptcha(params: {
           glyphCount: glyphs.length,
           method: 'GDT_TEMPLATE',
         };
-      } else if (typeof document !== 'undefined') {
-        // Hybrid fallback: keep high-confidence template chars, only OCR unfamiliar glyphs using solid front-face rendering
+      } else if (typeof document !== 'undefined' && !params.signal?.aborted) {
+        // Hybrid fallback: keep high-confidence template chars, only OCR unfamiliar glyphs (bounded timeout)
         try {
-          const worker = await getOcrWorker();
-          await worker.setParameters({
-            tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
-            tessedit_pageseg_mode: PSM.SINGLE_CHAR,
-          });
+          const worker = await getOcrWorker(params.signal);
+          await raceWithTimeoutAndSignal(
+            worker.setParameters({
+              tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+              tessedit_pageseg_mode: PSM.SINGLE_CHAR,
+            }),
+            2000,
+            params.signal
+          );
           const chars: string[] = [];
           let confSum = 0;
           for (let i = 0; i < glyphs.length; i++) {
+            if (params.signal?.aborted) break;
             const m = matches[i];
             if (m.char && m.score >= TEMPLATE_ACCEPT_SCORE && m.margin >= TEMPLATE_MIN_MARGIN) {
               chars.push(m.char);
               confSum += Math.min(99, m.score * 100);
             } else {
               const canvas = renderSolidGlyphCanvas(glyphs[i], 3.8);
-              const ocrRes = await worker.recognize(canvas);
+              const ocrRes = await raceWithTimeoutAndSignal(
+                worker.recognize(canvas),
+                3500,
+                params.signal
+              );
               const cleaned = sanitizeCaptchaChars(ocrRes.data.text || '');
               const ocrChar = cleaned.charAt(0);
               if (ocrChar) {
@@ -730,14 +788,16 @@ export async function solveGdtCaptcha(params: {
               }
             }
           }
-          localResult = {
-            code: chars.join(''),
-            confidence: Math.round(confSum / Math.max(1, glyphs.length)),
-            glyphCount: glyphs.length,
-            method: 'HYBRID_OCR',
-          };
+          if (chars.length === glyphs.length) {
+            localResult = {
+              code: chars.join(''),
+              confidence: Math.round(confSum / Math.max(1, glyphs.length)),
+              glyphCount: glyphs.length,
+              method: 'HYBRID_OCR',
+            };
+          }
         } catch {
-          // If OCR worker cannot load (offline / blocked CDN), return best template match anyway
+          // If OCR worker cannot load or times out, fall through to best template match / AI Vision
         }
       }
 
@@ -753,16 +813,42 @@ export async function solveGdtCaptcha(params: {
     }
   }
 
+  // Fast path: if local SVG template got a high-confidence 6-char match (< 1ms) and AI wasn't forced on low confidence, return immediately
+  if (
+    localResult &&
+    localResult.method === 'GDT_TEMPLATE' &&
+    localResult.code.length === 6 &&
+    localResult.confidence >= (params.forceAiVision ? 90 : 78)
+  ) {
+    return localResult;
+  }
+
+  if (params.signal?.aborted) {
+    return localResult || { code: '', confidence: 0, glyphCount: 0, method: 'GDT_TEMPLATE' };
+  }
+
   // Fallback for non-SVG raster captchas
   if (!localResult) {
     try {
-      const worker = await getOcrWorker();
-      const fallbackCanvas = await renderImageUrlToCanvas(params.imageDataUrl);
-      await worker.setParameters({
-        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
-        tessedit_pageseg_mode: PSM.SINGLE_LINE,
-      });
-      const res = await worker.recognize(fallbackCanvas);
+      const worker = await getOcrWorker(params.signal);
+      const fallbackCanvas = await raceWithTimeoutAndSignal(
+        renderImageUrlToCanvas(params.imageDataUrl),
+        3000,
+        params.signal
+      );
+      await raceWithTimeoutAndSignal(
+        worker.setParameters({
+          tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+          tessedit_pageseg_mode: PSM.SINGLE_LINE,
+        }),
+        2000,
+        params.signal
+      );
+      const res = await raceWithTimeoutAndSignal(
+        worker.recognize(fallbackCanvas),
+        5000,
+        params.signal
+      );
       localResult = {
         code: sanitizeCaptchaChars(res.data.text || ''),
         confidence: Math.round(res.data.confidence || 0),
@@ -779,13 +865,21 @@ export async function solveGdtCaptcha(params: {
     }
   }
 
-  // Tier 3 AI Vision automatic fallback when local OCR is uncertain or incomplete
+  // Tier 3 AI Vision bounded fallback when local matching is uncertain/incomplete or retry requests AI verification
   const needsAiFallback =
+    !params.signal?.aborted &&
     params.allowAiFallback !== false &&
-    (!localResult.code || localResult.code.length !== 6 || localResult.confidence < 78);
+    (params.forceAiVision ||
+      !localResult.code ||
+      localResult.code.length !== 6 ||
+      localResult.confidence < 78);
 
   if (needsAiFallback) {
-    const aiRes = await solveCaptchaWithAiVision(params.imageDataUrl, params.workerBaseUrl);
+    const aiRes = await solveCaptchaWithAiVision(
+      params.imageDataUrl,
+      params.workerBaseUrl,
+      params.signal
+    );
     if (aiRes && aiRes.code.length === 6) {
       return aiRes;
     }

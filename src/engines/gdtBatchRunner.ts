@@ -53,6 +53,7 @@ export interface BatchCompanyProgress {
   stage: BatchCompanyStage;
   stageLabel: string;
   detailText: string;
+  statusNote?: string;
   percent: number; // 0..100 for this company
   fetchedInvoices: number;
   currentCount: number;
@@ -165,6 +166,7 @@ async function authenticateCompanyAutoCaptcha(params: {
         allowAiFallback: true,
         forceAiVision: attempt >= 3,
         workerBaseUrl,
+        signal,
       });
       solvedCode = solved.code.trim().toUpperCase();
     } catch {
@@ -484,6 +486,7 @@ async function executeCompanyPipelineInner(params: {
           detailText: isDetail
             ? `Hóa đơn ${p.currentRangeLabel} (${p.detailCurrent}/${p.detailTotal})`
             : `Đợt ${p.chunkIndex}/${p.totalChunks} · ${p.currentRangeLabel}`,
+          statusNote: p.statusNote,
           percent: Math.min(38, Math.max(8, Math.round(dirBase + subFrac * dirSpan))),
           fetchedInvoices: alreadyCount + p.fetchedInvoices,
           currentCount: isDetail ? p.detailCurrent : p.chunkIndex,
@@ -555,7 +558,28 @@ async function executeCompanyPipelineInner(params: {
       });
 
       try {
-        const xml = await fetchGdtInvoiceXml(proxyConfig, token, inv, false, signal);
+        const xml = await fetchGdtInvoiceXml(
+          proxyConfig,
+          token,
+          inv,
+          false,
+          signal,
+          (status, waitSec, attempt, maxRetries) => {
+            onProgress?.({
+              stage: 'XML',
+              stageLabel: 'Bước 3/5 · Tải file XML gốc',
+              detailText: `${inv.type === 'PURCHASE' ? 'Mua vào' : 'Bán ra'} · ${xmlName}`,
+              statusNote:
+                status === 429
+                  ? `Cổng Thuế giới hạn tốc độ XML (HTTP 429) — đợi ${waitSec}s (lần ${attempt}/${maxRetries})...`
+                  : `Cổng Thuế phản hồi chậm khi tải XML (HTTP ${status}) — thử lại sau ${waitSec}s...`,
+              percent: 38 + Math.round(((xIdx + 1) / Math.max(1, allFetched.length)) * 24),
+              fetchedInvoices: allFetched.length,
+              currentCount: xIdx + 1,
+              totalCount: allFetched.length,
+            });
+          }
+        );
         const enriched = enrichTaxInvoiceFromRawXml({ ...inv, rawXml: xml });
         allFetched[xIdx] = enriched;
         xmlUpdatedRecords.push(enriched);
@@ -571,7 +595,7 @@ async function executeCompanyPipelineInner(params: {
       }
 
       if (!signal?.aborted && xIdx < allFetched.length - 1) {
-        await sleepAbortable(400, signal);
+        await sleepAbortable(300, signal);
       }
     }
 
@@ -625,7 +649,19 @@ async function executeCompanyPipelineInner(params: {
           toDmy: job.chunk.toDmy,
           sco: job.sco,
         },
-        signal
+        signal,
+        (status, waitSec, attempt, maxRetries) => {
+          onProgress?.({
+            stage: 'EXCEL',
+            stageLabel: 'Bước 4/5 · Tải Excel gốc GDT & lập bảng kê chi tiết',
+            detailText: `Excel gốc (${dirLabel}${job.sco ? ' - POS' : ''}) · ${job.chunk.fromDmy} – ${job.chunk.toDmy}`,
+            statusNote: `Cổng Thuế phản hồi chậm khi tải Excel (HTTP ${status}) — thử lại sau ${waitSec}s (lần ${attempt}/${maxRetries})...`,
+            percent: 62 + Math.round(((eIdx + 1) / Math.max(1, excelJobs.length)) * 10),
+            fetchedInvoices: allFetched.length,
+            currentCount: eIdx + 1,
+            totalCount: Math.max(1, excelJobs.length),
+          });
+        }
       );
       if (origBlob) {
         excelCount++;
@@ -689,7 +725,25 @@ async function executeCompanyPipelineInner(params: {
           totalCount: affectedIndices.length,
         });
         try {
-          const res04 = await fetchGdtNotice04(proxyConfig, token, inv, false, signal);
+          const res04 = await fetchGdtNotice04(
+            proxyConfig,
+            token,
+            inv,
+            false,
+            signal,
+            (status, waitSec) => {
+              onProgress?.({
+                stage: 'EXCEL',
+                stageLabel: 'Bước 4/5 · Kiểm tra Mẫu 04/SS-HĐĐT',
+                detailText: `Tra cứu 04/SS (${nIdx + 1}/${affectedIndices.length}): ${inv.serialNo}-${inv.invoiceNo}`,
+                statusNote: `Cổng Thuế chậm khi tra cứu 04/SS (HTTP ${status}) — đợi ${waitSec}s...`,
+                percent: 75,
+                fetchedInvoices: allFetched.length,
+                currentCount: nIdx + 1,
+                totalCount: affectedIndices.length,
+              });
+            }
+          );
           const enriched: TaxInvoiceRecord = {
             ...inv,
             notice04: res04.notice04,
@@ -768,9 +822,15 @@ async function executeCompanyPipelineInner(params: {
       });
       pdfCount++;
 
-      // Yield briefly to keep UI responsive during heavy PDF generation
+      // Yield to browser paint loop so progress bar & Stop button stay responsive during PDF generation
       if (pIdx < allFetched.length - 1) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        await new Promise<void>((resolve) => {
+          if (typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+          } else {
+            window.setTimeout(resolve, 16);
+          }
+        });
       }
     }
 

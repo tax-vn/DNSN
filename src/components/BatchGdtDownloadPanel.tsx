@@ -723,6 +723,7 @@ export const BatchGdtDownloadPanel: React.FC<BatchGdtDownloadPanelProps> = ({
             includeSco,
             saveIndexToAppDb,
             folderReady,
+            stallTimeoutSeconds: 90,
             writeFolderBatch: async (comp, files) => {
               const res = await saveCompanyBackupFiles({
                 companyMst: comp.mst,
@@ -750,7 +751,7 @@ export const BatchGdtDownloadPanel: React.FC<BatchGdtDownloadPanelProps> = ({
                 [company.id]: {
                   status: 'RUNNING',
                   stageLabel: p.stageLabel,
-                  detailText: p.detailText,
+                  detailText: p.statusNote || p.detailText,
                   percent: p.percent,
                 },
               }));
@@ -758,6 +759,7 @@ export const BatchGdtDownloadPanel: React.FC<BatchGdtDownloadPanelProps> = ({
                 stage: mapStageToGlobalLock(p.stage),
                 stageLabel: `[${idx + 1}/${targetCompanies.length}] ${company.name} · ${p.stageLabel}`,
                 detailText: p.detailText,
+                statusNote: p.statusNote,
                 currentCount: idx + 1,
                 totalCount: targetCompanies.length,
                 fetchedInvoices: cumulativeInvoices + p.fetchedInvoices,

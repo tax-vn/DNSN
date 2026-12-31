@@ -132,6 +132,8 @@ export interface AiInvokePayload {
   bypassCache?: boolean;
   cacheTtlHours?: number;
   workerBaseUrl?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface AiInvokeResult {
@@ -299,13 +301,43 @@ interface SafeJsonResponse<T> {
 
 async function safeFetchAiJson<T>(
   url: string,
-  init: RequestInit
+  init: RequestInit,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<SafeJsonResponse<T>> {
+  const externalSignal = options?.signal;
+  if (externalSignal?.aborted) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'Đã hủy yêu cầu AI theo yêu cầu người dùng.',
+    };
+  }
+
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
+  let timedOut = false;
+  const effectiveTimeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : CLIENT_TIMEOUT_MS;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, effectiveTimeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   try {
     const token = await getFirebaseBearerToken();
+    if (externalSignal?.aborted) {
+      return {
+        ok: false,
+        status: 0,
+        error: 'Đã hủy yêu cầu AI theo yêu cầu người dùng.',
+      };
+    }
     const headers = new Headers(init.headers || {});
     if (!headers.has('Accept')) {
       headers.set('Accept', 'application/json');
@@ -379,7 +411,14 @@ async function safeFetchAiJson<T>(
       headerProvider,
     };
   } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
+    if (externalSignal?.aborted) {
+      return {
+        ok: false,
+        status: 0,
+        error: 'Đã hủy yêu cầu AI theo yêu cầu người dùng.',
+      };
+    }
+    const isAbort = timedOut || (err instanceof Error && err.name === 'AbortError');
     return {
       ok: false,
       status: isAbort ? 504 : 0,
@@ -389,6 +428,9 @@ async function safeFetchAiJson<T>(
     };
   } finally {
     window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -520,6 +562,10 @@ export async function invokeAi3Tier(payload: AiInvokePayload): Promise<AiInvokeR
           maxTokens: payload.maxTokens,
           forceTier: payload.forceTier,
         }),
+      },
+      {
+        timeoutMs: payload.timeoutMs,
+        signal: payload.signal,
       }
     );
 
