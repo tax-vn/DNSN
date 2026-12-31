@@ -1,5 +1,6 @@
 import { getAiHealthSnapshot, runAi3Tier } from './aiPipeline';
 import { buildCorsHeaders, isAiAdminOnlyEnabled, verifyAdminRequest, verifyRequestCaller } from './auth';
+import { handleGdtProxyRequest } from './gdtProxy';
 import { AiCleanMode, AiRequestPayload, ForceTierOption, WorkerEnv, WorkerExecutionContext } from './types';
 
 const MAX_PROMPT_LENGTH = 32000;
@@ -287,6 +288,11 @@ export default {
     const aiResponse = await handleAiApiRequest(request, env);
     if (aiResponse) {
       return aiResponse;
+    }
+
+    const gdtResponse = await handleGdtProxyRequest(request, env);
+    if (gdtResponse) {
+      return gdtResponse;
     }
 
     const url = new URL(request.url);

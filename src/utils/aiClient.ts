@@ -11,11 +11,57 @@ export type { AiAttemptLog, AiCleanMode, AiHealthSnapshot, AiTierName, ForceTier
 
 const AI_CACHE_STORAGE_KEY = 'qldn_ai_3tier_cache_v1';
 const AI_CACHE_TTL_KEY = 'qldn_ai_3tier_cache_ttl_hours_v1';
+const AI_WORKER_URL_KEY = 'qldn_ai_worker_base_url_v1';
 const DEFAULT_TTL_HOURS = 72; // 3 days (within 24h - 7 days)
 const MIN_TTL_HOURS = 24;
 const MAX_TTL_HOURS = 168; // 7 days
 const MAX_CACHE_ENTRIES = 80;
 const CLIENT_TIMEOUT_MS = 38000;
+
+export function normalizeWorkerBaseUrl(raw?: string | null): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+export function getSavedAiWorkerUrl(): string {
+  try {
+    return normalizeWorkerBaseUrl(window.localStorage.getItem(AI_WORKER_URL_KEY));
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedAiWorkerUrl(rawUrl: string): string {
+  const normalized = normalizeWorkerBaseUrl(rawUrl);
+  try {
+    if (normalized) {
+      window.localStorage.setItem(AI_WORKER_URL_KEY, normalized);
+    } else {
+      window.localStorage.removeItem(AI_WORKER_URL_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return normalized;
+}
+
+export function resolveAiApiUrl(path: string, overrideBaseUrl?: string | null): string {
+  const explicit = normalizeWorkerBaseUrl(overrideBaseUrl);
+  if (explicit) return `${explicit}${path}`;
+  const saved = getSavedAiWorkerUrl();
+  if (saved) return `${saved}${path}`;
+  return path;
+}
 
 interface AiCacheEntry {
   key: string;
@@ -69,6 +115,7 @@ export interface AiInvokePayload {
   forceTier?: ForceTierOption;
   bypassCache?: boolean;
   cacheTtlHours?: number;
+  workerBaseUrl?: string;
 }
 
 export interface AiInvokeResult {
@@ -327,8 +374,8 @@ async function safeFetchAiJson<T>(
   }
 }
 
-export async function fetchAiHealth(): Promise<AiHealthClientResult> {
-  const res = await safeFetchAiJson<AiHealthSnapshot>('/api/ai-health', {
+export async function fetchAiHealth(workerBaseUrl?: string | null): Promise<AiHealthClientResult> {
+  const res = await safeFetchAiJson<AiHealthSnapshot>(resolveAiApiUrl('/api/ai-health', workerBaseUrl), {
     method: 'GET',
   });
   if (!res.ok || !res.data) {
@@ -361,9 +408,10 @@ interface RawAiTestResponse {
 export async function runAiAdminTest(
   forceTier: ForceTierOption,
   prompt?: string,
-  expectJson?: boolean
+  expectJson?: boolean,
+  workerBaseUrl?: string | null
 ): Promise<AiTestClientResult> {
-  const res = await safeFetchAiJson<RawAiTestResponse>('/api/ai-test', {
+  const res = await safeFetchAiJson<RawAiTestResponse>(resolveAiApiUrl('/api/ai-test', workerBaseUrl), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -431,10 +479,12 @@ export async function invokeAi3Tier(payload: AiInvokePayload): Promise<AiInvokeR
     }
   }
 
-  const res = await safeFetchAiJson<RawAiGenerateResponse>('/api/ai/generate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const res = await safeFetchAiJson<RawAiGenerateResponse>(
+    resolveAiApiUrl('/api/ai/generate', payload.workerBaseUrl),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
       prompt: payload.prompt,
       systemPrompt: payload.systemPrompt,
       expectJson: payload.expectJson,

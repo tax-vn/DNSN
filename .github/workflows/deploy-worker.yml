@@ -1,0 +1,52 @@
+name: Deploy Cloudflare Worker (dnsn)
+
+on:
+  push:
+    branches: ['main', 'master']
+  workflow_dispatch:
+
+concurrency:
+  group: cloudflare-worker-dnsn
+  cancel-in-progress: false
+
+jobs:
+  deploy-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Cloudflare API Token
+        id: check-token
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CF_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "CLOUDFLARE_API_TOKEN chưa được cấu hình trong GitHub Secrets — bỏ qua bước deploy Worker tự động qua GitHub Actions."
+          fi
+
+      - name: Checkout
+        if: steps.check-token.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: steps.check-token.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        if: steps.check-token.outputs.configured == 'true'
+        run: npm install --legacy-peer-deps
+
+      - name: Build production bundle
+        if: steps.check-token.outputs.configured == 'true'
+        run: npm run build
+
+      - name: Deploy to Cloudflare Worker (dnsn)
+        if: steps.check-token.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy

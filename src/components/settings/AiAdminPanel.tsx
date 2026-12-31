@@ -25,13 +25,17 @@ import {
   fetchAiHealth,
   ForceTierOption,
   getAiCacheStats,
+  getSavedAiWorkerUrl,
+  normalizeWorkerBaseUrl,
   runAiAdminTest,
   setAiCacheTtlHours,
+  setSavedAiWorkerUrl,
 } from '../../utils/aiClient';
 import { formatFileSize } from '../../utils/localBackupManager';
 
 interface AiAdminPanelProps {
   adminEmail: string;
+  defaultWorkerUrl?: string;
   onNotify?: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -72,7 +76,15 @@ function formatTierLabel(tier?: string): string {
   return tier || '—';
 }
 
-export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, onNotify }) => {
+export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, defaultWorkerUrl, onNotify }) => {
+  const isGitHubPagesHost =
+    typeof window !== 'undefined' && window.location.hostname.toLowerCase().endsWith('.github.io');
+  const initialWorkerUrl =
+    getSavedAiWorkerUrl() || (isGitHubPagesHost ? normalizeWorkerBaseUrl(defaultWorkerUrl) : '');
+
+  const [workerUrlDraft, setWorkerUrlDraft] = useState<string>(initialWorkerUrl);
+  const [activeWorkerUrl, setActiveWorkerUrl] = useState<string>(initialWorkerUrl);
+
   const [health, setHealth] = useState<AiHealthSnapshot | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string>('');
@@ -90,12 +102,13 @@ export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, onNotify
     setCacheStats(getAiCacheStats());
   }, []);
 
-  const handleCheckHealth = useCallback(async (silent = false) => {
+  const handleCheckHealth = useCallback(async (silent = false, overrideUrl?: string) => {
     setHealthLoading(true);
     setHealthError('');
     setIsStaticPreview(false);
+    const targetUrl = overrideUrl !== undefined ? overrideUrl : activeWorkerUrl;
     try {
-      const res = await fetchAiHealth();
+      const res = await fetchAiHealth(targetUrl);
       if (res.ok && res.data) {
         setHealth(res.data);
         if (!silent) {
@@ -112,17 +125,39 @@ export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, onNotify
     } finally {
       setHealthLoading(false);
     }
-  }, [onNotify]);
+  }, [activeWorkerUrl, onNotify]);
 
   useEffect(() => {
     void handleCheckHealth(true);
   }, [handleCheckHealth]);
 
+  const handleSaveWorkerUrl = () => {
+    const trimmed = workerUrlDraft.trim();
+    if (!trimmed) {
+      setSavedAiWorkerUrl('');
+      setActiveWorkerUrl('');
+      setWorkerUrlDraft('');
+      onNotify?.('Đã chuyển về địa chỉ API cùng tên miền (/api/ai-*).', 'info');
+      void handleCheckHealth(false, '');
+      return;
+    }
+    const normalized = normalizeWorkerBaseUrl(trimmed);
+    if (!normalized) {
+      onNotify?.('URL Cloudflare Worker phải bắt đầu bằng https:// (VD: https://dnsn.ten-ban.workers.dev).', 'error');
+      return;
+    }
+    setSavedAiWorkerUrl(normalized);
+    setActiveWorkerUrl(normalized);
+    setWorkerUrlDraft(normalized);
+    onNotify?.(`Đã lưu địa chỉ Worker AI: ${normalized}`, 'success');
+    void handleCheckHealth(false, normalized);
+  };
+
   const handleRunTest = async () => {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await runAiAdminTest(selectedMode, testPrompt, expectJson);
+      const res = await runAiAdminTest(selectedMode, testPrompt, expectJson, activeWorkerUrl);
       setTestResult(res);
       if (res.isStaticPreviewUnavailable) {
         setIsStaticPreview(true);
@@ -187,6 +222,38 @@ export const AiAdminPanel: React.FC<AiAdminPanelProps> = ({ adminEmail, onNotify
                 <RefreshCw className="w-3.5 h-3.5" />
               )}
               Kiểm tra kết nối 3 tầng
+            </button>
+          </div>
+        </div>
+
+        {/* Cloudflare Worker URL connector (for GitHub Pages or custom Worker domain) */}
+        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-col md:flex-row md:items-center gap-2.5">
+          <div className="text-[11px] font-medium text-slate-700 shrink-0">
+            Endpoint Worker AI:
+          </div>
+          <input
+            type="url"
+            value={workerUrlDraft}
+            onChange={(e) => setWorkerUrlDraft(e.target.value)}
+            placeholder="Để trống nếu chạy cùng miền, hoặc dán https://dnsn.ten-ban.workers.dev (khi dùng GitHub Pages)"
+            className="flex-1 text-xs font-mono bg-white border border-slate-300 rounded-md px-3 py-1.5 text-slate-800"
+          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            {defaultWorkerUrl && normalizeWorkerBaseUrl(defaultWorkerUrl) && workerUrlDraft !== normalizeWorkerBaseUrl(defaultWorkerUrl) && (
+              <button
+                type="button"
+                onClick={() => setWorkerUrlDraft(normalizeWorkerBaseUrl(defaultWorkerUrl))}
+                className="px-2.5 py-1.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 whitespace-nowrap"
+              >
+                Lấy URL Proxy Thuế
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleSaveWorkerUrl}
+              className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 whitespace-nowrap"
+            >
+              Áp dụng &amp; Kiểm tra
             </button>
           </div>
         </div>

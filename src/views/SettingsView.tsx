@@ -116,6 +116,7 @@ export const SettingsView: React.FC = () => {
     runSessionBackup,
     clearBackupHistoryLog,
     openFirstRunModal,
+    gdtProxyConfig,
   } = useApp();
   const { authReady, user, userRole, isPrimaryAdmin, authBusy, logout } = useAuth();
   const {
@@ -396,7 +397,11 @@ export const SettingsView: React.FC = () => {
       )}
 
       {isAiAdmin && settingsTab === 'AI_ADMIN' ? (
-        <AiAdminPanel adminEmail={user?.email || PRIMARY_ADMIN_EMAIL} onNotify={notify} />
+        <AiAdminPanel
+          adminEmail={user?.email || PRIMARY_ADMIN_EMAIL}
+          defaultWorkerUrl={gdtProxyConfig.customProxyUrl}
+          onNotify={notify}
+        />
       ) : (
         <>
       {/* Multi-Company Switcher & Creation */}

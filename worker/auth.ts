@@ -362,7 +362,10 @@ function isOriginAllowed(origin: string, requestUrl: string, env: WorkerEnv): bo
 
   if (
     parsedOrigin.protocol === 'https:' &&
-    (host.endsWith('.workers.dev') || host.endsWith('.pages.dev') || host.endsWith('.run.app'))
+    (host.endsWith('.workers.dev') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.run.app') ||
+      host.endsWith('.github.io'))
   ) {
     return true;
   }
