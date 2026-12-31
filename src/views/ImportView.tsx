@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   CheckSquare,
   Download,
   FileSpreadsheet,
+  Loader2,
   RotateCcw,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,14 +26,23 @@ import {
   InvoiceLine,
   InvoiceType,
   LineType,
+  ParsedInvoicePreview,
+  ParsedLinePreview,
   Product,
 } from '../types/inventory';
+import {
+  classifyInvoiceLinesWithAi,
+  extractInvoiceFromImageWithAi,
+} from '../utils/aiBusinessHelpers';
 import { add, D, formatQty, formatVND, toStr } from '../utils/decimal';
 import {
   createId,
   formatDisplayDate,
+  getPeriodKey,
+  makeInvoiceUniqueKey,
   normalizeDisplayName,
   normalizeMatchKey,
+  normalizeMst,
   normalizeUnit,
 } from '../utils/normalize';
 
@@ -50,11 +62,15 @@ export const ImportView: React.FC = () => {
     generateNextProductCode,
     pendingImportPreview,
     consumePendingImportPreview,
+    gdtProxyConfig,
   } = useApp();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const [importType, setImportType] = useState<InvoiceType>('PURCHASE');
   const [parsing, setParsing] = useState(false);
+  const [aiScanningImage, setAiScanningImage] = useState(false);
+  const [aiClassifying, setAiClassifying] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
   const [rowFilter, setRowFilter] = useState<'ALL' | 'INVENTORY' | 'NON_INVENTORY' | 'ISSUES'>('ALL');
@@ -97,6 +113,257 @@ export const ImportView: React.FC = () => {
     } finally {
       setParsing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const activeWorkerBaseUrl =
+    gdtProxyConfig.mode === 'CUSTOM_PROXY' ? gdtProxyConfig.customProxyUrl : undefined;
+
+  const handleInvoiceImageSelected = async (file: File | null) => {
+    if (!file) return;
+    setAiScanningImage(true);
+    try {
+      const res = await extractInvoiceFromImageWithAi({
+        file,
+        invoiceType: importType,
+        workerBaseUrl: activeWorkerBaseUrl,
+      });
+      if (!res.ok || !res.invoice) {
+        notify(res.error || 'Không thể đọc ảnh hóa đơn bằng AI Vision.', 'error');
+        return;
+      }
+
+      const ext = res.invoice;
+      const mst = normalizeMst(ext.partnerMst);
+      const invNo = ext.invoiceNo || `AI-${Date.now().toString().slice(-6)}`;
+      const serialNo = ext.serialNo || 'AI';
+      const uniqueKey = makeInvoiceUniqueKey(dataset.company.id, importType, mst, serialNo, invNo);
+      const existingKeys = new Set(dataset.invoices.map((i) => i.uniqueKey));
+      const lockedPeriods = new Set(dataset.closedPeriods.map((p) => p.periodKey));
+      const periodKey = getPeriodKey(ext.invoiceDate);
+      const isDuplicate = existingKeys.has(uniqueKey);
+      const isLockedPeriod = lockedPeriods.has(periodKey);
+
+      const productByNormName = new Map(dataset.products.map((p) => [p.normalizedName, p.id]));
+      const productByAlias = new Map(dataset.productAliases.map((a) => [a.normalizedAlias, a.productId]));
+
+      let totalAmount = D(0);
+      let totalTax = D(0);
+
+      const lines: ParsedLinePreview[] = ext.lines.map((item, idx) => {
+        const cleanName = normalizeDisplayName(item.name);
+        const normName = normalizeMatchKey(cleanName);
+        const normUnit = normalizeUnit(item.unit);
+        const qtyStr = toStr(D(item.quantity));
+        const priceStr = toStr(D(item.unitPrice));
+        const amountStr = toStr(D(item.amount));
+        const taxRateStr = toStr(D(item.taxRate));
+        const taxAmountStr = toStr(D(item.taxAmount));
+        totalAmount = add(totalAmount, amountStr);
+        totalTax = add(totalTax, taxAmountStr);
+
+        let matchedProductId: string | null = null;
+        let matchedBy: ParsedLinePreview['matchedBy'] = 'NEW';
+        if (productByNormName.has(normName)) {
+          matchedProductId = productByNormName.get(normName)!;
+          matchedBy = 'NAME';
+        } else if (productByAlias.has(normName)) {
+          matchedProductId = productByAlias.get(normName)!;
+          matchedBy = 'ALIAS';
+        }
+
+        return {
+          rowNumber: idx + 1,
+          invoiceKey: uniqueKey,
+          templateCode: ext.templateCode || '1',
+          serialNo,
+          invoiceNo: invNo,
+          invoiceDate: ext.invoiceDate,
+          partnerName: ext.partnerName,
+          partnerMst: mst,
+          rawItemCode: '',
+          rawItemName: cleanName,
+          rawUnit: item.unit || 'Cái',
+          normalizedUnit: normUnit,
+          quantity: qtyStr,
+          unitPrice: priceStr,
+          amount: amountStr,
+          taxRate: taxRateStr,
+          taxAmount: taxAmountStr,
+          nature: 'Hàng hóa, dịch vụ',
+          natureEffect: 'NORMAL',
+          suggestedLineType: 'INVENTORY',
+          lineType: 'INVENTORY',
+          suggestionSource: 'DEFAULT',
+          rememberRule: false,
+          referenceTag: '',
+          extractedRefOnRow: '',
+          matchedProductId,
+          matchedBy,
+          errors: [],
+          warnings: ['Trích xuất từ ảnh bằng AI Vision — vui lòng rà soát lại số liệu trước khi ghi sổ.'],
+          isDuplicateInvoice: isDuplicate,
+          isLockedPeriod,
+          lineIndexInInvoice: idx,
+        };
+      });
+
+      const invPreview: ParsedInvoicePreview = {
+        uniqueKey,
+        templateCode: ext.templateCode || '1',
+        serialNo,
+        invoiceNo: invNo,
+        invoiceDate: ext.invoiceDate,
+        partnerName: ext.partnerName,
+        partnerMst: mst,
+        totalAmount: toStr(totalAmount),
+        totalTax: toStr(totalTax),
+        lineCount: lines.length,
+        isDuplicate,
+        duplicateReason: isDuplicate ? 'Hóa đơn đã tồn tại trong sổ.' : undefined,
+        isLockedPeriod,
+        hasErrors: false,
+        errors: [],
+      };
+
+      const built = recomputePreviewSummary({
+        fileName: `[AI Vision] ${file.name}`,
+        sheetName: 'AI Vision OCR',
+        type: importType,
+        headerRowNumber: 1,
+        mappedColumns: {},
+        missingOptionalColumns: [],
+        missingRequiredColumns: [],
+        skippedTotalRows: 0,
+        invoices: [invPreview],
+        lines,
+        summary: {
+          totalInvoices: 1,
+          validInvoices: 0,
+          duplicateInvoices: 0,
+          lockedPeriodInvoices: 0,
+          errorInvoices: 0,
+          totalLines: lines.length,
+          errorLines: 0,
+          validAmount: '0',
+          validTax: '0',
+          allAmount: '0',
+          allTax: '0',
+        },
+      });
+
+      setPreview(built);
+      setRowFilter('ALL');
+      setSelectedRowNumbers(new Set());
+      notify(
+        `AI Vision đã trích xuất hóa đơn ${serialNo}-${invNo} (${lines.length} dòng${
+          res.providerUsed ? ` • ${res.providerUsed}` : ''
+        }). Hãy kiểm tra lại trước khi ghi sổ!`,
+        'success'
+      );
+    } catch (err) {
+      notify(`Lỗi đọc ảnh hóa đơn AI: ${(err as Error).message}`, 'error');
+    } finally {
+      setAiScanningImage(false);
+      if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  };
+
+  const handleAiClassifyLines = async () => {
+    if (!preview || preview.fatalError || preview.lines.length === 0) return;
+    setAiClassifying(true);
+    try {
+      const candidateLines =
+        selectedRowNumbers.size > 0
+          ? preview.lines.filter((l) => selectedRowNumbers.has(l.rowNumber))
+          : preview.lines.filter((l) => l.suggestionSource !== 'SAVED_RULE');
+      const targets = (candidateLines.length > 0 ? candidateLines : preview.lines).slice(0, 40);
+
+      const res = await classifyInvoiceLinesWithAi({
+        industryType: dataset.company.industryType,
+        invoiceType: preview.type,
+        items: targets.map((l) => ({
+          index: l.rowNumber,
+          name: l.rawItemName,
+          unit: l.normalizedUnit || l.rawUnit,
+          amount: l.amount,
+          currentType: l.lineType,
+        })),
+        existingProducts: dataset.products.map((p) => ({
+          code: p.code,
+          name: p.name,
+          unit: p.baseUnit,
+        })),
+        workerBaseUrl: activeWorkerBaseUrl,
+      });
+
+      if (!res.ok) {
+        notify(res.error || 'Không thể chạy AI phân loại dòng hóa đơn.', 'error');
+        return;
+      }
+      if (res.suggestions.length === 0) {
+        notify('AI không tìm thấy thay đổi phân loại nào cho các dòng hiện tại.', 'info');
+        return;
+      }
+
+      const byRow = new Map(res.suggestions.map((s) => [s.index, s]));
+      const productByCode = new Map(dataset.products.map((p) => [normalizeMatchKey(p.code), p.id]));
+      const productByNormName = new Map(dataset.products.map((p) => [p.normalizedName, p.id]));
+      const productByAlias = new Map(dataset.productAliases.map((a) => [a.normalizedAlias, a.productId]));
+
+      let updatedCount = 0;
+      let matchedCatalogCount = 0;
+
+      const nextLines = preview.lines.map((line) => {
+        const sug = byRow.get(line.rowNumber);
+        if (!sug) return line;
+        updatedCount += 1;
+
+        let matchedProductId = line.matchedProductId;
+        let matchedBy = line.matchedBy;
+
+        if (sug.lineType === 'INVENTORY') {
+          const aiCodeKey = sug.matchedProductCode ? normalizeMatchKey(sug.matchedProductCode) : '';
+          const normNameKey = normalizeMatchKey(sug.normalizedName || line.rawItemName);
+          if (aiCodeKey && productByCode.has(aiCodeKey)) {
+            matchedProductId = productByCode.get(aiCodeKey)!;
+            matchedBy = 'CODE';
+            matchedCatalogCount += 1;
+          } else if (productByNormName.has(normNameKey)) {
+            matchedProductId = productByNormName.get(normNameKey)!;
+            matchedBy = 'NAME';
+          } else if (productByAlias.has(normNameKey)) {
+            matchedProductId = productByAlias.get(normNameKey)!;
+            matchedBy = 'ALIAS';
+          } else {
+            matchedProductId = null;
+            matchedBy = 'NEW';
+          }
+        } else {
+          matchedProductId = null;
+          matchedBy = 'NONE';
+        }
+
+        return {
+          ...line,
+          lineType: sug.lineType,
+          matchedProductId,
+          matchedBy,
+          rememberRule: rememberEdited,
+        };
+      });
+
+      setPreview(recomputePreviewSummary({ ...preview, lines: nextLines }));
+      notify(
+        `AI đã gợi ý phân loại ${updatedCount} dòng${
+          matchedCatalogCount > 0 ? ` (ghép ${matchedCatalogCount} mã hàng sẵn có)` : ''
+        }${res.fromCache ? ' • Từ bộ nhớ đệm' : res.providerUsed ? ` • ${res.providerUsed}` : ''}.`,
+        'success'
+      );
+    } catch (err) {
+      notify(`Lỗi AI phân loại: ${(err as Error).message}`, 'error');
+    } finally {
+      setAiClassifying(false);
     }
   };
 
@@ -476,7 +743,7 @@ export const ImportView: React.FC = () => {
           </div>
 
           {/* File input trigger */}
-          <div className="flex-1 flex items-center gap-3">
+          <div className="flex-1 flex flex-wrap items-center gap-2.5">
             <input
               ref={fileInputRef}
               type="file"
@@ -484,14 +751,35 @@ export const ImportView: React.FC = () => {
               className="hidden"
               onChange={(e) => void handleFileSelected(e.target.files?.[0] ?? null)}
             />
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => void handleInvoiceImageSelected(e.target.files?.[0] ?? null)}
+            />
             <button
               type="button"
-              disabled={parsing}
+              disabled={parsing || aiScanningImage}
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
               {parsing ? 'Đang đọc sheet Bangke...' : 'Chọn file Excel (.xls, .xlsx)'}
+            </button>
+            <button
+              type="button"
+              disabled={parsing || aiScanningImage}
+              onClick={() => imageInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+              title="Chụp hoặc tải ảnh hóa đơn (.jpg, .png, .webp) để AI Vision tự bóc tách vào bảng xem trước"
+            >
+              {aiScanningImage ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Camera className="w-3.5 h-3.5" />
+              )}
+              {aiScanningImage ? 'AI đang đọc ảnh hóa đơn...' : 'Đọc ảnh hóa đơn (AI Vision)'}
             </button>
             {preview && (
               <span className="text-xs text-slate-600 truncate">
@@ -662,7 +950,25 @@ export const ImportView: React.FC = () => {
                   </label>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={aiClassifying || committing || preview.lines.length === 0}
+                    onClick={() => void handleAiClassifyLines()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+                    title="Dùng AI 3 tầng phân loại Hàng tồn kho / Chi phí / Dịch vụ và ghép mã hàng tương tự"
+                  >
+                    {aiClassifying ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    {aiClassifying
+                      ? 'AI đang phân loại...'
+                      : selectedRowNumbers.size > 0
+                      ? `AI phân loại (${selectedRowNumbers.size} dòng chọn)`
+                      : 'AI phân loại & ghép mã'}
+                  </button>
                   <button
                     type="button"
                     disabled={committing || preview.summary.validInvoices === 0}

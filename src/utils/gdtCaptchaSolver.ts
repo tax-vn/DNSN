@@ -1,10 +1,12 @@
 import { createWorker, PSM, Worker } from 'tesseract.js';
+import { invokeAi3Tier } from './aiClient';
 
 export interface CaptchaSolveResult {
   code: string;
   confidence: number;
   glyphCount: number;
-  method?: 'GDT_TEMPLATE' | 'HYBRID_OCR' | 'OCR_FALLBACK';
+  method?: 'GDT_TEMPLATE' | 'HYBRID_OCR' | 'OCR_FALLBACK' | 'AI_VISION';
+  aiProvider?: string;
 }
 
 type Point = [number, number];
@@ -621,15 +623,66 @@ function sanitizeCaptchaChars(raw: string): string {
 }
 
 /**
- * Solves GDT's SVG captcha locally inside the browser using a 2-tier pipeline:
+ * Calls the 3-tier AI Vision pipeline (Workers AI -> Groq -> Gemini) to read a GDT captcha image.
+ * Converts SVG/raster dataURL into a crisp white-background PNG first so all Vision models read it accurately.
+ */
+export async function solveCaptchaWithAiVision(
+  imageDataUrl: string,
+  workerBaseUrl?: string
+): Promise<CaptchaSolveResult | null> {
+  if (typeof document === 'undefined' || !imageDataUrl) return null;
+  try {
+    const canvas = await renderImageUrlToCanvas(imageDataUrl);
+    const pngDataUrl = canvas.toDataURL('image/png');
+    const res = await invokeAi3Tier({
+      prompt:
+        'Đọc chính xác mã Captcha gồm 6 ký tự (chữ in hoa A-Z và chữ số 0-9) trong ảnh này. Chỉ trả về đúng 6 ký tự viết liền, không thêm giải thích hay ký tự khác.',
+      imageBase64: pngDataUrl,
+      imageMimeType: 'image/png',
+      cleanMode: 'captcha',
+      temperature: 0,
+      maxTokens: 32,
+      bypassCache: true,
+      workerBaseUrl,
+    });
+    if (!res.ok || !res.text) return null;
+    const code = sanitizeCaptchaChars(res.text);
+    if (code.length < 4 || code.length > 8) return null;
+    return {
+      code: code.slice(0, 6),
+      confidence: code.length === 6 ? 92 : 70,
+      glyphCount: code.length,
+      method: 'AI_VISION',
+      aiProvider: res.providerUsed,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Solves GDT's SVG captcha locally inside the browser using a 3-tier pipeline:
  * 1. Strips SVG noise strokes, hollow outlines, and 3D drop shadows to recover crisp solid front faces,
  *    then matches directly against GDT's 30-character consensus templates (< 1ms, ~100% accuracy, works offline).
- * 2. Automatically falls back to solid-filled Tesseract.js OCR only for any unfamiliar glyph or non-SVG raster image.
+ * 2. Automatically falls back to solid-filled Tesseract.js OCR for any unfamiliar glyph or non-SVG raster image.
+ * 3. Automatically falls back to 3-Tier AI Vision (Workers AI -> Groq -> Gemini) whenever local OCR is uncertain
+ *    or fails to read 6 characters, or when forceAiVision is requested (e.g. on retry attempts).
  */
 export async function solveGdtCaptcha(params: {
   rawSvg?: string;
   imageDataUrl: string;
+  allowAiFallback?: boolean;
+  forceAiVision?: boolean;
+  workerBaseUrl?: string;
 }): Promise<CaptchaSolveResult> {
+  if (params.forceAiVision) {
+    const aiDirect = await solveCaptchaWithAiVision(params.imageDataUrl, params.workerBaseUrl);
+    if (aiDirect && aiDirect.code.length === 6) {
+      return aiDirect;
+    }
+  }
+
+  let localResult: CaptchaSolveResult | null = null;
   const effectiveSvg = params.rawSvg?.trim() || decodeSvgFromDataUrl(params.imageDataUrl);
   if (effectiveSvg) {
     const glyphs = extractSolidGlyphsFromSvg(effectiveSvg);
@@ -641,16 +694,14 @@ export async function solveGdtCaptcha(params: {
 
       if (allHighConfidence) {
         const avgScore = matches.reduce((s, m) => s + m.score, 0) / matches.length;
-        return {
+        localResult = {
           code: matches.map((m) => m.char).join(''),
           confidence: Math.min(99, Math.round(avgScore * 100)),
           glyphCount: glyphs.length,
           method: 'GDT_TEMPLATE',
         };
-      }
-
-      // Hybrid fallback: keep high-confidence template chars, only OCR unfamiliar glyphs using solid front-face rendering
-      if (typeof document !== 'undefined') {
+      } else if (typeof document !== 'undefined') {
+        // Hybrid fallback: keep high-confidence template chars, only OCR unfamiliar glyphs using solid front-face rendering
         try {
           const worker = await getOcrWorker();
           await worker.setParameters({
@@ -678,7 +729,7 @@ export async function solveGdtCaptcha(params: {
               }
             }
           }
-          return {
+          localResult = {
             code: chars.join(''),
             confidence: Math.round(confSum / Math.max(1, glyphs.length)),
             glyphCount: glyphs.length,
@@ -689,28 +740,55 @@ export async function solveGdtCaptcha(params: {
         }
       }
 
-      const avgFallbackScore = matches.reduce((s, m) => s + m.score, 0) / matches.length;
-      return {
-        code: matches.map((m) => m.char).join(''),
-        confidence: Math.round(avgFallbackScore * 100),
-        glyphCount: glyphs.length,
-        method: 'GDT_TEMPLATE',
-      };
+      if (!localResult) {
+        const avgFallbackScore = matches.reduce((s, m) => s + m.score, 0) / matches.length;
+        localResult = {
+          code: matches.map((m) => m.char).join(''),
+          confidence: Math.round(avgFallbackScore * 100),
+          glyphCount: glyphs.length,
+          method: 'GDT_TEMPLATE',
+        };
+      }
     }
   }
 
   // Fallback for non-SVG raster captchas
-  const worker = await getOcrWorker();
-  const fallbackCanvas = await renderImageUrlToCanvas(params.imageDataUrl);
-  await worker.setParameters({
-    tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
-    tessedit_pageseg_mode: PSM.SINGLE_LINE,
-  });
-  const res = await worker.recognize(fallbackCanvas);
-  return {
-    code: sanitizeCaptchaChars(res.data.text || ''),
-    confidence: Math.round(res.data.confidence || 0),
-    glyphCount: 6,
-    method: 'OCR_FALLBACK',
-  };
+  if (!localResult) {
+    try {
+      const worker = await getOcrWorker();
+      const fallbackCanvas = await renderImageUrlToCanvas(params.imageDataUrl);
+      await worker.setParameters({
+        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+        tessedit_pageseg_mode: PSM.SINGLE_LINE,
+      });
+      const res = await worker.recognize(fallbackCanvas);
+      localResult = {
+        code: sanitizeCaptchaChars(res.data.text || ''),
+        confidence: Math.round(res.data.confidence || 0),
+        glyphCount: 6,
+        method: 'OCR_FALLBACK',
+      };
+    } catch {
+      localResult = {
+        code: '',
+        confidence: 0,
+        glyphCount: 0,
+        method: 'OCR_FALLBACK',
+      };
+    }
+  }
+
+  // Tier 3 AI Vision automatic fallback when local OCR is uncertain or incomplete
+  const needsAiFallback =
+    params.allowAiFallback !== false &&
+    (!localResult.code || localResult.code.length !== 6 || localResult.confidence < 78);
+
+  if (needsAiFallback) {
+    const aiRes = await solveCaptchaWithAiVision(params.imageDataUrl, params.workerBaseUrl);
+    if (aiRes && aiRes.code.length === 6) {
+      return aiRes;
+    }
+  }
+
+  return localResult;
 }

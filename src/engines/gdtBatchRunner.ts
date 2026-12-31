@@ -157,9 +157,14 @@ async function authenticateCompanyAutoCaptcha(params: {
 
     let solvedCode = '';
     try {
+      const workerBaseUrl =
+        proxyConfig.mode === 'CUSTOM_PROXY' ? proxyConfig.customProxyUrl : undefined;
       const solved = await solveGdtCaptcha({
         rawSvg: captchaRes.rawSvg,
         imageDataUrl: captchaRes.imageDataUrl,
+        allowAiFallback: true,
+        forceAiVision: attempt >= 3,
+        workerBaseUrl,
       });
       solvedCode = solved.code.trim().toUpperCase();
     } catch {

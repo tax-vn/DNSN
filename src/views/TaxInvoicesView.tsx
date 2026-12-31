@@ -749,11 +749,16 @@ export const TaxInvoicesView: React.FC = () => {
           const solved = await solveGdtCaptcha({
             rawSvg: res.rawSvg,
             imageDataUrl: res.imageDataUrl,
+            allowAiFallback: true,
+            workerBaseUrl:
+              gdtProxyConfig.mode === 'CUSTOM_PROXY' ? gdtProxyConfig.customProxyUrl : undefined,
           });
           if (solved.code) {
             setCaptchaInput(solved.code);
             const methodTag =
-              solved.method === 'GDT_TEMPLATE'
+              solved.method === 'AI_VISION'
+                ? 'AI Vision'
+                : solved.method === 'GDT_TEMPLATE'
                 ? 'vector'
                 : solved.method === 'HYBRID_OCR'
                   ? 'vector+OCR'

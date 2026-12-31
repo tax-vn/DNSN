@@ -17,6 +17,7 @@ import {
   buildVatDeclarationReport,
 } from '../engines/inventoryEngine';
 import { add, D, formatPercent, formatQty, formatVND, toStr } from '../utils/decimal';
+import { AiPeriodAuditCard } from '../components/AiPeriodAuditCard';
 import { formatDisplayDate, formatPeriodLabel, getMonthDateRange, todayIso } from '../utils/normalize';
 
 export const DashboardView: React.FC = () => {
@@ -447,6 +448,9 @@ export const DashboardView: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* On-Demand 3-Tier AI Executive Audit (Tax, Inventory & Payroll) */}
+      <AiPeriodAuditCard activePeriod={activePeriod} metrics={metrics} />
     </div>
   );
 };
