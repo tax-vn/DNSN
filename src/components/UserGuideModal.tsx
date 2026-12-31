@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BarChart3,
   BookOpen,
   Building2,
   ClipboardList,
   Cloud,
+  Cpu,
   Download,
   FileSpreadsheet,
   HelpCircle,
@@ -34,6 +36,7 @@ type GuideSectionId =
   | 'operations'
   | 'reports'
   | 'payroll'
+  | 'ai-3tier'
   | 'faq';
 
 const GUIDE_SECTIONS: {
@@ -45,29 +48,94 @@ const GUIDE_SECTIONS: {
   { id: 'account-cloud', label: '2. Đăng nhập, Cloud & Kho máy', icon: Cloud },
   { id: 'company', label: '3. Doanh nghiệp & Sao lưu', icon: Building2 },
   { id: 'gdt', label: '4. Hóa đơn thuế (GDT)', icon: Landmark },
-  { id: 'import', label: '5. Nhập bảng kê Excel', icon: FileSpreadsheet },
+  { id: 'import', label: '5. Nhập Excel & AI Vision', icon: FileSpreadsheet },
   { id: 'vouchers', label: '6. Chứng từ & Theo dõi', icon: ReceiptText },
   { id: 'catalog', label: '7. Danh mục & Chuẩn hóa', icon: Package },
   { id: 'operations', label: '8. Nghiệp vụ & Khóa sổ', icon: ClipboardList },
   { id: 'reports', label: '9. Báo cáo & Xuất Excel', icon: BarChart3 },
-  { id: 'payroll', label: '10. Bảng lương, HTKK & MISA', icon: Wallet },
-  { id: 'faq', label: '11. Câu hỏi thường gặp', icon: HelpCircle },
+  { id: 'payroll', label: '10. Bảng lương, Nhân sự & MISA', icon: Wallet },
+  { id: 'ai-3tier', label: '11. Trợ lý AI 3 Tầng & Admin', icon: Cpu },
+  { id: 'faq', label: '12. Câu hỏi thường gặp', icon: HelpCircle },
 ];
+
+function extractSafeGuideBodyHtml(fullHtml: string): string {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(fullHtml, 'text/html');
+  const mainDoc = doc.querySelector('main.doc') || doc.body;
+  mainDoc.querySelectorAll('script, iframe, object, embed').forEach((el) => el.remove());
+  mainDoc.querySelectorAll('*').forEach((el) => {
+    Array.from(el.attributes).forEach((attr) => {
+      if (attr.name.toLowerCase().startsWith('on')) {
+        el.removeAttribute(attr.name);
+      }
+    });
+  });
+  return mainDoc.innerHTML;
+}
 
 export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose }) => {
   const { notify } = useApp();
   const [activeSection, setActiveSection] = useState<GuideSectionId>('quickstart');
   const [downloading, setDownloading] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const [printBodyHtml, setPrintBodyHtml] = useState<string>('');
+  const rawHtmlCacheRef = useRef<string | null>(null);
+
+  // Preload full A4 HTML guide when modal opens so clicking Print calls window.print() synchronously
+  useEffect(() => {
+    if (!open) {
+      document.body.classList.remove('user-guide-printing');
+      return;
+    }
+    let cancelled = false;
+    if (rawHtmlCacheRef.current) {
+      setPrintBodyHtml(extractSafeGuideBodyHtml(rawHtmlCacheRef.current));
+      return;
+    }
+    void fetch('./huong-dan-su-dung.html', { cache: 'no-cache' })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error('Không thể tải tài liệu hướng dẫn.'))))
+      .then((htmlText) => {
+        if (cancelled) return;
+        rawHtmlCacheRef.current = htmlText;
+        setPrintBodyHtml(extractSafeGuideBodyHtml(htmlText));
+      })
+      .catch(() => {
+        // Handled lazily on Print/Download click if preload failed
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  // Clean up printing class whenever browser finishes printing or component unmounts
+  useEffect(() => {
+    const handleAfterPrint = () => {
+      document.body.classList.remove('user-guide-printing');
+      setPrinting(false);
+    };
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => {
+      window.removeEventListener('afterprint', handleAfterPrint);
+      document.body.classList.remove('user-guide-printing');
+    };
+  }, []);
 
   if (!open) return null;
+
+  const ensureGuideHtmlLoaded = async (): Promise<string> => {
+    if (rawHtmlCacheRef.current) return rawHtmlCacheRef.current;
+    const res = await fetch('./huong-dan-su-dung.html', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('Không thể tải file hướng dẫn.');
+    const htmlText = await res.text();
+    rawHtmlCacheRef.current = htmlText;
+    setPrintBodyHtml(extractSafeGuideBodyHtml(htmlText));
+    return htmlText;
+  };
 
   const handleDownloadGuideHtml = async () => {
     setDownloading(true);
     try {
-      const res = await fetch('./huong-dan-su-dung.html');
-      if (!res.ok) throw new Error('Không thể tải file hướng dẫn.');
-      const htmlText = await res.text();
+      const htmlText = await ensureGuideHtmlLoaded();
       const blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -87,93 +155,95 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
     }
   };
 
-  const handlePrintGuideA4 = () => {
+  const triggerNativePrint = () => {
+    document.body.classList.add('user-guide-printing');
+    window.requestAnimationFrame(() => {
+      try {
+        window.print();
+      } catch {
+        document.body.classList.remove('user-guide-printing');
+        notify('Trình duyệt không mở được hộp thoại in trực tiếp. Vui lòng dùng nút "Tải file Hướng dẫn (.html)".', 'error');
+      } finally {
+        window.setTimeout(() => {
+          setPrinting(false);
+        }, 800);
+      }
+    });
+  };
+
+  const handlePrintGuideA4 = async () => {
     setPrinting(true);
     try {
-      const iframe = document.createElement('iframe');
-      iframe.style.position = 'fixed';
-      iframe.style.right = '0';
-      iframe.style.bottom = '0';
-      iframe.style.width = '0';
-      iframe.style.height = '0';
-      iframe.style.border = '0';
-      iframe.src = './huong-dan-su-dung.html';
-      iframe.onload = () => {
-        try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        } finally {
-          window.setTimeout(() => {
-            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-            setPrinting(false);
-          }, 1500);
-        }
-      };
-      iframe.onerror = () => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-        setPrinting(false);
-        notify('Không thể mở hộp thoại in trực tiếp. Vui lòng dùng nút "Tải file Hướng dẫn (.html)".', 'error');
-      };
-      document.body.appendChild(iframe);
+      if (!printBodyHtml) {
+        await ensureGuideHtmlLoaded();
+        // Allow portal DOM to mount before opening print dialog
+        window.setTimeout(() => {
+          triggerNativePrint();
+        }, 120);
+        return;
+      }
+      triggerNativePrint();
     } catch {
+      document.body.classList.remove('user-guide-printing');
       setPrinting(false);
-      notify('Không thể in trực tiếp. Hãy tải file hướng dẫn về máy rồi mở in A4.', 'error');
+      notify('Không thể chuẩn bị bản in trực tiếp. Hãy bấm "Tải file Hướng dẫn (.html)" rồi mở in A4.', 'error');
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-5xl w-full h-[88vh] flex flex-col overflow-hidden shadow-xl">
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/70">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-              <BookOpen className="w-4 h-4" />
+    <>
+      <div
+        className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 print:hidden"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="bg-white border border-slate-200 rounded-xl max-w-5xl w-full h-[88vh] flex flex-col overflow-hidden shadow-xl">
+          {/* Header */}
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/70">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                <BookOpen className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-900 truncate">
+                  Hướng dẫn sử dụng — Quản Lý Doanh Nghiệp
+                </h2>
+                <p className="text-xs text-slate-500 truncate">
+                  Kho · Hóa đơn thuế (GDT) · Bảng lương – Nhân sự – HĐLĐ – HTKK – MISA · Trợ lý AI 3 Tầng
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Hướng dẫn sử dụng — Quản Lý Doanh Nghiệp
-              </h2>
-              <p className="text-xs text-slate-500">
-                Tài liệu đầy đủ về Kho, Hóa đơn thuế (GDT), Bảng lương – Chấm công, Thuế TNCN (HTKK), Xuất MISA &amp; Cloud
-              </p>
-            </div>
-          </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              disabled={printing}
-              onClick={handlePrintGuideA4}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5 text-slate-500" />
-              {printing ? 'Đang chuẩn bị bản in...' : 'In / Lưu PDF A4'}
-            </button>
-            <button
-              type="button"
-              disabled={downloading}
-              onClick={() => void handleDownloadGuideHtml()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {downloading ? 'Đang tải...' : 'Tải file Hướng dẫn (.html)'}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md"
-              aria-label="Đóng hướng dẫn"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={printing}
+                onClick={() => void handlePrintGuideA4()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5 text-slate-500" />
+                {printing ? 'Đang mở hộp thoại in...' : 'In / Lưu PDF A4'}
+              </button>
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={() => void handleDownloadGuideHtml()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloading ? 'Đang tải...' : 'Tải file Hướng dẫn (.html)'}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md shrink-0"
+                aria-label="Đóng hướng dẫn"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
-        </div>
 
         {/* Body: Sidebar TOC + Content */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">
@@ -362,14 +432,17 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                 </h3>
                 <ul className="list-disc pl-5 space-y-2">
                   <li>
-                    <strong>Đa doanh nghiệp trên cùng 1 máy:</strong> Vào <strong>Doanh nghiệp &amp; Sao lưu</strong> →
-                    thêm hồ sơ lẻ hoặc bấm <strong>Nhập hàng loạt từ Excel (có pass)</strong> để nạp cùng lúc nhiều công
-                    ty / hộ kinh doanh. Hỗ trợ giải mã trực tiếp file <code>.xlsx</code> đặt mật khẩu trong Microsoft Excel
-                    ngay tại máy (nếu có cột mật khẩu Thuế, hệ thống mã hóa AES-256 bằng Mã PIN trước khi lưu).
+                    <strong>Đa doanh nghiệp &amp; Địa chỉ trụ sở công ty:</strong> Vào <strong>Doanh nghiệp &amp; Sao lưu</strong> →
+                    thêm/sửa hồ sơ (bao gồm <strong>Địa chỉ trụ sở công ty</strong> để tự động đồng bộ lên Hợp đồng lao động,
+                    Phụ lục lương và mẫu in chứng từ A4) hoặc bấm <strong>Nhập hàng loạt từ Excel (có pass)</strong> để nạp
+                    cùng lúc nhiều công ty / hộ kinh doanh. Hỗ trợ giải mã trực tiếp file <code>.xlsx</code> đặt mật khẩu trong
+                    Microsoft Excel ngay tại máy (mật khẩu Thuế được mã hóa AES-256 bằng Mã PIN).
                   </li>
                   <li>
-                    <strong>Chuyển nhanh hồ sơ làm việc:</strong> Dùng hộp chọn <strong>Hồ sơ doanh nghiệp</strong> ở góc
-                    trên menu trái. Số liệu kho, danh mục, hóa đơn giữa các đơn vị tách biệt hoàn toàn.
+                    <strong>Chuyển nhanh hồ sơ &amp; Tab Quản trị AI (Admin):</strong> Dùng hộp chọn{' '}
+                    <strong>Hồ sơ doanh nghiệp</strong> ở góc trên menu trái. Số liệu kho, danh mục, hóa đơn giữa các đơn vị
+                    tách biệt hoàn toàn. Tài khoản Admin có thêm tab <strong>Quản trị AI (3 Tầng)</strong> ngay trong mục này
+                    (xem <em>Mục 11</em>).
                   </li>
                   <li>
                     <strong>Tự động cấu hình theo loại hình:</strong> Chọn loại hình doanh nghiệp (Thương mại, Ô tô &amp;
@@ -398,10 +471,12 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                 </h3>
                 <ul className="list-disc pl-5 space-y-2">
                   <li>
-                    <strong>Kết nối &amp; Cấu hình Proxy / Worker v7:</strong> Nhập MST + Mật khẩu cổng Thuế (hỗ trợ{' '}
-                    <strong>Tự nhập Captcha</strong> và lưu mật khẩu mã hóa AES-256 bằng Mã PIN; tự đồng bộ lên Cloud khi
-                    dùng Luồng 2). Nếu dùng Cloudflare Worker riêng, mở <strong>Cấu hình Proxy / Worker</strong> và dùng
-                    mã nguồn bản <strong>v7</strong> để hỗ trợ đầy đủ tải bảng kê Excel gốc GDT, Mẫu 04/SS và PDF NCC.
+                    <strong>Kết nối Worker thống nhất (<code>dnsn</code>) &amp; Tự nhập Captcha 2 lớp (AI Vision dự phòng):</strong>{' '}
+                    Nhập MST + Mật khẩu cổng Thuế (lưu mã hóa AES-256 bằng Mã PIN; tự đồng bộ lên Cloud khi dùng Luồng 2).
+                    Hệ thống tự giải Captcha tại máy trước và tự động chuyển sang <strong>AI Vision dự phòng</strong> khi ảnh
+                    Captcha khó đọc (áp dụng cả tải đơn lẻ lẫn tải hàng loạt). Nếu dùng Cloudflare Worker riêng, mở{' '}
+                    <strong>Cấu hình Proxy / Worker</strong> để gắn URL Worker <code>dnsn</code> (hỗ trợ trọn bộ Proxy GDT
+                    v7 và hệ thống AI 3 Tầng).
                   </li>
                   <li>
                     <strong>Mở khóa mật khẩu đã lưu trên máy mới:</strong> Khi đăng nhập trên máy tính khác, hệ thống nhận
@@ -470,25 +545,31 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
             {activeSection === 'import' && (
               <>
                 <h3 className="text-base font-semibold text-slate-900">
-                  5. Nhập bảng kê Excel &amp; Xử lý phân loại hàng loạt
+                  5. Nhập bảng kê Excel, Đọc ảnh hóa đơn (AI Vision) &amp; Ghi sổ
                 </h3>
                 <ol className="list-decimal pl-5 space-y-2">
                   <li>
-                    Nhận dữ liệu đẩy trực tiếp từ mục <strong>Hóa đơn thuế (GDT)</strong> hoặc tải lên file Excel có sheet{' '}
-                    <code>Bangke</code> (có sẵn nút tải file mẫu Mua vào / Bán ra ngay trên màn hình).
+                    <strong>Nạp bảng kê Excel hoặc đẩy từ Hóa đơn thuế:</strong> Nhận dữ liệu đẩy trực tiếp từ mục{' '}
+                    <strong>Hóa đơn thuế (GDT)</strong> hoặc tải lên file Excel có sheet <code>Bangke</code> (có sẵn nút tải
+                    file mẫu Mua vào / Bán ra ngay trên màn hình).
                   </li>
                   <li>
-                    Kiểm tra thanh tóm tắt đối chiếu: Tổng tiền hàng, Thuế GTGT, Tổng thanh toán, cảnh báo hóa đơn trùng
-                    lặp và kỳ đã khóa sổ.
+                    <strong>Đọc ảnh hóa đơn bằng AI Vision (Bước 1):</strong> Bấm nút{' '}
+                    <strong>Đọc ảnh hóa đơn (AI Vision)</strong> để chọn ảnh chụp / bản scan hóa đơn (<code>.jpg</code>,{' '}
+                    <code>.png</code>, <code>.webp</code>). AI tự bóc tách Số HĐ, Ký hiệu, Ngày lập, MST/Tên đối tác và từng
+                    dòng hàng hóa đổ thẳng vào bảng xem trước Bước 2 kèm cảnh báo rà soát lại số liệu trước khi ghi sổ.
                   </li>
                   <li>
-                    Tại cột <strong>Phân loại dòng</strong>, tích chọn nhiều dòng (hoặc tích chọn tất cả) để đổi hàng loạt
-                    sang <em>Hàng tồn kho / Chi phí, dùng ngay / Dịch vụ / Ghi chú</em>, bấm{' '}
-                    <strong>Ghi nhớ tất cả</strong> để hệ thống tự áp dụng cho những lần nhập sau.
+                    <strong>Phân loại hàng loạt &amp; AI phân loại – ghép mã hàng hóa (Bước 2):</strong> Tích chọn nhiều dòng
+                    để đổi thủ công sang <em>Hàng tồn kho / Chi phí, dùng ngay / Dịch vụ / Ghi chú</em>, hoặc bấm nút{' '}
+                    <strong>AI phân loại &amp; ghép mã</strong> (hoặc <em>AI phân loại (N dòng chọn)</em>) để AI phân tích theo
+                    ngành nghề công ty và tự khớp về đúng <strong>Mã hàng</strong> đã có trong Danh mục. Bấm{' '}
+                    <strong>Ghi nhớ tất cả</strong> để các lần nhập sau tự áp dụng.
                   </li>
                   <li>
-                    Bấm <strong>Ghi sổ hóa đơn hợp lệ</strong>. Nếu phát hiện sai sót và kỳ chưa khóa sổ, có thể mở{' '}
-                    <strong>Lịch sử đợt nhập</strong> bên dưới để bấm <strong>Hủy đợt nhập</strong> hoàn tác gọn gàng.
+                    <strong>Ghi sổ &amp; Hoàn tác an toàn:</strong> Kiểm tra thanh tóm tắt đối chiếu Tổng tiền hàng, Thuế
+                    GTGT, Tổng thanh toán → bấm <strong>Ghi sổ hóa đơn hợp lệ</strong>. Nếu phát hiện sai sót và kỳ chưa khóa
+                    sổ, mở <strong>Lịch sử đợt nhập</strong> bên dưới để bấm <strong>Hủy đợt nhập</strong> hoàn tác gọn gàng.
                   </li>
                 </ol>
               </>
@@ -606,6 +687,11 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                     Tất cả báo cáo đều có nút <strong>Xuất Excel</strong> chuẩn bảng tính phục vụ kiểm tra và lưu trữ.
                   </li>
                 </ul>
+                <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/70 text-emerald-950">
+                  <strong>Rà soát thông minh trước khi khóa sổ:</strong> Tại màn hình <strong>Tổng quan kho</strong>, bấm nút{' '}
+                  <strong>Phân tích kỳ này bằng AI</strong> để Trợ lý AI chấm điểm sức khỏe kỳ, cảnh báo sớm âm kho, chênh
+                  lệch thuế GTGT và tỷ trọng quỹ lương (xem chi tiết tại <em>Mục 11</em>).
+                </div>
               </>
             )}
 
@@ -705,6 +791,15 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                         <strong>Cam kết 08/CK-TNCN</strong>. Có sẵn nút <strong>Gợi ý từ hồ sơ DN</strong>,{' '}
                         <strong>Tải mẫu Excel</strong> và <strong>Nhập Excel</strong> (xem trước và báo lỗi thiếu/trùng
                         trước khi lưu).
+                      </li>
+                      <li>
+                        <strong>Chuyển trạng thái Nghỉ việc &amp; Lưu trữ hồ sơ lâu dài (thay vì Xóa):</strong> Khi nhân sự
+                        nghỉ việc, bấm <strong>Nghỉ việc (Lưu trữ)</strong> trên dòng nhân sự → chọn{' '}
+                        <strong>Ngày nghỉ việc chính thức</strong>, ghi lý do và chọn tự động chấm dứt HĐLĐ đang hiệu lực. Hệ
+                        thống giữ nguyên 100% lịch sử HĐLĐ, Phụ lục, Bảng chấm công, Bảng lương &amp; Quyết toán{' '}
+                        <code>05/QTT-TNCN</code> các tháng đã làm để tra cứu lâu dài, đồng thời ẩn khỏi danh sách đang làm
+                        việc, tắt cảnh báo thiếu/hết hạn HĐ và ngừng tính lương các tháng sau (hỗ trợ xem lại qua bộ lọc{' '}
+                        <em>Đã nghỉ việc / Lưu trữ</em> hoặc bấm <strong>Khôi phục làm việc</strong>).
                       </li>
                     </ul>
                   </div>
@@ -869,9 +964,110 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
               </>
             )}
 
+            {activeSection === 'ai-3tier' && (
+              <>
+                <h3 className="text-base font-semibold text-slate-900">
+                  11. Trợ lý AI 3 Tầng thông minh &amp; Quản trị AI (Admin)
+                </h3>
+                <p>
+                  Hệ thống tích hợp kiến trúc <strong>AI 3 Tầng tự động chuyển mạch (Failover)</strong> chạy trên Cloudflare
+                  Worker thống nhất (<code>dnsn</code>), ưu tiên tuyệt đối động cơ miễn phí tốc độ cao và tự chuyển tầng dự
+                  phòng khi quá hạn mức trong ngày — không cần dán API Key trên trình duyệt.
+                </p>
+
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">11.1. Kiến trúc 3 Tầng tự động dự phòng (Ưu tiên 0 VNĐ)</div>
+                    <ul className="list-disc pl-5 space-y-1">
+                      <li>
+                        <strong>Tầng 1 (Chính · 0 VNĐ):</strong> <strong>Cloudflare Workers AI</strong> (10.000 Neurons miễn
+                        phí/ngày, ưu tiên <code>@cf/google/gemma-4-26b-a4b-it</code> và Vision).
+                      </li>
+                      <li>
+                        <strong>Tầng 2 (Dự phòng · 0 VNĐ):</strong> <strong>Groq API</strong> (<code>llama-3.3-70b-versatile</code>)
+                        tự tiếp nhận khi Tầng 1 hết hạn mức hoặc lỗi tạm thời.
+                      </li>
+                      <li>
+                        <strong>Tầng 3 (Tối thượng):</strong> <strong>Google Gemini API</strong> (<code>gemini-2.5-flash</code>)
+                        đảm bảo không bao giờ gián đoạn khi cả Tầng 1 &amp; 2 quá tải.
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/60 text-blue-950 space-y-1.5">
+                    <div className="font-semibold">11.2. 4 Tính năng AI thực tế gắn trực tiếp vào nghiệp vụ</div>
+                    <ul className="list-disc pl-5 space-y-1.5 text-blue-900">
+                      <li>
+                        <strong>1. Giải Captcha Cổng Thuế dự phòng (AI Vision):</strong> Tự chạy tại{' '}
+                        <strong>Hóa đơn thuế (GDT)</strong> (cả đơn lẻ &amp; tải hàng loạt) khi bộ giải cục bộ chưa chắc chắn,
+                        giúp tăng tỷ lệ đăng nhập tự động thành công.
+                      </li>
+                      <li>
+                        <strong>2. Đọc ảnh hóa đơn bằng AI Vision:</strong> Vào <strong>Nhập bảng kê Excel → Bước 1</strong>{' '}
+                        → bấm <strong>Đọc ảnh hóa đơn (AI Vision)</strong> để trích xuất ảnh chụp/scan (<code>.jpg/.png/.webp</code>)
+                        thành dữ liệu hóa đơn và dòng hàng sẵn sàng đối chiếu ghi sổ.
+                      </li>
+                      <li>
+                        <strong>3. AI phân loại &amp; ghép mã hàng hóa:</strong> Vào{' '}
+                        <strong>Nhập bảng kê Excel → Bước 2</strong> → bấm <strong>AI phân loại &amp; ghép mã</strong> để tự
+                        phân nhóm Hàng tồn kho / Chi phí / Dịch vụ và khớp về đúng Mã hàng có sẵn trong Danh mục.
+                      </li>
+                      <li>
+                        <strong>4. Trợ lý AI Rà soát Thuế · Kho · Quỹ lương:</strong> Tại màn hình{' '}
+                        <strong>Tổng quan kho</strong> → bấm <strong>Phân tích kỳ này bằng AI</strong> để chấm điểm sức khỏe
+                        kỳ, cảnh báo âm kho, chênh lệch GTGT, chi phí bất thường và tỷ trọng quỹ lương.
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/60 text-emerald-950 space-y-1.5">
+                    <div className="font-semibold">11.3. Bảo mật dữ liệu &amp; Bộ nhớ đệm tiết kiệm hạn mức</div>
+                    <ul className="list-disc pl-5 space-y-1 text-emerald-900">
+                      <li>
+                        <strong>Tuyệt đối không gửi dữ liệu nhạy cảm:</strong> Chỉ gửi chỉ số tổng hợp hoặc tên dòng hàng cần
+                        phân loại — không bao giờ gửi CCCD, mật khẩu cổng Thuế, Mã PIN hay số tài khoản ngân hàng.
+                      </li>
+                      <li>
+                        <strong>Bộ nhớ đệm cục bộ (<code>localStorage</code>):</strong> Lưu kết quả mặc định{' '}
+                        <strong>72 giờ</strong> theo Hash đầu vào; bấm chạy lại cùng dữ liệu sẽ trả tức thì (<code>0 ms</code>,
+                        tốn <code>0 Neurons</code>).
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="font-semibold text-slate-900">
+                      11.4. Hướng dẫn Quản trị AI 3 Tầng (Chỉ hiển thị cho Quản trị viên — Admin)
+                    </div>
+                    <ol className="list-decimal pl-5 space-y-1.5">
+                      <li>
+                        Mở <strong>Doanh nghiệp &amp; Sao lưu → tab Quản trị AI (3 Tầng)</strong> (chỉ hiển thị với tài khoản
+                        Admin đã đăng nhập Online).
+                      </li>
+                      <li>
+                        Nếu chạy app trên GitHub Pages, nhập URL Cloudflare Worker (<code>https://dnsn.&lt;subdomain&gt;.workers.dev</code>)
+                        vào ô <strong>Cổng kết nối Worker</strong> rồi bấm <strong>Lưu</strong>.
+                      </li>
+                      <li>
+                        Bấm <strong>Kiểm tra kết nối 3 tầng</strong> để xem trạng thái Tầng 1–2–3, sau đó bấm{' '}
+                        <strong>Chạy thử AI ngay</strong> (khi thành công sẽ hiện nhãn xanh{' '}
+                        <code>X-AI-Provider: workers-ai:@cf/google/gemma-4-26b-a4b-it</code>).
+                      </li>
+                      <li>
+                        <strong>Gắn khóa dự phòng Groq / Gemini (an toàn):</strong> Vào{' '}
+                        <em>Cloudflare Dashboard → Workers &amp; Pages → dnsn → Settings → Variables and Secrets → + Add</em>,
+                        chọn kiểu <strong>Secret (mã hóa)</strong> cho <code>GROQ_API_KEY</code> và/hoặc{' '}
+                        <code>GEMINI_API_KEY</code> rồi bấm <strong>Deploy</strong>.
+                      </li>
+                    </ol>
+                  </div>
+                </div>
+              </>
+            )}
+
             {activeSection === 'faq' && (
               <>
-                <h3 className="text-base font-semibold text-slate-900">11. Câu hỏi thường gặp (FAQ)</h3>
+                <h3 className="text-base font-semibold text-slate-900">12. Câu hỏi thường gặp (FAQ)</h3>
                 <div className="space-y-2.5">
                   <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
                     <div className="font-semibold text-slate-900 mb-1">
@@ -982,12 +1178,58 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ open, onClose })
                       <code>ChungTu_NghiepVuKhac</code> vào mục <em>Tổng hợp → Chứng từ nghiệp vụ khác</em> trên MISA.
                     </p>
                   </div>
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
+                    <div className="font-semibold text-slate-900 mb-1">
+                      11. Khi nhân sự nghỉ việc giữa năm, nên bấm &ldquo;Xóa&rdquo; hay &ldquo;Nghỉ việc (Lưu trữ)&rdquo;?
+                    </div>
+                    <p className="text-slate-600">
+                      Luôn dùng nút <strong>Nghỉ việc (Lưu trữ)</strong> (chỉ xóa khi tạo nhầm nhân sự chưa phát sinh lương).
+                      Tính năng lưu trữ giữ nguyên 100% Hợp đồng, Phụ lục, Bảng chấm công, Bảng lương và Quyết toán{' '}
+                      <code>05/QTT-TNCN</code> các tháng cũ để tra cứu và thanh tra thuế, đồng thời tự ngừng theo dõi hồ sơ
+                      và ngừng tính lương các tháng sau ngày nghỉ.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
+                    <div className="font-semibold text-slate-900 mb-1">
+                      12. Dùng 4 tính năng AI có mất phí hay lộ mật khẩu Thuế / CCCD không?
+                    </div>
+                    <p className="text-slate-600">
+                      <strong>Không.</strong> Hệ thống ưu tiên Tầng 1 (Cloudflare Workers AI miễn phí 10.000 Neurons/ngày) và
+                      Tầng 2 (Groq miễn phí) kèm bộ nhớ đệm 72 giờ nên chi phí vận hành thực tế là <strong>0 VNĐ</strong>.
+                      Mật khẩu GDT, Mã PIN, CCCD và số tài khoản ngân hàng không bao giờ được gửi lên AI.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70">
+                    <div className="font-semibold text-slate-900 mb-1">
+                      13. Vì sao chạy ứng dụng trên GitHub Pages bấm AI báo không kết nối được?
+                    </div>
+                    <p className="text-slate-600">
+                      Quản trị viên cần vào <strong>Doanh nghiệp &amp; Sao lưu → tab Quản trị AI (3 Tầng)</strong>, nhập URL
+                      Cloudflare Worker <code>https://dnsn.&lt;subdomain&gt;.workers.dev</code> vào ô{' '}
+                      <strong>Cổng kết nối Worker</strong> rồi bấm <strong>Lưu</strong> và{' '}
+                      <strong>Kiểm tra kết nối 3 tầng</strong>.
+                    </p>
+                  </div>
                 </div>
               </>
             )}
           </div>
         </div>
       </div>
-    </div>
+      </div>
+
+      {/* Dedicated A4 Print Portal mounted directly on document.body (works reliably across Chrome/Edge/PWA) */}
+      {typeof document !== 'undefined' &&
+        printBodyHtml &&
+        createPortal(
+          <div className="user-guide-print-portal hidden print:block">
+            <div
+              className="user-guide-print-doc"
+              dangerouslySetInnerHTML={{ __html: printBodyHtml }}
+            />
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

@@ -268,6 +268,219 @@
   margin: 10mm;
 }
 
+@page guide-portrait {
+  size: A4 portrait;
+  margin: 14mm 14mm 16mm 14mm;
+}
+
+/* Scoped A4 Print Typography for User Guide (loaded from huong-dan-su-dung.html) */
+.user-guide-print-doc {
+  font-family: "Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 10.5pt;
+  line-height: 1.55;
+  color: #0f172a;
+  background: #ffffff;
+}
+.user-guide-print-doc * {
+  box-sizing: border-box;
+}
+.user-guide-print-doc .cover {
+  border-bottom: 2px solid #0f172a;
+  padding-bottom: 14px;
+  margin-bottom: 20px;
+}
+.user-guide-print-doc .cover-kicker {
+  font-size: 9pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #1d4ed8;
+  margin-bottom: 4px;
+}
+.user-guide-print-doc h1 {
+  font-size: 20pt;
+  font-weight: 700;
+  margin: 0 0 6px;
+  color: #0f172a;
+}
+.user-guide-print-doc .meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 10px;
+  font-size: 9pt;
+  color: #475569;
+}
+.user-guide-print-doc section {
+  margin-bottom: 18px;
+}
+.user-guide-print-doc h2 {
+  font-size: 13.5pt;
+  font-weight: 700;
+  margin: 16px 0 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+.user-guide-print-doc .sec-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 9.5pt;
+  font-weight: 700;
+}
+.user-guide-print-doc h3 {
+  font-size: 11pt;
+  font-weight: 700;
+  margin: 12px 0 5px;
+  color: #0f172a;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+.user-guide-print-doc p {
+  margin: 4px 0 7px;
+  color: #334155;
+}
+.user-guide-print-doc ul,
+.user-guide-print-doc ol {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+  color: #334155;
+}
+.user-guide-print-doc ul {
+  list-style-type: disc;
+}
+.user-guide-print-doc ol {
+  list-style-type: decimal;
+}
+.user-guide-print-doc li {
+  margin-bottom: 4px;
+}
+.user-guide-print-doc strong {
+  color: #0f172a;
+}
+.user-guide-print-doc code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-size: 9pt;
+  background: #f1f5f9;
+  color: #0f172a;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.user-guide-print-doc table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 12px;
+  font-size: 9.5pt;
+}
+.user-guide-print-doc th,
+.user-guide-print-doc td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.user-guide-print-doc th {
+  background: #f1f5f9;
+  font-weight: 700;
+  color: #0f172a;
+}
+.user-guide-print-doc tr {
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.user-guide-print-doc .flow-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 12px;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.user-guide-print-doc .flow-step {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 8px;
+  background: #f8fafc;
+}
+.user-guide-print-doc .step-idx {
+  font-size: 8.5pt;
+  font-weight: 700;
+  color: #1d4ed8;
+  margin-bottom: 3px;
+}
+.user-guide-print-doc .step-title {
+  font-size: 9.5pt;
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 3px;
+}
+.user-guide-print-doc .flow-step p {
+  font-size: 8.5pt;
+  line-height: 1.4;
+  margin: 0;
+}
+.user-guide-print-doc .callout {
+  border-radius: 6px;
+  padding: 9px 11px;
+  margin: 8px 0 10px;
+  font-size: 9.5pt;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.user-guide-print-doc .callout-info {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+.user-guide-print-doc .callout-ok {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.user-guide-print-doc .callout-warn {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+.user-guide-print-doc .faq-item {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 8px 11px;
+  margin-bottom: 8px;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.user-guide-print-doc .faq-q {
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 3px;
+}
+.user-guide-print-doc .footer-note {
+  margin-top: 18px;
+  padding-top: 10px;
+  border-top: 1px solid #cbd5e1;
+  font-size: 9pt;
+  color: #64748b;
+  display: flex;
+  justify-content: space-between;
+}
+.user-guide-print-doc a {
+  color: inherit;
+  text-decoration: none;
+}
+
 @media print {
   /* Dedicated multi-page-safe print portal for HR Contracts, Addenda & Dossiers */
   body.hr-doc-printing {
@@ -348,6 +561,32 @@
     overflow: visible !important;
   }
   body.invoice-doc-printing > .invoice-doc-print-portal * {
+    visibility: visible !important;
+  }
+
+  /* Dedicated multi-page-safe print portal for User Guide */
+  body.user-guide-printing {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  body.user-guide-printing > *:not(.user-guide-print-portal) {
+    display: none !important;
+  }
+  body.user-guide-printing > .user-guide-print-portal {
+    page: guide-portrait;
+    display: block !important;
+    visibility: visible !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+  }
+  body.user-guide-printing > .user-guide-print-portal * {
     visibility: visible !important;
   }
 
